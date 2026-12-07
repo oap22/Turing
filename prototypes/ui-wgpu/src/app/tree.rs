@@ -23,6 +23,13 @@ pub mod dur {
     pub const TAB: f32 = 0.14;
     pub const FLOAT: f32 = 0.13;
     pub const EXPAND: f32 = 0.48;
+    pub const PAL: f32 = 0.10;
+    pub const ACT: f32 = 0.20;
+    pub const THEME: f32 = 0.20;
+    pub const ONB: f32 = 0.52;
+    pub const OUT: f32 = 0.20;
+    pub const MORPH: f32 = 0.42;
+    pub const DRAW: f32 = 0.44;
 }
 
 /// Which area a section belongs to: the Panes view, a session tab, or the quick look.

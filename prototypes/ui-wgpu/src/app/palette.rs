@@ -161,7 +161,7 @@ impl App {
         }
         let [w, h] = self.size;
         p.save();
-        p.layer(3);
+        p.layer(6);
         p.opacity = a;
         if pal.open {
             self.hits.push((Rect::new(0.0, 0.0, w, h), Hit::Scrim));

@@ -142,7 +142,7 @@ impl App {
             format!("redraw: on demand (10 Hz idle tick), Fifo vsync"),
         ];
         p.save();
-        p.layer(3);
+        p.layer(7);
         p.opacity = a;
         let w = 380.0;
         let r = Rect::new(self.size[0] - w - 12.0, 48.0, w, 20.0 + lines.len() as f32 * 16.0);

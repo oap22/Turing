@@ -97,7 +97,7 @@ impl Script {
         s.push((t0 + 2.0, Step::Rss));
         Self::pan_steps(&mut s, t0 + 2.0);
         let t = t0 + 2.0 + 5.05 + 20.0 * 0.05 + 0.2;
-        let key = |c: char, ctrl: bool| Step::In(Input::Key { key: K::Char(c), ctrl, alt: false, shift: false });
+        let key = |c: char, ctrl: bool| Step::In(Input::Key { key: K::Char(c), ctrl, alt: false, shift: false, meta: false });
         s.push((t, key('2', true)));
         s.push((t + 0.5, Step::Click(first_approve)));
         s.push((t + 1.5, Step::Hover(needs_card)));
@@ -109,11 +109,11 @@ impl Script {
         }
         // anim block (SPEC-v2 §4): close the palette, back to Panes, then the script twice
         let t3 = t2 + 1.0;
-        s.push((t3, Step::In(Input::Key { key: K::Escape, ctrl: false, alt: false, shift: false })));
+        s.push((t3, Step::In(Input::Key { key: K::Escape, ctrl: false, alt: false, shift: false, meta: false })));
         s.push((t3 + 0.1, key('1', true)));
         let a0 = t3 + 1.2;
         let mut t = a0;
-        let k = |key: K, shift: bool| Step::Anim(Input::Key { key, ctrl: true, alt: false, shift });
+        let k = |key: K, shift: bool| Step::Anim(Input::Key { key, ctrl: true, alt: false, shift, meta: false });
         for _ in 0..2 {
             let seq: Vec<Step> = vec![
                 k(K::Char('d'), false),
@@ -123,7 +123,7 @@ impl Script {
                 k(K::Up, false),
                 k(K::Down, false),
                 k(K::Enter, true),
-                Step::Anim(Input::Key { key: K::Escape, ctrl: false, alt: false, shift: false }),
+                Step::Anim(Input::Key { key: K::Escape, ctrl: false, alt: false, shift: false, meta: false }),
                 k(K::Char('w'), false),
                 k(K::Char('w'), false),
                 k(K::Char('T'), true),
@@ -139,7 +139,7 @@ impl Script {
                 k(K::Char('['), true),
                 k(K::Char('y'), false),
                 k(K::Char('y'), false),
-                Step::Anim(Input::Key { key: K::Escape, ctrl: false, alt: false, shift: false }),
+                Step::Anim(Input::Key { key: K::Escape, ctrl: false, alt: false, shift: false, meta: false }),
                 k(K::Char('1'), false),
             ];
             for st in seq {

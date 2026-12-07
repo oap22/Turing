@@ -10,7 +10,9 @@ pub mod palette;
 pub mod panes;
 pub mod perf;
 pub mod prefs;
+pub mod onboarding;
 pub mod session;
+pub mod settings;
 pub mod term;
 pub mod theme;
 pub mod themes_data;
@@ -67,6 +69,8 @@ pub enum Hit {
     WTab(usize),
     StateAnswer(bool),
     QlBox,
+    /// generic hit for modules (owner, a, b): 1 settings, 2 onboarding, 3 tooltip-only
+    Ui(u8, u16, u16),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -97,7 +101,7 @@ pub enum Input {
     Up([f32; 2]),
     /// lines; positive = scroll up / zoom in
     Wheel([f32; 2], f32),
-    Key { key: K, ctrl: bool, alt: bool, shift: bool },
+    Key { key: K, ctrl: bool, alt: bool, shift: bool, meta: bool },
     Touch { id: u64, phase: u8, pos: [f32; 2] }, // phase 0 start, 1 move, 2 end
 }
 
@@ -197,6 +201,10 @@ pub struct App {
     pub sys_dark: bool,
     pub blurred: bool,
     theming: Option<(theme::Theme, theme::Theme, f64)>,
+    /// macOS key map (Mod = Cmd, machines on Ctrl+1..4); else Mod = Ctrl, machines on Alt+1..4
+    pub mac: bool,
+    pub settings: settings::Settings,
+    pub onb: onboarding::Onb,
 }
 
 impl App {
@@ -262,6 +270,9 @@ impl App {
             sys_dark: true,
             blurred: false,
             theming: None,
+            mac: detect_mac(),
+            settings: settings::Settings::new(),
+            onb: onboarding::Onb::new(),
         }
     }
 
@@ -354,6 +365,9 @@ impl App {
             || self.chart_settling
             || self.notices.iter().any(|x| self.rnow - x.start < 0.25 || x.start + x.dur - self.rnow < 0.25)
             || self.theming.is_some()
+            || self.settings_animating()
+            || self.onb_animating()
+            || self.onb.shown
             || self.show_perf
     }
 
@@ -416,6 +430,24 @@ impl App {
         if self.view != ViewKind::Panes {
             self.set_view(ViewKind::Panes);
         }
+    }
+
+    /// The add-machine flow (ADD-01..04): host picker, then icon picker. Entry point for
+    /// the palette, menus and Settings › Machines.
+    pub fn add_machine_flow(&mut self) {
+        self.notice("Add machine… (todo)", false, 2.0);
+    }
+    /// Change-icon flow (ADD-05). `None` asks which machine first.
+    pub fn pick_machine_icon(&mut self, _m: Option<usize>) {}
+    /// Set a machine's icon (index into `svgicon::MICONS`) and show the notice (SET-08).
+    pub fn set_machine_icon(&mut self, m: usize, icon: u8) {
+        if self.world.machs[m].icon == icon {
+            return;
+        }
+        self.world.machs[m].icon = icon;
+        let name = self.world.machs[m].name;
+        self.notice(format!("{} icon changed · machine.set_icon", name), false, 2.6);
+        self.content_seq += 1;
     }
 
     pub fn set_section_machine(&mut self, si: usize, m: usize) {
@@ -566,7 +598,7 @@ impl App {
             Input::Down(p) => self.on_down(p),
             Input::Up(p) => self.on_up(p),
             Input::Wheel(p, dy) => self.on_wheel(p, dy),
-            Input::Key { key, ctrl, alt, shift } => self.on_key(key, ctrl, alt, shift),
+            Input::Key { key, ctrl, alt, shift, meta } => self.on_key(key, ctrl, alt, shift, meta),
             Input::Touch { id, phase, pos } => self.on_touch(id, phase, pos),
         }
     }
@@ -628,6 +660,9 @@ impl App {
         self.mouse = p;
         self.down_at = p;
         let h = self.hit_at(p);
+        if self.onb_down(h, p) || (!self.palette.open && self.settings_down(h, p)) {
+            return;
+        }
         if self.palette.open {
             match h {
                 Some(Hit::PalRow(i)) => {
@@ -790,7 +825,7 @@ impl App {
 
     fn on_wheel(&mut self, p: [f32; 2], dy: f32) {
         self.mouse = p;
-        if self.palette.open || self.menu.is_some() {
+        if self.palette.open || self.menu.is_some() || self.onb.shown || self.settings_wheel(p, dy) {
             return;
         }
         if self.view == ViewKind::Agents {
@@ -812,7 +847,15 @@ impl App {
         }
     }
 
-    fn on_key(&mut self, key: K, ctrl: bool, alt: bool, shift: bool) {
+    fn on_key(&mut self, key: K, ctrl: bool, alt: bool, shift: bool, meta: bool) {
+        let cmd = if self.mac { meta } else { ctrl };
+        if self.onb_key(key) {
+            return;
+        }
+        if !self.palette.open && self.settings_key(key, cmd, shift) {
+            return;
+        }
+        let ctrl = cmd;
         let lower = match key {
             K::Char(c) => K::Char(c.to_ascii_lowercase()),
             k => k,
@@ -1087,6 +1130,8 @@ impl App {
         self.draw_expander(p);
         self.draw_ql(p);
         self.draw_notices(p);
+        self.draw_onb(p);
+        self.draw_settings(p);
         self.draw_menu(p);
         self.draw_palette(p);
         self.draw_perf(p);
@@ -1159,7 +1204,7 @@ impl App {
     fn draw_notices(&mut self, p: &mut Painter) {
         use crate::gfx::paint::Align;
         p.save();
-        p.layer(2);
+        p.layer(3);
         let [w, h] = self.size;
         let mut y = h - 18.0;
         let now = self.rnow;
@@ -1192,6 +1237,17 @@ impl App {
             y -= nh + 8.0;
         }
         p.restore();
+    }
+}
+
+fn detect_mac() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        web_sys::window().and_then(|w| w.navigator().platform().ok()).map(|p| p.contains("Mac")).unwrap_or(false)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        cfg!(target_os = "macos")
     }
 }
 

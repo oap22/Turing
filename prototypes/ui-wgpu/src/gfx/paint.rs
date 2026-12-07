@@ -126,7 +126,7 @@ pub enum Align {
     Right,
 }
 
-pub const MAIN_LAYERS: usize = 4;
+pub const MAIN_LAYERS: usize = 8;
 
 pub struct Painter {
     pub shapes: Vec<ShapeInst>,

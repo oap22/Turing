@@ -674,7 +674,7 @@ impl App {
         let t = (((self.now - menu.t_open) / 0.1) as f32).clamp(0.0, 1.0);
         let anchor = menu.anchor;
         p.save();
-        p.layer(3);
+        p.layer(6);
         p.opacity = t;
         let [w, h] = self.size;
         self.hits.push((Rect::new(0.0, 0.0, w, h), Hit::MenuScrim));

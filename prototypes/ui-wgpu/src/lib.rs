@@ -528,7 +528,7 @@ pub fn headless_shot(opts: &Opts) {
         "session-open-mid" => 1.0 + 0.12,
         _ => 1.2,
     };
-    let key = |c: K, shift: bool| Input::Key { key: c, ctrl: true, alt: false, shift };
+    let key = |c: K, shift: bool| Input::Key { key: c, ctrl: true, alt: false, shift, meta: false };
     let mut t = 0.0f64;
     while t <= shot_at + 1e-9 {
         if t == 0.0 {
@@ -547,7 +547,7 @@ pub fn headless_shot(opts: &Opts) {
             match view {
                 "palette" => {
                     for c in "res".chars() {
-                        app.input(Input::Key { key: K::Char(c), ctrl: false, alt: false, shift: false }, t);
+                        app.input(Input::Key { key: K::Char(c), ctrl: false, alt: false, shift: false, meta: false }, t);
                     }
                 }
                 "zoomed" => app.input(key(K::Enter, true), t),
@@ -783,12 +783,13 @@ impl ApplicationHandler<UserEv> for Runner {
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 if event.state == ElementState::Pressed {
-                    let ctrl = self.mods.control_key() || self.mods.super_key();
+                    let ctrl = self.mods.control_key();
+                    let meta = self.mods.super_key();
                     let alt = self.mods.alt_key();
                     let shift = self.mods.shift_key();
                     let key = map_key(&event.logical_key);
                     // Ctrl+Alt+arrow may come through as a different logical key; use the physical key too
-                    self.input(Input::Key { key, ctrl, alt, shift });
+                    self.input(Input::Key { key, ctrl, alt, shift, meta });
                 }
             }
             WindowEvent::Touch(t) => {
