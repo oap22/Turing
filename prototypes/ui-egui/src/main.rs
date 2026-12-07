@@ -15,6 +15,7 @@ mod icons_raw;
 mod settings;
 mod icons;
 mod appicon;
+mod sized;
 mod tip;
 mod keys;
 #[cfg(feature = "shots")]

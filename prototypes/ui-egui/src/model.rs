@@ -16,6 +16,8 @@ pub struct Proc {
     pub name: &'static str,
     pub what: &'static str,
     pub share: f32,
+    /// memory column (the mockup's 4th field, shown at L size)
+    pub mem: &'static str,
 }
 
 pub struct Machine {
@@ -74,7 +76,18 @@ fn metric(name: &'static str, v: f32, unit: &'static str, max: f32) -> Metric {
     Metric { name, v, unit, max, hist: std::iter::repeat_n(v, 30).collect() }
 }
 fn proc_(name: &'static str, what: &'static str, share: f32) -> Proc {
-    Proc { name, what, share }
+    let mem = match name {
+        "carry4x-s3" => "12 GB",
+        "carry4x-s5" => "11 GB",
+        "turingd" => "0.2 GB",
+        "tok-unigram-s2" => "31 GB",
+        "tok-unigram-s3" => "30 GB",
+        "hf-eval" => "18 GB",
+        "ghostty" => "0.4 GB",
+        "turing" => "0.3 GB",
+        _ => "0.1 GB",
+    };
+    Proc { name, what, share, mem }
 }
 
 pub fn machines() -> Vec<Machine> {
@@ -258,3 +271,21 @@ pub const PKINDS: [(&str, &str, &str, &str); 8] = [
     ("batch", "Batch", "grid", "Each arm against control, one dot per seed"),
     ("state", "State", "pulse", "What is happening, in one sentence"),
 ];
+
+/// Does this machine have runs (run panes are allowed in its sections)?
+pub fn has_runs(machine: &str) -> bool {
+    matches!(machine, "cthulhu" | "rosie")
+}
+const ROSIE_RUNS: [&str; 6] = ["tok-bpe-s1", "tok-bpe-s2", "tok-bpe-s3", "tok-unigram-s1", "tok-unigram-s2", "tok-unigram-s3"];
+/// The run names on a machine, in Runs-pane order.
+pub fn run_names(machine: &str) -> Vec<String> {
+    use crate::chart::{ARMS, SEEDS};
+    match machine {
+        "cthulhu" => (0..ARMS.len()).flat_map(|a| (0..SEEDS).map(move |i| format!("{}-s{}", ARMS[a], i + 1))).collect(),
+        "rosie" => ROSIE_RUNS.iter().map(|s| s.to_string()).collect(),
+        _ => vec![],
+    }
+}
+pub fn run_name(machine: &str, row: usize) -> String {
+    run_names(machine).get(row).cloned().unwrap_or_else(|| "run".into())
+}

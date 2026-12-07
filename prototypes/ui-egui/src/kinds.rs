@@ -153,41 +153,80 @@ pub fn plot_rect(body: Rect) -> Rect {
     Rect::from_min_max(pos2(body.left() + PLOT_L, body.top() + PLOT_T), pos2(body.right() - PLOT_R, body.bottom() - PLOT_B))
 }
 
-/// The v2 chart look, ported from `render_chart` in prototypes/ui-gpui/src/shell.rs.
+/// Where the plot sits in a chart body of size class `cls` (PANES.md §4).
+pub fn plot_rect_c(body: Rect, cls: u8) -> Rect {
+    match cls {
+        crate::sized::S => Rect::from_min_max(pos2(body.left() + 10.0, body.top() + 10.0), pos2(body.right() - 64.0, body.bottom() - 10.0)),
+        crate::sized::L => Rect::from_min_max(pos2(body.left() + PLOT_L + 6.0, body.top() + PLOT_T + 30.0), pos2(body.right() - PLOT_R - 70.0, body.bottom() - PLOT_B - 96.0)),
+        _ => plot_rect(body),
+    }
+}
+
+/// What a chart drew that the pane needs back (the L legend toggle).
+#[derive(Default)]
+pub struct ChartOut {
+    pub seeds_toggle: Option<Rect>,
+}
+
+/// The v2 chart look, ported from `render_chart` in prototypes/ui-gpui/src/shell.rs, with the
+/// PANES.md S and L layouts. `yr` is the eased y range (CHT-03), `cursor` the shared step (CHT-08).
 #[allow(clippy::too_many_arguments)]
-pub fn chart(out: &mut Vec<Shape>, p: &Painter, body: Rect, s: &Series, arms: [usize; 2], v: chart::View, cols: &mut Vec<chart::Col>, hover: Option<Pos2>) {
-    let plot = plot_rect(body);
+pub fn chart(out: &mut Vec<Shape>, p: &Painter, body: Rect, s: &Series, arms: [usize; 2], v: chart::View, cols: &mut Vec<chart::Col>, hover: Option<Pos2>, cls: u8, seeds_on: bool, yr: &mut Option<(f32, f32)>, cursor: Option<f32>) -> ChartOut {
+    use crate::sized::{L, S};
+    let mut res = ChartOut::default();
+    let plot = plot_rect_c(body, cls);
     if plot.width() < 20.0 || plot.height() < 20.0 {
-        return;
+        return res;
     }
     let n = plot.width().max(1.0) as usize;
     let (lo, hi) = chart::decimate(s, arms, v, n, cols);
     let pad = (hi - lo).max(1e-3) * 0.04;
-    let (lo, hi) = (lo - pad, hi + pad);
+    let target = (lo - pad, hi + pad);
+    // CHT-03: the y range eases 25 % of the way each frame
+    let (lo, hi) = match yr {
+        Some((a, b)) if a.is_finite() && b.is_finite() => {
+            let na = *a + (target.0 - *a) * 0.25;
+            let nb = *b + (target.1 - *b) * 0.25;
+            let snap = (na - target.0).abs() < 1e-4 && (nb - target.1).abs() < 1e-4;
+            let v = if snap { target } else { (na, nb) };
+            *yr = Some(v);
+            v
+        }
+        _ => {
+            *yr = Some(target);
+            target
+        }
+    };
     let ph = plot.height();
     let ymap = |y: f32| plot.top() + (1.0 - (y - lo) / (hi - lo)) * ph;
     let xs = |i: usize| plot.left() + i as f32 + 0.5;
-    // four quiet grid lines + y labels
-    for i in 0..=3 {
-        let py = (plot.top() + ph * i as f32 / 3.0).round();
-        out.push(Shape::line_segment([pos2(plot.left(), py + 0.5), pos2(plot.right(), py + 0.5)], Stroke::new(1.0, alpha(LINE(), 0.7))));
-        let y = hi - (hi - lo) * i as f32 / 3.0;
-        txt(out, p, pos2(plot.left() - 8.0, py), Align2::RIGHT_CENTER, &format!("{y:.2}"), mono(11.0), MUTE());
+    if cls != S {
+        // quiet grid lines + y labels (L: more ticks)
+        let ny = if cls == L { 6 } else { 3 };
+        for i in 0..=ny {
+            let py = (plot.top() + ph * i as f32 / ny as f32).round();
+            out.push(Shape::line_segment([pos2(plot.left(), py + 0.5), pos2(plot.right(), py + 0.5)], Stroke::new(1.0, alpha(LINE(), 0.7))));
+            let y = hi - (hi - lo) * i as f32 / ny as f32;
+            txt(out, p, pos2(plot.left() - 8.0, py), Align2::RIGHT_CENTER, &if cls == L { format!("{y:.3}") } else { format!("{y:.2}") }, mono(11.0), MUTE());
+        }
+        // x labels
+        let step = chart::nice_step(v.span(), if cls == L { 9.0 } else { 5.0 });
+        let mut x = (v.x0 / step).ceil() * step;
+        while x <= v.x1 + 1e-6 {
+            let fx = ((x - v.x0) / v.span()) as f32 * plot.width();
+            txt(out, p, pos2(plot.left() + fx, plot.bottom() + PLOT_B - 4.0), Align2::CENTER_BOTTOM, &chart::fmt_count(x), mono(11.0), MUTE());
+            x += step;
+        }
     }
-    // x labels
-    let step = chart::nice_step(v.span(), 5.0);
-    let mut x = (v.x0 / step).ceil() * step;
-    while x <= v.x1 + 1e-6 {
-        let fx = ((x - v.x0) / v.span()) as f32 * plot.width();
-        txt(out, p, pos2(plot.left() + fx, body.bottom() - 4.0), Align2::CENTER_BOTTOM, &chart::fmt_count(x), mono(11.0), MUTE());
-        x += step;
+    if cls == L && seeds_on {
+        crate::sized::seed_lines(out, cols, xs, ymap);
     }
     let mut end = [(f32::NAN, f32::NAN, 0usize); 2]; // (y px, value, column)
     for k in 0..2 {
         let col = ARM_COL()[k];
         // band: min..max across seeds, one mesh of quads between neighbouring columns
         let mut m = Mesh::default();
-        let fc = alpha(col, 0.16);
+        let fc = alpha(col, if seeds_on && cls == L { 0.08 } else { 0.16 });
         let mut prev: Option<u32> = None;
         for (i, c) in cols.iter().enumerate() {
             let (mn, mx, _) = c.arm[k];
@@ -215,7 +254,7 @@ pub fn chart(out: &mut Vec<Shape>, p: &Painter, body: Rect, s: &Series, arms: [u
             end[k] = (ymap(c.arm[k].2), c.arm[k].2, i);
         }
     }
-    // arm names at the right end of each line, nudged apart if they collide
+    // labels at the right end of each line, nudged apart if they collide
     let mut ys = [end[0].0, end[1].0];
     if (ys[0] - ys[1]).abs() < 16.0 {
         let mid = (ys[0] + ys[1]) / 2.0;
@@ -227,8 +266,16 @@ pub fn chart(out: &mut Vec<Shape>, p: &Painter, body: Rect, s: &Series, arms: [u
         if end[k].0.is_nan() {
             continue;
         }
-        let name = chart::ARMS[arms[k]];
         let ex = xs(end[k].2);
+        if cls == S || cls == L {
+            // S: one end value label per line; L: name and value in the right gutter
+            let lab = if cls == S { format!("{:.3}", end[k].1) } else { format!("{:.3}", end[k].1) };
+            let x0 = if ex > plot.right() - 4.0 { plot.right() + 6.0 } else { ex + 6.0 };
+            out.push(Shape::circle_filled(pos2(ex, end[k].0), 3.0, ARM_COL()[k]));
+            txt(out, p, pos2(x0, ys[k]), Align2::LEFT_CENTER, &lab, mono(11.5), ARM_COL()[k]);
+            continue;
+        }
+        let name = chart::ARMS[arms[k]];
         let lab_y = ys[k] - 8.0;
         if ex > plot.right() - 4.0 {
             txt(out, p, pos2(plot.right() - 2.0, lab_y), Align2::RIGHT_BOTTOM, name, fm(12.0), ARM_COL()[k]);
@@ -236,8 +283,12 @@ pub fn chart(out: &mut Vec<Shape>, p: &Painter, body: Rect, s: &Series, arms: [u
             txt(out, p, pos2(ex + 6.0, ys[k]), Align2::LEFT_CENTER, name, fm(12.0), ARM_COL()[k]);
         }
     }
-    // hover crosshair + readout
+    if cls == S {
+        return res;
+    }
+    // hover crosshair + readout; else the shared cursor (CHT-08), else the end
     let mut readout = (v.x1, [end[0].1, end[1].1]);
+    let mut at: Option<usize> = None;
     if let Some(hp) = hover
         && hp.x >= plot.left()
         && hp.x <= plot.right()
@@ -245,7 +296,16 @@ pub fn chart(out: &mut Vec<Shape>, p: &Painter, body: Rect, s: &Series, arms: [u
         && hp.y <= plot.bottom() + PLOT_B
         && !cols.is_empty()
     {
-        let i = ((hp.x - plot.left()).max(0.0) as usize).min(cols.len() - 1);
+        at = Some(((hp.x - plot.left()).max(0.0) as usize).min(cols.len() - 1));
+    } else if let Some(c) = cursor
+        && !cols.is_empty()
+    {
+        let fx = ((c as f64 - v.x0) / v.span()) as f32;
+        if (0.0..=1.0).contains(&fx) {
+            at = Some(((fx * plot.width()) as usize).min(cols.len() - 1));
+        }
+    }
+    if let Some(i) = at {
         let x = xs(i).round() + 0.5;
         out.push(Shape::line_segment([pos2(x, plot.top()), pos2(x, plot.bottom())], Stroke::new(1.0, alpha(FG(), 0.4))));
         let mut vals = [f32::NAN; 2];
@@ -261,10 +321,20 @@ pub fn chart(out: &mut Vec<Shape>, p: &Painter, body: Rect, s: &Series, arms: [u
         }
         readout = (v.x0 + (i as f64 + 0.5) * v.span() / cols.len() as f64, vals);
     }
+    if cls == L {
+        let lr = Rect::from_min_max(pos2(plot.left(), body.top() + 6.0), pos2(body.right() - 16.0, body.top() + 30.0));
+        res.seeds_toggle = Some(crate::sized::chart_legend(out, p, lr, arms, seeds_on, hover));
+        let ci = at.unwrap_or_else(|| end[1].2.max(end[0].2));
+        let vals = [0, 1].map(|k| cols.get(ci).map(|c| { let a = c.arm[k]; (a.0, a.1, a.2) }).unwrap_or((f32::NAN, f32::NAN, f32::NAN)));
+        let tr = Rect::from_min_max(pos2(plot.left(), plot.bottom() + PLOT_B + 14.0), pos2(body.right() - 16.0, body.bottom() - 8.0));
+        crate::sized::chart_table(out, p, tr, arms, vals, readout.0);
+        return res;
+    }
     let sr = txt(out, p, pos2(plot.left(), body.top() + 2.0), Align2::LEFT_TOP, &chart::fmt_count(readout.0.round()), mono(12.0), MUTE());
     let d = readout.1[1] - readout.1[0];
     let ds = if d.is_nan() { "Δ  —".to_string() } else { format!("Δ {}{:.3}", if d >= 0.0 { "+" } else { "−" }, d.abs()) };
     txt(out, p, pos2(sr.right() + 14.0, body.top() + 2.0), Align2::LEFT_TOP, &ds, mono(12.0), FG());
+    res
 }
 
 // ---------------- btop ----------------
@@ -354,10 +424,18 @@ fn graph(d: &[f32], w: usize, rows: usize) -> Vec<Line> {
 }
 
 /// The mockup's `drawBtop`, as cell runs. `w`, `hh` = columns and rows that fit.
-pub fn btop_lines(m: &Machine, net: &[f32], w: usize, hh: usize) -> Vec<Line> {
+/// btop at a size class: S = the cpu box only; L = a taller cpu history (more proc rows come
+/// from the height). The font never scales.
+pub fn btop_lines_c(m: &Machine, net: &[f32], w: usize, hh: usize, cls: u8) -> Vec<Line> {
     let w = w.max(40);
-    let hh = hh.max(14);
-    let g = ((hh as i64 - 14) / 2).clamp(2, 5) as usize;
+    let hh = if cls == crate::sized::S { hh.max(4) } else { hh.max(14) };
+    let g = if cls == crate::sized::S {
+        hh.saturating_sub(2).clamp(2, 8)
+    } else if cls == crate::sized::L {
+        ((hh as i64 - 14) / 2).clamp(2, 10) as usize
+    } else {
+        ((hh as i64 - 14) / 2).clamp(2, 5) as usize
+    };
     let side = w >= 56;
     let gw = w - 2 - if side { 23 } else { 0 };
     let hist: Vec<f32> = m.m[0].hist.iter().copied().collect();
@@ -392,6 +470,11 @@ pub fn btop_lines(m: &Machine, net: &[f32], w: usize, hh: usize) -> Vec<Line> {
         })
         .collect();
     let cpu = bx("¹", "cpu", 2, w, cpu_lines, vec![a(2, "┤"), fg("1000ms"), a(2, "├")]);
+    if cls == crate::sized::S {
+        let mut c = cpu;
+        c.truncate(hh);
+        return c;
+    }
     let w1 = w / 2;
     let w2 = w - w1;
     let mm = m.m.iter().find(|x| x.name.contains("Memory")).unwrap_or(&m.m[1]);
@@ -484,7 +567,7 @@ pub fn cell_w(p: &Painter, size: f32) -> f32 {
     p.layout_no_wrap("0".into(), mono(size), FG()).size().x
 }
 
-pub fn btop(out: &mut Vec<Shape>, p: &Painter, body: Rect, m: &Machine, net: &[f32]) {
+pub fn btop(out: &mut Vec<Shape>, p: &Painter, body: Rect, m: &Machine, net: &[f32], cls: u8) {
     let cw = cell_w(p, BTOP_FONT);
     let inner = body.shrink2(vec2(12.0, 6.0));
     if inner.width() < 160.0 {
@@ -492,7 +575,7 @@ pub fn btop(out: &mut Vec<Shape>, p: &Painter, body: Rect, m: &Machine, net: &[f
     }
     let w = ((body.width() - 24.0) / cw).floor() as usize;
     let hh = ((body.height() - 10.0) / BTOP_LH).floor() as usize;
-    let lines = btop_lines(m, net, w, hh);
+    let lines = btop_lines_c(m, net, w, hh, cls);
     let mut dots = Mesh::default();
     for (r, l) in lines.iter().enumerate() {
         let y = inner.top() + r as f32 * BTOP_LH;
@@ -628,26 +711,31 @@ pub fn cursor_shapes(out: &mut Vec<Shape>, cr: Rect, foc: f32, op: f32) {
 // ---------------- State (session Overview) ----------------
 /// The mockup's `drawState`: headline, sub-line, and (if the run waits on Owen) the
 /// "Batch cap reached" box. Returns the Continue / Stop here button rects when shown.
-pub fn state(out: &mut Vec<Shape>, p: &Painter, body: Rect, s: &Series, ask: bool, hover: Option<Pos2>) -> Option<(Rect, Rect)> {
-    let c = Rect::from_min_max(body.min + vec2(16.0, 6.0), body.max - vec2(16.0, 14.0));
+pub fn state(out: &mut Vec<Shape>, p: &Painter, body: Rect, s: &Series, ask: bool, hover: Option<Pos2>, big: bool) -> Option<(Rect, Rect)> {
+    let c = if big {
+        Rect::from_min_max(body.min + vec2(20.0, 12.0), pos2(body.right() - 20.0, body.top() + 12.0 + 190.0))
+    } else {
+        Rect::from_min_max(body.min + vec2(16.0, 6.0), body.max - vec2(16.0, 14.0))
+    };
     if c.width() < 40.0 || c.height() < 20.0 {
         return None;
     }
-    let need_w = if ask { 300f32.min(c.width() * 0.4) } else { 0.0 };
+    let need_w = if ask { if big { 400f32.min(c.width() * 0.45) } else { 300f32.min(c.width() * 0.4) } } else { 0.0 };
     let text_w = (c.width() - if ask { need_w + 18.0 } else { 0.0 }).max(40.0);
     let s2 = chart::stats(s, 1);
     let mut job = LayoutJob::default();
-    let hl = |col| TextFormat { font_id: fm(19.0), color: col, line_height: Some(19.0 * 1.3), ..Default::default() };
+    let hs = if big { 26.0 } else { 19.0 };
+    let hl = |col| TextFormat { font_id: fm(hs), color: col, line_height: Some(hs * 1.3), ..Default::default() };
     job.append("carry2x is ahead of control by ", 0.0, hl(FG()));
     job.append(&chart::f3(s2.m), 0.0, hl(OK()));
     job.append(".", 0.0, hl(FG()));
-    job.wrap.max_width = text_w.min(46.0 * 9.6); // max-width 46ch
+    job.wrap.max_width = text_w.min(46.0 * hs * 0.5); // max-width 46ch
     let g = p.layout_job(job);
     let left = chart::len(2) < chart::N;
     let pct = (chart::len(2) as f32 / chart::N as f32 * 100.0).round();
     let mins = ((chart::N - chart::len(2)) as f32 / chart::N as f32 * 200.0 * 0.7).round();
     let sub_s = if left { format!("carry4x is {pct}% done, about {mins} min left.") } else { "All arms finished. The verdict is ready to review.".into() };
-    let sub = txt_clip(p, &sub_s, f(13.0), MUTE(), text_w, 2, None);
+    let sub = txt_clip(p, &sub_s, f(if big { 15.0 } else { 13.0 }), MUTE(), text_w, 2, None);
     let th = g.size().y + 5.0 + sub.size().y;
     let ty = c.center().y - th / 2.0;
     out.push(Shape::galley(pos2(c.left(), ty), g.clone(), FG()));
@@ -655,8 +743,20 @@ pub fn state(out: &mut Vec<Shape>, p: &Painter, body: Rect, s: &Series, ask: boo
     if !ask {
         return None;
     }
-    // the "need" box
-    let bh = 10.0 + 18.0 + 9.0 + 26.0 + 10.0;
+    // the "need" box (L: with its full explanation)
+    let expl = big.then(|| {
+        txt_clip(
+            p,
+            "The batch used its cap of 15 runs. Continue starts 5 more seeds of carry4x, about 2 h on cthulhu. Stop here keeps the verdicts you have now.",
+            f(12.5),
+            MUTE(),
+            need_w - 24.0,
+            4,
+            Some(12.5 * 1.45),
+        )
+    });
+    let eh = expl.as_ref().map_or(0.0, |g| g.size().y + 8.0);
+    let bh = 10.0 + 18.0 + 9.0 + eh + 26.0 + 10.0;
     let nb = Rect::from_min_size(pos2(c.right() - need_w, c.center().y - bh / 2.0), vec2(need_w, bh));
     out.push(Shape::Rect(RectShape::stroke(nb, 12.0, Stroke::new(1.0, mix(LINE(), WAIT(), 0.45)), StrokeKind::Inside)));
     let qy = nb.top() + 10.0 + 9.0;
@@ -664,7 +764,10 @@ pub fn state(out: &mut Vec<Shape>, p: &Painter, body: Rect, s: &Series, ask: boo
     let q = txt_clip(p, "Batch cap reached. Continue?", fm(13.0), FG(), (need_w - 24.0 - 22.0).max(10.0), 1, None);
     let qh = q.size().y;
     out.push(Shape::galley(pos2(nb.left() + 12.0 + 22.0, qy - qh / 2.0), q, FG()));
-    let by = qy + 9.0 + 9.0;
+    if let Some(g) = expl {
+        out.push(Shape::galley(pos2(nb.left() + 12.0, qy + 9.0 + 6.0), g, MUTE()));
+    }
+    let by = qy + 9.0 + 9.0 + eh;
     let cw = p.layout_no_wrap("Continue".into(), fm(12.0), BG()).size().x + 20.0;
     let sw = p.layout_no_wrap("Stop here".into(), fm(12.0), FG()).size().x + 20.0;
     let cb = Rect::from_min_size(pos2(nb.left() + 12.0, by), vec2(cw, 26.0));
@@ -683,57 +786,4 @@ fn icon_msg(out: &mut Vec<Shape>, c: Pos2, col: Color32) {
     let r = Rect::from_center_size(c - vec2(0.0, 1.0), vec2(12.0, 9.0));
     out.push(Shape::Rect(RectShape::stroke(r, 2.5, s, StrokeKind::Middle)));
     out.push(Shape::line(vec![pos2(r.left() + 3.0, r.bottom()), pos2(r.left() + 2.0, r.bottom() + 3.0), pos2(r.left() + 6.0, r.bottom())], s));
-}
-
-// ---------------- Batch (session Batch tab) ----------------
-/// The mockup's `drawBatch`: per arm, a track from -0.04 to +0.08 with the zero line,
-/// the dashed MDE line, the CI bar, one dot per seed, the mean tick and a verdict.
-pub fn batch(out: &mut Vec<Shape>, p: &Painter, body: Rect, s: &Series) {
-    let c = Rect::from_min_max(body.min + vec2(16.0, 8.0), body.max - vec2(16.0, 12.0));
-    let x0 = c.left() + 72.0 + 14.0;
-    let x1 = c.right() - 96.0 - 14.0;
-    if x1 - x0 < 40.0 {
-        return;
-    }
-    let (lo, hi) = (-0.04f32, 0.08f32);
-    let x = |v: f32| x0 + (v - lo) / (hi - lo) * (x1 - x0);
-    let cap = txt_clip(p, "Difference from control, each dot one seed. Dashed line: smallest gain worth having.", f(11.0), MUTE(), x1 - x0, 3, Some(11.0 * 1.45));
-    let total = 14.0 + 16.0 + 30.0 + 16.0 + 30.0 + 16.0 + cap.size().y;
-    let mut y = (c.center().y - total / 2.0).max(c.top());
-    // axis
-    for (i, v) in [-0.04f32, 0.0, 0.04, 0.08].iter().enumerate() {
-        let l = if *v > 0.0 { format!("+{v:.2}") } else { format!("{v:.2}") };
-        let a = match i {
-            0 => Align2::LEFT_CENTER,
-            3 => Align2::RIGHT_CENTER,
-            _ => Align2::CENTER_CENTER,
-        };
-        txt(out, p, pos2(x(*v), y + 7.0), a, &l, mono(11.0), MUTE());
-    }
-    y += 14.0 + 16.0;
-    let c2 = ARM_COL()[1];
-    for arm in 1..3 {
-        let st = chart::stats(s, arm);
-        let cy = y + 15.0;
-        txt(out, p, pos2(c.left(), cy), Align2::LEFT_CENTER, chart::ARMS[arm], fm(13.0), FG());
-        // zero line
-        out.push(Shape::line_segment([pos2(x(0.0), y), pos2(x(0.0), y + 30.0)], Stroke::new(1.0, LINE())));
-        // dashed MDE line
-        out.extend(Shape::dashed_line(&[pos2(x(chart::MDE), y), pos2(x(chart::MDE), y + 30.0)], Stroke::new(1.0, c2), 3.0, 3.0));
-        // CI bar
-        out.push(Shape::Rect(RectShape::filled(Rect::from_min_max(pos2(x(st.lo), cy - 3.0), pos2(x(st.hi), cy + 3.0)), 3.0, alpha(FG(), 0.16))));
-        for d in st.d {
-            out.push(Shape::circle_filled(pos2(x(d), cy), 3.5, alpha(c2, 0.85)));
-        }
-        out.push(Shape::Rect(RectShape::filled(Rect::from_center_size(pos2(x(st.m), cy), vec2(3.0, 16.0)), 2.0, FG())));
-        let (vt, vc) = match st.out {
-            chart::Verdict::Running => ("Running", RUN()),
-            chart::Verdict::Better => ("Better", OK()),
-            chart::Verdict::NoGain => ("No real gain", MUTE()),
-            chart::Verdict::NotSure => ("Not sure yet", MUTE()),
-        };
-        txt(out, p, pos2(c.right(), cy), Align2::RIGHT_CENTER, vt, fm(12.0), vc);
-        y += 30.0 + 16.0;
-    }
-    out.push(Shape::galley(pos2(x0, y), cap, MUTE()));
 }

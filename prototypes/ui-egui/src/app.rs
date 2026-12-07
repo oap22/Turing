@@ -224,6 +224,7 @@ pub struct App {
     frame_inputs: Vec<Instant>,
     scene_step: u32,
     scene_ptr: Option<Pos2>,
+    scene_click: bool,
     cpu_override: Option<f32>,
     motion_wait: Vec<(Instant, u64)>,
     // board
@@ -363,6 +364,7 @@ impl App {
             frame_inputs: vec![],
             scene_step: 0,
             scene_ptr: None,
+            scene_click: false,
             cpu_override: None,
             motion_wait: vec![],
             cards: initial_cards(),
@@ -518,6 +520,9 @@ impl App {
 
     fn toggle_ql(&mut self, now: f64) {
         let on = self.ql.to < 0.5;
+        if on {
+            self.panes.ql_prepare();
+        }
         self.ql.set(if on { 1.0 } else { 0.0 }, now, T_FLOAT());
         self.ql_sc.set(if on { 1.0 } else { 0.0 }, now, T_FLOAT());
         self.panes.anim_started = true;
@@ -1142,6 +1147,130 @@ impl App {
             }
             return;
         }
+        // PANES.md shots: size-<kind>-<s|m|l>. S = split beside a pane in the all-machines
+        // Panes view; M = cthulhu focused (Health, Runs) or the session tab as laid out; L = zoomed.
+        if let Some(rest) = sc.strip_prefix("size-") {
+            use crate::panes::Kind as K;
+            let (kn, c) = rest.split_once('-').unwrap_or((rest, "m"));
+            let kind = match kn {
+                "health" => K::Health,
+                "runs" => K::Runs,
+                "chart" => K::Chart,
+                "batch" => K::Batch,
+                "btop" => K::Btop,
+                _ => K::State,
+            };
+            let find = |app: &Self, k: K| app.panes.leaves_in_order().into_iter().find(|p| app.panes.panes[p].kind == k && app.panes.visible(*p));
+            let machine_kind = matches!(kind, K::Health | K::Runs | K::Btop);
+            if c == "s" {
+                if step(self, 0) {
+                    if kind == K::Btop {
+                        self.panes.focus_machine(0, now);
+                    }
+                    let base = if kind == K::Runs { K::Runs } else if kind == K::Btop { K::Btop } else { K::Health };
+                    if let Some(b) = find(self, base) {
+                        self.panes.set_focus(b, now);
+                        let nk = if machine_kind { K::Term } else { kind };
+                        self.panes.split(b, true, nk, now);
+                    }
+                }
+                return;
+            }
+            if machine_kind {
+                if step(self, 0) {
+                    self.panes.focus_machine(if kind == K::Btop { 2 } else { 1 }, now);
+                }
+                if step(self, 1) {
+                    if let Some(b) = find(self, kind) {
+                        self.panes.set_focus(b, now);
+                        if c == "l" {
+                            self.panes.toggle_zoom(now);
+                        }
+                    }
+                }
+                return;
+            }
+            if step(self, 0) {
+                self.set_view(true, now);
+            }
+            if step(self, 1) {
+                self.pending_open = Some("mem");
+            }
+            if step(self, 2) && kind == K::Batch {
+                self.panes.go_tab(1, now);
+            }
+            if step(self, 3) {
+                if let Some(b) = find(self, kind) {
+                    self.panes.set_focus(b, now);
+                    if c == "l" {
+                        self.panes.toggle_zoom(now);
+                    }
+                }
+            }
+            if step(self, 4) && kind == K::Batch && c == "l" {
+                // hover a dot so the L tooltip shows
+                self.scene_ptr = self.panes.batch_dot;
+            }
+            return;
+        }
+        // PANES.md §2/§3: a run pane in a section with no Runs pane, the picker dimming, and a
+        // section switched to a machine with no runs.
+        match sc.as_str() {
+            "link-pick" => {
+                if step(self, 0) {
+                    use crate::panes::Kind as K;
+                    if let Some(b) = self.panes.leaves_in_order().into_iter().find(|p| self.panes.panes[p].kind == K::Btop) {
+                        self.panes.set_focus(b, now);
+                        self.panes.split(b, false, K::Chart, now);
+                    }
+                }
+                if step(self, 1)
+                    && let Some(c) = self.panes.targets.pick
+                {
+                    self.scene_ptr = Some(c);
+                    self.scene_click = true;
+                }
+                return;
+            }
+            "link-noruns" => {
+                if step(self, 0) {
+                    use crate::panes::Kind as K;
+                    if let Some(b) = self.panes.leaves_in_order().into_iter().find(|p| self.panes.panes[p].kind == K::Health) {
+                        self.panes.set_focus(b, now);
+                        self.panes.split(b, true, K::Chart, now);
+                    }
+                }
+                if step(self, 1) {
+                    self.panes.set_machine(0, 2, now);
+                }
+                return;
+            }
+            "newpane-dim" => {
+                if step(self, 0) {
+                    use crate::panes::Kind as K;
+                    if let Some(t) = self.panes.leaves_in_order().into_iter().find(|p| self.panes.panes[p].kind == K::Term) {
+                        self.panes.set_focus(t, now);
+                    }
+                }
+                if step(self, 1) {
+                    self.open_picker(palette::Mode::NewPane(true), now);
+                }
+                return;
+            }
+            "split-fallback" => {
+                if step(self, 0) {
+                    use crate::panes::Kind as K;
+                    if let Some(t) = self.panes.leaves_in_order().into_iter().find(|p| self.panes.panes[p].kind == K::Term) {
+                        self.panes.set_focus(t, now);
+                    }
+                }
+                if step(self, 1) {
+                    self.panes.split_kind(true, crate::panes::Kind::Chart, now);
+                }
+                return;
+            }
+            _ => {}
+        }
         match sc.as_str() {
             "reconnect" => {
                 if step(self, 0) {
@@ -1258,8 +1387,37 @@ impl App {
         self.card_rects.get("mem").map(|r| pos2(r.left() + 120.0, r.top() + 44.0))
     }
     #[allow(dead_code)]
+    pub fn debug_pane_center(&self, kind: &str, machine: usize) -> Option<Pos2> {
+        let id = self.panes.leaves_in_order().into_iter().find(|p| {
+            let q = &self.panes.panes[p];
+            format!("{:?}", q.kind) == kind && q.machine == machine && q.closing.is_none()
+        })?;
+        self.panes.rects.get(&id).map(|r| r.center())
+    }
+    #[allow(dead_code)]
+    pub fn debug_last_notice(&self) -> Option<String> {
+        self.notices.last().map(|n| n.text.clone())
+    }
+    #[allow(dead_code)]
+    pub fn debug_links(&self) -> String {
+        self.panes.debug_links()
+    }
+    #[allow(dead_code)]
+    pub fn debug_runs_row(&self, i: usize) -> Option<Pos2> {
+        self.panes.debug_runs_row(i)
+    }
+    #[allow(dead_code)]
+    pub fn debug_set_machine(&mut self, si: usize, m: usize) {
+        let now = self.panes.last_t;
+        self.panes.set_machine(si, m, now);
+    }
+    #[allow(dead_code)]
     pub fn take_scene_ptr(&mut self) -> Option<Pos2> {
         self.scene_ptr.take()
+    }
+    #[allow(dead_code)]
+    pub fn take_scene_click(&mut self) -> bool {
+        std::mem::take(&mut self.scene_click)
     }
 
     fn scene_inject(&mut self, raw: &mut egui::RawInput) {

@@ -153,6 +153,8 @@ pub fn f3(v: f32) -> String {
 #[derive(Clone, Copy, Default)]
 pub struct Col {
     pub arm: [(f32, f32, f32); 2],
+    /// per arm, each seed's mean in this column (for the L-size "seeds" lines)
+    pub seeds: [[f32; SEEDS]; 2],
 }
 
 /// Visible x range in steps.
@@ -213,6 +215,7 @@ pub fn decimate(s: &Series, arms: [usize; 2], v: View, cols: usize, out: &mut Ve
             let (mut mn, mut mx, mut sum) = (f32::MAX, f32::MIN, 0.0f32);
             for seed in 0..SEEDS {
                 let m = s.mean(arm, seed, a, b);
+                col.seeds[k][seed] = m;
                 mn = mn.min(m);
                 mx = mx.max(m);
                 sum += m;

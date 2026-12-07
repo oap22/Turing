@@ -11,6 +11,7 @@
 use crate::anim::{Tween, ease, lerp};
 use crate::chart::{self, Series};
 use crate::kinds;
+use crate::sized;
 use crate::model::{self, Lcg, Machine};
 use crate::theme::*;
 use egui::emath::TSTransform;
@@ -59,6 +60,39 @@ pub struct Pane {
     /// terminal cursor follower (lead, tail) and its target
     pub tc: Option<(Pos2, Pos2)>,
     pub tc_jump: bool,
+    // ---- PANES.md ----
+    /// size class with hysteresis (S/M/L), and what is shown (S/M/L or 3 = tiny)
+    pub szc: Option<u8>,
+    pub shown: u8,
+    /// class crossfade: (old shown class, t0)
+    pub xf: Option<(u8, f64)>,
+    /// Runs: the selected row (drives the linked run panes in its section)
+    pub sel_row: Option<usize>,
+    /// Runs L: sort key and direction
+    pub sort: (u8, bool),
+    /// run panes with no Runs pane in the section: the pinned run (machine, row)
+    pub pin: Option<(usize, usize)>,
+    /// Chart L: thin per-seed lines
+    pub seeds_on: bool,
+    /// State S "Needs you" popover / run-pane "Pick a run" menu open
+    pub pop: bool,
+    /// last selection made visible (Runs L keeps the selected row in view)
+    pub sel_seen: Option<(usize, (u8, bool))>,
+}
+
+/// How a run pane gets its run (PANES.md §2).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Link {
+    /// machine, row in `machine_runs`, pinned
+    Run(usize, usize, bool),
+    /// no Runs pane in the section: "Pick a run ▾"
+    Pick(usize),
+    /// the section's machine has no runs
+    NoRuns(usize),
+}
+
+pub fn is_run_kind(k: Kind) -> bool {
+    matches!(k, Kind::Chart | Kind::Batch | Kind::State)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -134,6 +168,8 @@ pub struct Targets {
     pub health_title: Option<Pos2>,
     pub chart: Option<Pos2>,
     pub ask: Option<Pos2>,
+    /// "Pick a run ▾" button (scenes)
+    pub pick: Option<Pos2>,
 }
 
 struct Div {
@@ -222,6 +258,12 @@ pub struct Panes {
     pub inset: [Tween; 4],
     pub dt: f32,
     pub last_t: f64,
+    /// quick look: the run it shows (machine, row), set when it opens
+    pub ql_link: Option<(usize, usize)>,
+    /// an L Batch pane's first dot (scenes hover it)
+    pub batch_dot: Option<Pos2>,
+    /// last frame's pane rects (nearest-Runs linking needs rects of panes not drawn yet)
+    prev_rects: HashMap<Pid, Rect>,
 }
 
 pub const WTABS: [&str; 3] = ["Overview", "Batch", "Runs"];
@@ -275,6 +317,9 @@ impl Panes {
             inset: [Tween::fixed(88.0), Tween::fixed(0.0), Tween::fixed(0.0), Tween::fixed(0.0)],
             dt: 0.016,
             last_t: 0.0,
+            ql_link: None,
+            batch_dot: None,
+            prev_rects: HashMap::new(),
         };
         s.reset();
         s
@@ -373,7 +418,19 @@ impl Panes {
             yr: None,
             tc: None,
             tc_jump: true,
+            szc: None,
+            shown: 1,
+            xf: None,
+            sel_row: None,
+            sort: (0, false),
+            pin: None,
+            seeds_on: false,
+            pop: false,
+            sel_seen: None,
         };
+        if kind == Kind::Runs {
+            p.sel_row = Some(if self.ms[machine].key == "cthulhu" { self.arm * chart::SEEDS + self.seed } else { 0 });
+        }
         if kind == Kind::Term {
             p.lines = kinds::term_boot(self.ms[machine].key);
         }
@@ -385,11 +442,136 @@ impl Panes {
         match p.kind {
             Kind::Health => "Health".into(),
             Kind::Runs => "Runs".into(),
-            Kind::Chart => format!("{}-s{}", chart::ARMS[self.arm], self.seed + 1),
+            Kind::Chart | Kind::Batch | Kind::State => {
+                let base = match p.kind {
+                    Kind::Batch => "Batch b03",
+                    Kind::State => "State",
+                    _ => "Chart",
+                };
+                match self.link_for(p) {
+                    Link::Run(m, row, pinned) => {
+                        let name = model::run_name(self.ms[m].key, row);
+                        let t = if p.kind == Kind::Chart { name } else { base.to_string() };
+                        if pinned { format!("{t} · pinned") } else { t }
+                    }
+                    _ => base.into(),
+                }
+            }
             Kind::Btop => "btop".into(),
             Kind::Term => p.agent.map_or("Terminal".into(), |a| crate::model::agent(a).1.into()),
-            Kind::State => "State".into(),
-            Kind::Batch => "Batch b03".into(),
+        }
+    }
+
+    // ---------------- PANES.md: run linking and allowed kinds ----------------
+    /// The run a run pane shows: session → the session's run; Panes view → the nearest Runs
+    /// pane in the same section; else its pin; else "Pick a run".
+    pub fn link_of(&self, id: Pid) -> Link {
+        match self.panes.get(&id) {
+            Some(p) => self.link_for(p),
+            None => Link::Pick(0),
+        }
+    }
+    pub fn link_for(&self, pane: &Pane) -> Link {
+        let id = pane.id;
+        let global = (0, self.arm * chart::SEEDS + self.seed);
+        if id == self.ql {
+            let (m, r) = self.ql_link.unwrap_or(global);
+            return Link::Run(m, r, false);
+        }
+        let Some(si) = self.sec_of(id) else { return Link::Run(global.0, global.1, false) };
+        if self.secs[si].ws {
+            return Link::Run(global.0, global.1, false);
+        }
+        let m = pane.machine;
+        if !model::has_runs(self.ms[m].key) {
+            return Link::NoRuns(m);
+        }
+        let rect_of = |q: Pid| self.rects.get(&q).or_else(|| self.prev_rects.get(&q)).copied();
+        let me = rect_of(id).map(|r| r.center());
+        let mut v = vec![];
+        leaves(&self.secs[si].root, &mut v);
+        let best = v
+            .iter()
+            .filter_map(|q| self.panes.get(q))
+            .filter(|q| q.kind == Kind::Runs && q.closing.is_none() && q.machine == m)
+            .min_by(|a, b| {
+                let d = |x: &Pane| match (me, rect_of(x.id)) {
+                    (Some(c), Some(r)) => c.distance(r.center()),
+                    _ => 0.0,
+                };
+                d(a).partial_cmp(&d(b)).unwrap()
+            });
+        if let Some(r) = best {
+            return Link::Run(m, r.sel_row.unwrap_or(0), false);
+        }
+        match pane.pin {
+            Some((pm, row)) if pm == m => Link::Run(m, row, true),
+            _ => Link::Pick(m),
+        }
+    }
+    /// The (arm, seed) a cthulhu run row stands for.
+    pub fn arm_seed(row: usize) -> (usize, usize) {
+        (row / chart::SEEDS, row % chart::SEEDS)
+    }
+    /// Can `kind` open in section `si`? Err = the reason (PANES.md §3).
+    pub fn allowed_in(&self, kind: Kind, si: Option<usize>) -> Result<(), String> {
+        let Some(si) = si else { return Ok(()) };
+        if !is_run_kind(kind) || self.secs[si].ws {
+            return Ok(());
+        }
+        let m = self.secs[si].swap_to.unwrap_or(self.secs[si].machine);
+        if model::has_runs(self.ms[m].key) { Ok(()) } else { Err(format!("{} has no runs", self.ms[m].key)) }
+    }
+    /// The section a new pane would go to (the focused one, else the first visible).
+    pub fn target_section(&self) -> Option<usize> {
+        self.split_target().and_then(|t| self.sec_of(t))
+    }
+    /// Check before opening `kind` by a key or command: a disallowed kind becomes a Terminal,
+    /// with a notice (PANES.md §3).
+    fn checked_kind(&mut self, kind: Kind, si: Option<usize>) -> Kind {
+        match self.allowed_in(kind, si) {
+            Ok(()) => kind,
+            Err(why) => {
+                self.notices.push(NoticeReq::Note(format!("{why} · opened a Terminal instead"), Some("pane.open.term".into()), Some("term")));
+                Kind::Term
+            }
+        }
+    }
+    /// Selftest: every visible pane's class and, for run panes, its link and title.
+    pub fn debug_links(&self) -> String {
+        let mut v = vec![];
+        for id in self.leaves_in_order() {
+            let Some(p) = self.panes.get(&id) else { continue };
+            let c = ["S", "M", "L", "tiny"][p.shown as usize];
+            if is_run_kind(p.kind) {
+                v.push(format!("{id}:{:?}/{c} {:?} \"{}\"", p.kind, self.link_for(p), self.kind_title(p)));
+            } else {
+                v.push(format!("{id}:{:?}/{c}", p.kind));
+            }
+        }
+        v.join("  ")
+    }
+    /// Selftest: the centre of row `i` of the first visible Runs pane (M layout).
+    pub fn debug_runs_row(&self, i: usize) -> Option<Pos2> {
+        let id = self.leaves_in_order().into_iter().find(|p| self.panes.get(p).is_some_and(|q| q.kind == Kind::Runs))?;
+        let r = self.rects.get(&id).or_else(|| self.prev_rects.get(&id))?;
+        let body = Rect::from_min_max(pos2(r.left(), r.top() + 32.0), r.max);
+        let rr = kinds::run_row_rect(body, i, self.panes[&id].scroll);
+        body.contains(rr.center()).then_some(rr.center())
+    }
+    /// The quick look shows the focused run pane's kind and run, else a Chart of the selected run.
+    pub fn ql_prepare(&mut self) {
+        let f = self.focus;
+        let (kind, link) = match self.panes.get(&f) {
+            Some(p) if is_run_kind(p.kind) && self.visible(f) => match self.link_for(p) {
+                Link::Run(m, r, _) => (p.kind, Some((m, r))),
+                _ => (Kind::Chart, None),
+            },
+            _ => (Kind::Chart, None),
+        };
+        self.ql_link = link;
+        if let Some(q) = self.panes.get_mut(&self.ql) {
+            q.kind = kind;
         }
     }
 
@@ -514,6 +696,8 @@ impl Panes {
         } else {
             Kind::Term
         };
+        let si = self.sec_of(self.focus);
+        let kind = self.checked_kind(kind, si);
         self.split(self.focus, row, kind, now);
     }
 
@@ -558,7 +742,8 @@ impl Panes {
             return false;
         }
         let target = if self.sec_of(u.near).is_some() && self.panes.get(&u.near).is_some_and(|p| p.closing.is_none()) { u.near } else { self.focus };
-        if let Some(np) = self.split(target, u.row, u.kind, now) {
+        let kind = self.checked_kind(u.kind, self.sec_of(target));
+        if let Some(np) = self.split(target, u.row, kind, now) {
             let p = self.panes.get_mut(&np).unwrap();
             p.machine = u.machine;
             if !u.lines.is_empty() {
@@ -614,7 +799,11 @@ impl Panes {
         let c = r.center();
         let mut best = None;
         let mut bs = f32::MAX;
-        for (&id, q) in &self.rects {
+        // sorted by id, so ties always go the same way (HashMap order is random per run)
+        let mut cands: Vec<(Pid, Rect)> = self.rects.iter().map(|(a, b)| (*a, *b)).collect();
+        cands.sort_by_key(|x| x.0);
+        for (id, q) in cands {
+            let q = &q;
             if id == self.focus || self.panes.get(&id).is_none_or(|p| p.closing.is_some()) {
                 continue;
             }
@@ -693,7 +882,7 @@ impl Panes {
         }
         s.swap_to = Some(m);
         s.area.set(0.25, now, T_FAST());
-        self.notices.push(NoticeReq::Text(format!("Section now shows {} · section.set_machine", self.ms[m].key)));
+        self.notices.push(NoticeReq::Note(format!("Section now shows {}", self.ms[m].key), Some("section.set_machine".into()), Some(self.ms[m].icon)));
         self.anim_started = true;
     }
 
@@ -755,6 +944,7 @@ impl Panes {
     /// Keyboard and palette splits (PAN-12: Mod+D Chart, Mod+Shift+D Terminal).
     pub fn split_kind(&mut self, row: bool, kind: Kind, now: f64) {
         if let Some(t) = self.split_target() {
+            let kind = self.checked_kind(kind, self.sec_of(t));
             self.split(t, row, kind, now);
         }
     }
@@ -772,6 +962,7 @@ impl Panes {
             }
         }
         let Some(t) = target else { return };
+        let kind = self.checked_kind(kind, self.sec_of(t));
         if let Some(np) = self.split(t, row, kind, now) {
             let mk = m.map(|m| self.ms[m].key);
             let p = self.panes.get_mut(&np).unwrap();
@@ -947,8 +1138,14 @@ impl Panes {
                     if let Some(p) = self.panes.get_mut(&id) {
                         p.machine = m;
                         if p.kind == Kind::Term {
+                            // TRM-11: agent panes become a plain shell on the new machine
+                            p.agent = None;
                             p.lines = kinds::term_boot(self.ms[m].key);
                             p.buf.clear();
+                        }
+                        if p.kind == Kind::Runs {
+                            p.sel_row = Some(if self.ms[m].key == "cthulhu" { self.arm * chart::SEEDS + self.seed } else { 0 });
+                            p.scroll = 0.0;
                         }
                     }
                 }
@@ -978,7 +1175,7 @@ impl Panes {
     }
 
     pub fn animating(&self, now: f64) -> bool {
-        self.panes.values().any(|p| p.foc.active(now) || p.body.active(now) || p.morph_to.is_some() || p.enter_t0.is_some() || p.closing.is_some() || p.stag_t0.is_some())
+        self.panes.values().any(|p| p.foc.active(now) || p.body.active(now) || p.morph_to.is_some() || p.enter_t0.is_some() || p.closing.is_some() || p.stag_t0.is_some() || p.xf.is_some())
             || self.secs.iter().any(|s| {
                 s.vis.active(now) || s.op.active(now) || s.area.active(now) || s.swap_to.is_some() || s.zt.active(now) || s.zf.active(now) || tree_active(&s.root, now)
             })
@@ -1118,7 +1315,7 @@ impl Panes {
     // ---------------- the view ----------------
     /// Once per frame, before `ui` / `ui_session`.
     pub fn begin_frame(&mut self) {
-        self.rects.clear();
+        self.prev_rects = std::mem::take(&mut self.rects);
         self.divs.clear();
         self.targets = Targets::default();
     }
@@ -1297,7 +1494,7 @@ impl Panes {
         let id = self.ql;
         self.draw_pane(ui, p, id, r, 1.0, now, live, hover, None, series, &mut actions);
         for a in actions {
-            if let Action::Select(..) = a {
+            if matches!(a, Action::Select(..) | Action::RunsSel(..) | Action::Answer(_)) {
                 self.run_action(a, now);
             }
         }
@@ -1384,6 +1581,20 @@ impl Panes {
                     self.notices.push(NoticeReq::Answered(yes));
                 }
             }
+            Action::RunsSel(id, row) => {
+                let cth = self.panes.get(&id).is_some_and(|p| self.ms[p.machine].key == "cthulhu");
+                if let Some(p) = self.panes.get_mut(&id) {
+                    p.sel_row = Some(row);
+                }
+                if cth {
+                    let (a, seed) = Self::arm_seed(row);
+                    if a != 0 {
+                        self.arm = a;
+                    }
+                    self.seed = seed;
+                }
+                self.chart_changed = true;
+            }
             Action::Select(arm, seed) => {
                 if arm != 0 {
                     self.arm = arm;
@@ -1392,6 +1603,326 @@ impl Panes {
                 self.chart_changed = true;
             }
         }
+    }
+
+    /// A popover above the panes (State S ask, "Pick a run" menu): its own Foreground layer.
+    fn popover(ctx: &egui::Context, id: Pid, r: Rect, shapes: Vec<Shape>) {
+        let p = ctx.layer_painter(LayerId::new(Order::Foreground, Id::new(("pop", id))));
+        p.add(egui::Shadow { offset: [0, 10], blur: 30, spread: 0, color: Color32::from_black_alpha(70) }.as_shape(r, 10));
+        p.add(RectShape::new(r, 10.0, SIDE(), Stroke::new(1.0, LINE()), StrokeKind::Inside));
+        p.extend(shapes);
+    }
+
+    /// One pane body at size class `cls` (S/M/L or tiny). With `live` false it only paints
+    /// (the outgoing side of a class crossfade).
+    #[allow(clippy::too_many_arguments)]
+    fn paint_body(&mut self, ui: &Ui, sp: &Painter, pane: &mut Pane, r: Rect, body: Rect, cls: u8, live: bool, hover: Option<Pos2>, pressed: Option<Pos2>, series: &Series, actions: &mut Vec<Action>, now: f64, foc: f32) -> Vec<Shape> {
+        let _ = now;
+        let ctx = ui.ctx().clone();
+        let id = pane.id;
+        let mut bs: Vec<Shape> = vec![];
+        let tiny = cls == sized::TINY;
+        let hv = if live { hover } else { None };
+        let m = &self.ms[pane.machine];
+        // run panes: resolve the run first (PANES.md §2)
+        let mut run: Option<(usize, usize)> = None;
+        if is_run_kind(pane.kind) {
+            match self.link_for(pane) {
+                Link::NoRuns(mm) => {
+                    sized::empty(&mut bs, sp, body, &format!("No runs on {}", self.ms[mm].key), None, hv);
+                    return bs;
+                }
+                Link::Pick(mm) => {
+                    let ar = sized::empty(&mut bs, sp, body, &format!("Not linked to a run on {}", self.ms[mm].key), Some("Pick a run ▾"), hv);
+                    if let Some(ar) = ar
+                        && live
+                    {
+                        self.targets.pick = Some(ar.center());
+                        let names = model::run_names(self.ms[mm].key);
+                        if pressed.is_some_and(|q| ar.contains(q)) {
+                            pane.pop = !pane.pop;
+                        } else if pane.pop {
+                            let mut ps = vec![];
+                            let (pr, rows) = sized::pick_menu(&mut ps, sp, ar, &names, hover, ctx.content_rect());
+                            Self::popover(&ctx, id, pr, ps);
+                            if let Some(q) = pressed {
+                                if let Some(i) = rows.iter().position(|x| x.contains(q)) {
+                                    pane.pin = Some((mm, i));
+                                    pane.pop = false;
+                                    self.notices.push(NoticeReq::Note(format!("Pinned to {}", names[i]), Some("pane.pin_run".into()), Some("chart")));
+                                } else if !pr.contains(q) {
+                                    pane.pop = false;
+                                }
+                            }
+                        }
+                    }
+                    return bs;
+                }
+                Link::Run(mm, row, _) => {
+                    if self.ms[mm].key != "cthulhu" {
+                        let name = model::run_name(self.ms[mm].key, row);
+                        sized::empty(&mut bs, sp, body, &format!("{name}: no series in this prototype"), None, hv);
+                        return bs;
+                    }
+                    run = Some(Self::arm_seed(row));
+                }
+            }
+        }
+        match pane.kind {
+            Kind::Health => {
+                let h0 = &m.m[0];
+                match cls {
+                    sized::TINY => sized::tiny_body(&mut bs, sp, body, &format!("{}{}", h0.v, if h0.unit == "%" { "%" } else { "" }), h0.name),
+                    sized::S => sized::health_s(&mut bs, sp, body, m),
+                    sized::L => sized::health_l(&mut bs, sp, body, m),
+                    _ => kinds::health(&mut bs, sp, body, m),
+                }
+            }
+            Kind::Btop => {
+                if tiny {
+                    sized::tiny_body(&mut bs, sp, body, &format!("{}%", m.m[0].v), "cpu");
+                } else {
+                    kinds::btop(&mut bs, sp, body, m, &pane.net, cls);
+                }
+            }
+            Kind::Term => {
+                kinds::term(&mut bs, sp, body, &pane.lines, &pane.buf, m.key, pane.agent, foc, true);
+            }
+            Kind::Batch => {
+                if tiny {
+                    let st = chart::stats(series, 1);
+                    sized::tiny_body(&mut bs, sp, body, &chart::f3(st.m), "carry2x vs control");
+                } else {
+                    let out = sized::batch(&mut bs, sp, body, series, cls, hv);
+                    if live && out.first_dot.is_some() {
+                        self.batch_dot = out.first_dot;
+                    }
+                    if let Some((at, t)) = out.hover_tip {
+                        let g = sp.layout_no_wrap(t, mono(11.5), FG());
+                        let tr = Rect::from_min_size(pos2(at.x - g.size().x / 2.0 - 8.0, at.y - 34.0), g.size() + vec2(16.0, 10.0));
+                        bs.push(Shape::Rect(RectShape::new(tr, 6.0, SIDE(), Stroke::new(1.0, LINE()), StrokeKind::Inside)));
+                        bs.push(Shape::galley(tr.min + vec2(8.0, 5.0), g, FG()));
+                    }
+                }
+            }
+            Kind::State => match cls {
+                sized::TINY => {
+                    let st = chart::stats(series, 1);
+                    sized::tiny_body(&mut bs, sp, body, &chart::f3(st.m), if self.ask { "Needs you" } else { "carry2x ahead" });
+                }
+                sized::S => {
+                    let chip = sized::state_s(&mut bs, sp, body, series, self.ask, hv);
+                    if !self.ask {
+                        pane.pop = false;
+                    }
+                    if let Some(cr) = chip
+                        && live
+                    {
+                        if pressed.is_some_and(|q| cr.contains(q)) {
+                            pane.pop = !pane.pop;
+                        } else if pane.pop {
+                            let mut ps = vec![];
+                            let (pr, cb, sb) = sized::ask_pop(&mut ps, sp, cr, hover, ctx.content_rect());
+                            Self::popover(&ctx, id, pr, ps);
+                            if let Some(q) = pressed {
+                                if cb.contains(q) {
+                                    actions.push(Action::Answer(true));
+                                    pane.pop = false;
+                                } else if sb.contains(q) {
+                                    actions.push(Action::Answer(false));
+                                    pane.pop = false;
+                                } else if !pr.contains(q) {
+                                    pane.pop = false;
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    let big = cls == sized::L;
+                    if let Some((cb, sb)) = kinds::state(&mut bs, sp, body, series, self.ask, hv, big)
+                        && live
+                    {
+                        // pointer-down, like the mockup's buttons
+                        if pressed.is_some_and(|q| cb.contains(q)) {
+                            actions.push(Action::Answer(true));
+                        }
+                        if pressed.is_some_and(|q| sb.contains(q)) {
+                            actions.push(Action::Answer(false));
+                        }
+                        if self.targets.ask.is_none() {
+                            self.targets.ask = Some(cb.center());
+                        }
+                    }
+                    if big {
+                        let tr = Rect::from_min_max(pos2(body.left() + 20.0, body.top() + 12.0 + 190.0 + 16.0), body.max - vec2(20.0, 12.0));
+                        sized::state_timeline(&mut bs, sp, tr, self.ask, self.ask_state_text);
+                    }
+                }
+            },
+            Kind::Runs => {
+                let rows = model::machine_runs(m.key, series);
+                let ws = id == self.ql || self.sec_of(id).is_some_and(|si| self.secs[si].ws);
+                let sel_row = if ws { Some(self.arm * chart::SEEDS + self.seed) } else { pane.sel_row };
+                let sel = match sel_row {
+                    Some(i) if m.key == "cthulhu" => Self::arm_seed(i),
+                    _ => (usize::MAX, usize::MAX),
+                };
+                if tiny {
+                    let n = rows.iter().filter(|r| r.running).count();
+                    sized::tiny_body(&mut bs, sp, body, &format!("{}", rows.len()), &format!("{n} running"));
+                    return bs;
+                }
+                let items = (cls == sized::L).then(|| sized::runs_l_items(&rows, series, pane.sort));
+                let list_top = if items.is_some() { body.top() + 32.0 } else { body.top() };
+                let content_h = match &items {
+                    Some(it) => sized::runs_l_y(it, it.items.len()) + 12.0,
+                    None => rows.len() as f32 * kinds::RUN_ROW + 10.0,
+                };
+                let view_h = body.bottom() - list_top;
+                let max_scroll = (content_h - view_h).max(0.0);
+                if live && hover.is_some_and(|q| body.contains(q)) {
+                    let wheel = ctx.input(|i| i.smooth_scroll_delta.y);
+                    pane.scroll = (pane.scroll - wheel).clamp(0.0, max_scroll);
+                }
+                // L: the selected row stays in view (after a sort or a new selection)
+                if let (Some(it), Some(sr)) = (&items, sel_row)
+                    && live
+                    && pane.sel_seen != Some((sr, pane.sort))
+                {
+                    pane.sel_seen = Some((sr, pane.sort));
+                    if let Some(k) = it.items.iter().position(|x| *x == Some(sr)) {
+                        let y = sized::runs_l_y(it, k);
+                        if y < pane.scroll {
+                            pane.scroll = (y - sized::L_HEAD).max(0.0);
+                        } else if y + sized::L_ROW > pane.scroll + view_h {
+                            pane.scroll = y + sized::L_ROW - view_h + 6.0;
+                        }
+                    }
+                }
+                pane.scroll = pane.scroll.clamp(0.0, max_scroll);
+                let row_rects: Vec<(usize, Rect)> = match &items {
+                    Some(it) => it
+                        .items
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(k, x)| x.map(|i| (i, Rect::from_min_size(pos2(body.left() + 6.0, list_top - pane.scroll + sized::runs_l_y(it, k)), vec2(body.width() - 12.0, sized::L_ROW)))))
+                        .collect(),
+                    None => (0..rows.len()).map(|i| (i, kinds::run_row_rect(body, i, pane.scroll))).collect(),
+                };
+                let clip = Rect::from_min_max(pos2(body.left(), list_top), body.max);
+                let mut hov_row = None;
+                for (i, rr) in &row_rects {
+                    let rr = rr.intersect(clip);
+                    if rr.height() <= 0.0 || !live {
+                        continue;
+                    }
+                    if hover.is_some_and(|q| rr.contains(q)) {
+                        hov_row = Some(*i);
+                    }
+                    if pressed.is_some_and(|q| rr.contains(q)) {
+                        if ws {
+                            let row = &rows[*i];
+                            if let Some(a) = row.arm
+                                && (a != self.arm || row.seed != self.seed)
+                                && (a != 0 || row.seed != self.seed)
+                            {
+                                actions.push(Action::Select(a, row.seed));
+                            }
+                        } else if pane.sel_row != Some(*i) {
+                            actions.push(Action::RunsSel(id, *i));
+                        }
+                    }
+                }
+                match &items {
+                    Some(it) => {
+                        if live {
+                            for (hr, k) in sized::runs_l_header_hits(body) {
+                                if pressed.is_some_and(|q| hr.contains(q)) {
+                                    pane.sort = if pane.sort.0 != k {
+                                        (k, false)
+                                    } else if !pane.sort.1 {
+                                        (k, true)
+                                    } else {
+                                        (0, false)
+                                    };
+                                }
+                            }
+                        }
+                        // rows can't be drawn into the header band
+                        let mut rs = vec![];
+                        sized::runs_l(&mut rs, sp, body, &rows, series, it, sel, hov_row, pane.scroll, pane.sort, hv);
+                        bs.extend(rs);
+                    }
+                    None if cls == sized::S => sized::runs_s(&mut bs, sp, body, &rows, sel, hov_row, pane.scroll),
+                    None => kinds::runs(&mut bs, sp, body, &rows, m.key, sel, hov_row, pane.scroll),
+                }
+                if self.targets.runs_title.is_none() && m.key == "cthulhu" && live {
+                    self.targets.runs_title = Some(pos2(r.left() + 60.0, r.top() + 16.0));
+                }
+            }
+            Kind::Chart => {
+                let (a, _seed) = run.unwrap_or((self.arm, self.seed));
+                let arm = a.max(1);
+                if tiny {
+                    let st = chart::stats(series, arm);
+                    sized::tiny_body(&mut bs, sp, body, &chart::f3(st.m), &format!("{} vs control", chart::ARMS[arm]));
+                    return bs;
+                }
+                let plot = kinds::plot_rect_c(body, cls);
+                if live {
+                    let resp = ui.interact(body, Id::new(("chart", id)), Sense::click_and_drag());
+                    let before = pane.cview;
+                    if resp.dragged() {
+                        let d = resp.drag_delta();
+                        if d.x != 0.0 {
+                            pane.cview.pan_px(d.x as f64, plot.width().max(1.0) as f64);
+                        }
+                    }
+                    if resp.double_clicked() {
+                        pane.cview = chart::View::default();
+                    }
+                    if let Some(hp) = hover
+                        && body.contains(hp)
+                    {
+                        let wheel: f32 = ctx.input(|i| {
+                            i.events
+                                .iter()
+                                .map(|e| match e {
+                                    Event::MouseWheel { delta, unit, .. } => {
+                                        let k = match unit {
+                                            egui::MouseWheelUnit::Line => 40.0,
+                                            egui::MouseWheelUnit::Page => 400.0,
+                                            _ => 1.0,
+                                        };
+                                        delta.y * k
+                                    }
+                                    _ => 0.0,
+                                })
+                                .sum()
+                        });
+                        if wheel != 0.0 {
+                            let frac = ((hp.x - plot.left()) / plot.width().max(1.0)).clamp(0.0, 1.0) as f64;
+                            pane.cview.zoom_about((-wheel as f64 * 0.003).exp(), frac);
+                        }
+                    }
+                    if pane.cview != before {
+                        self.chart_changed = true;
+                    }
+                    if self.targets.chart.is_none() {
+                        self.targets.chart = Some(plot.center());
+                    }
+                }
+                let out = kinds::chart(&mut bs, sp, body, series, [0, arm], pane.cview, &mut self.cols, hv, cls, pane.seeds_on, &mut pane.yr, self.step_t);
+                if live
+                    && let Some(t) = out.seeds_toggle
+                    && pressed.is_some_and(|q| t.contains(q))
+                {
+                    pane.seeds_on = !pane.seeds_on;
+                }
+            }
+        }
+        bs
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1504,113 +2035,33 @@ impl Panes {
             emit(r, op * child_op * tools_a, ts);
         }
         emit(r, op * child_op, bar);
-        // body
+        // body: size class with a dead band (PANES.md §1), crossfading on a change
         let body = Rect::from_min_max(pos2(r.left(), r.top() + 32.0), r.max);
-        let mut bs: Vec<Shape> = vec![];
-        let m = &self.ms[pane.machine];
-        match pane.kind {
-            Kind::Health => kinds::health(&mut bs, sp, body, m),
-            Kind::Btop => kinds::btop(&mut bs, sp, body, m, &pane.net),
-            Kind::Term => {
-                kinds::term(&mut bs, sp, body, &pane.lines, &pane.buf, m.key, pane.agent, foc, true);
+        let first = pane.szc.is_none();
+        let szc = sized::class_of(pane.szc, r.width(), r.height());
+        pane.szc = Some(szc);
+        let shown = if sized::tiny(r.width(), r.height()) { sized::TINY } else { szc };
+        if shown != pane.shown {
+            if !first && pane.kind != Kind::Term {
+                pane.xf = Some((pane.shown, now));
             }
-            Kind::Batch => kinds::batch(&mut bs, sp, body, series),
-            Kind::State => {
-                let hv = if live { hover } else { None };
-                if let Some((cb, sb)) = kinds::state(&mut bs, sp, body, series, self.ask, hv)
-                    && live
-                {
-                    // pointer-down, like the mockup's buttons
-                    if ui.interact(cb, Id::new(("ask-c", id)), Sense::click()).is_pointer_button_down_on() && pressed.is_some_and(|q| cb.contains(q)) {
-                        actions.push(Action::Answer(true));
-                    }
-                    if ui.interact(sb, Id::new(("ask-s", id)), Sense::click()).is_pointer_button_down_on() && pressed.is_some_and(|q| sb.contains(q)) {
-                        actions.push(Action::Answer(false));
-                    }
-                    if self.targets.ask.is_none() {
-                        self.targets.ask = Some(cb.center());
-                    }
-                }
-            }
-            Kind::Runs => {
-                let rows = model::machine_runs(m.key, series);
-                let mut hov_row = None;
-                let max_scroll = (rows.len() as f32 * kinds::RUN_ROW + 10.0 - body.height()).max(0.0);
-                if live && hover.is_some_and(|q| body.contains(q)) {
-                    let wheel = ctx.input(|i| i.smooth_scroll_delta.y);
-                    pane.scroll = (pane.scroll - wheel).clamp(0.0, max_scroll);
-                }
-                pane.scroll = pane.scroll.clamp(0.0, max_scroll);
-                for (i, row) in rows.iter().enumerate() {
-                    let rr = kinds::run_row_rect(body, i, pane.scroll).intersect(body);
-                    if rr.height() <= 0.0 || !live {
-                        continue;
-                    }
-                    if hover.is_some_and(|q| rr.contains(q)) {
-                        hov_row = Some(i);
-                    }
-                    if let Some(a) = row.arm
-                        && ui.interact(rr, Id::new(("row", id, i)), Sense::click()).is_pointer_button_down_on()
-                        && (a != self.arm || row.seed != self.seed)
-                        && (a != 0 || row.seed != self.seed)
-                    {
-                        actions.push(Action::Select(a, row.seed));
-                    }
-                }
-                kinds::runs(&mut bs, sp, body, &rows, m.key, (self.arm, self.seed), hov_row, pane.scroll);
-                if self.targets.runs_title.is_none() && m.key == "cthulhu" {
-                    self.targets.runs_title = Some(pos2(r.left() + 60.0, r.top() + 16.0));
-                }
-            }
-            Kind::Chart => {
-                let plot = kinds::plot_rect(body);
-                if live {
-                    let resp = ui.interact(body, Id::new(("chart", id)), Sense::click_and_drag());
-                    let before = pane.cview;
-                    if resp.dragged() {
-                        let d = resp.drag_delta();
-                        if d.x != 0.0 {
-                            pane.cview.pan_px(d.x as f64, plot.width().max(1.0) as f64);
-                        }
-                    }
-                    if resp.double_clicked() {
-                        pane.cview = chart::View::default();
-                    }
-                    if let Some(hp) = hover
-                        && body.contains(hp)
-                    {
-                        let wheel: f32 = ctx.input(|i| {
-                            i.events
-                                .iter()
-                                .map(|e| match e {
-                                    Event::MouseWheel { delta, unit, .. } => {
-                                        let k = match unit {
-                                            egui::MouseWheelUnit::Line => 40.0,
-                                            egui::MouseWheelUnit::Page => 400.0,
-                                            _ => 1.0,
-                                        };
-                                        delta.y * k
-                                    }
-                                    _ => 0.0,
-                                })
-                                .sum()
-                        });
-                        if wheel != 0.0 {
-                            let frac = ((hp.x - plot.left()) / plot.width().max(1.0)).clamp(0.0, 1.0) as f64;
-                            pane.cview.zoom_about((-wheel as f64 * 0.003).exp(), frac);
-                        }
-                    }
-                    if pane.cview != before {
-                        self.chart_changed = true;
-                    }
-                    if self.targets.chart.is_none() {
-                        self.targets.chart = Some(plot.center());
-                    }
-                }
-                let hv = if live { hover } else { None };
-                kinds::chart(&mut bs, sp, body, series, [0, self.arm], pane.cview, &mut self.cols, hv);
+            pane.shown = shown;
+        }
+        let bop = op * child_op * pane.body.get(now).clamp(0.0, 1.0);
+        let mut kf = 1.0;
+        if let Some((old, t0)) = pane.xf {
+            let k = (((now - t0) / T_FAST().max(1e-6)) as f32).clamp(0.0, 1.0);
+            if k >= 1.0 {
+                pane.xf = None;
+            } else {
+                let old_s = self.paint_body(ui, sp, &mut pane, r, body, old, false, None, None, series, actions, now, foc);
+                emit(body, bop * (1.0 - k), old_s);
+                kf = k;
             }
         }
+        let bs = self.paint_body(ui, sp, &mut pane, r, body, shown, live, hover, pressed, series, actions, now, foc);
+        emit(body, bop * kf, bs);
+        let m = &self.ms[pane.machine];
         if pane.kind == Kind::Health && m.key == "cthulhu" && self.targets.health_title.is_none() {
             self.targets.health_title = Some(pos2(r.left() + 60.0, r.top() + 16.0));
             self.targets.health_tool = tools.iter().find(|t| t.1 == Tool::Btop).map(|t| t.0.center());
@@ -1618,7 +2069,6 @@ impl Panes {
         if pane.kind == Kind::Btop && m.key == "cthulhu" && self.targets.health_tool.is_none() {
             self.targets.health_tool = tools.iter().find(|t| t.1 == Tool::Health).map(|t| t.0.center());
         }
-        emit(body, op * child_op * pane.body.get(now).clamp(0.0, 1.0), bs);
         // focus edge: 1.5 px, inside the pane edge, crossfades with focus
         if foc > 0.0 {
             emit(r.expand(2.0), op, vec![Shape::Rect(RectShape::stroke(r, 12.0, Stroke::new(1.5, alpha(FOCUS(), foc)), StrokeKind::Inside))]);
@@ -1661,6 +2111,8 @@ enum Action {
     Morph(Pid),
     Select(usize, usize),
     Answer(bool),
+    /// a Runs pane row was clicked (Panes view): that pane's selection, linked panes follow
+    RunsSel(Pid, usize),
 }
 
 /// Machine bar item k (0 = All): (top y, height). 60 x 64 items, 2 px gap, a 6 px separator after All.

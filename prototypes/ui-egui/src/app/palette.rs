@@ -90,6 +90,8 @@ pub(super) struct Item {
     pub sub_mono: bool,
     pub detail: String,
     pub pk: Pk,
+    /// not allowed here (PANES.md §3): shown dimmed, with the reason as the subtitle
+    pub dim: bool,
 }
 
 /// The mockup's `fuzzy`: -1 (None) when a character is missing.
@@ -104,6 +106,17 @@ pub(super) fn fuzzy(q: &str, s: &str) -> Option<i32> {
         i = j + 1;
     }
     Some(sc)
+}
+pub(super) fn kind_of(k: &str) -> Kind {
+    match k {
+        "health" => Kind::Health,
+        "btop" => Kind::Btop,
+        "runs" => Kind::Runs,
+        "chart" => Kind::Chart,
+        "batch" => Kind::Batch,
+        "state" => Kind::State,
+        _ => Kind::Term,
+    }
 }
 fn ok(q: &str, s: &str) -> bool {
     q.is_empty() || fuzzy(q, s).is_some()
@@ -148,7 +161,7 @@ impl App {
 
     pub(super) fn pal_items(&self) -> Vec<Item> {
         let q = self.pal_q.trim();
-        let it = |icon: &'static str, title: String, sub: String, detail: String, pk: Pk| Item { icon, title, sub, sub_mono: false, detail, pk };
+        let it = |icon: &'static str, title: String, sub: String, detail: String, pk: Pk| Item { icon, title, sub, sub_mono: false, detail, pk, dim: false };
         let ms = &self.panes.ms;
         match &self.pal_mode {
             Mode::Root => {
@@ -160,7 +173,7 @@ impl App {
                 if filt.is_none() || filt == Some('>') {
                     for a in ACTS {
                         let title = if a.0 == "pane.open.chart" { format!("Open {} Pane", self.panes.chart_title()) } else { a.1.to_string() };
-                        all.push(Item { icon: a.2, title, sub: a.0.into(), sub_mono: true, detail: crate::keys::show(a.3), pk: Pk::Act(a.0) });
+                        all.push(Item { icon: a.2, title, sub: a.0.into(), sub_mono: true, detail: crate::keys::show(a.3), pk: Pk::Act(a.0), dim: false });
                     }
                 }
                 if filt.is_none() || filt == Some('~') {
@@ -181,7 +194,18 @@ impl App {
                 let cur = crate::settings::get(key);
                 opts.iter().filter(|o| ok(q, o.1)).map(|o| it(if cur == o.0 { "check" } else { "arrow" }, o.1.into(), String::new(), String::new(), Pk::Val(key, o.0))).collect()
             }
-            Mode::NewPane(_) => PKINDS.iter().filter(|k| ok(q, k.1)).map(|k| Item { icon: k.2, title: k.1.into(), sub: k.3.into(), sub_mono: false, detail: format!("pane.open.{}", k.0), pk: Pk::Kind(k.0) }).collect(),
+            Mode::NewPane(_) => {
+                // the 8 kinds; ones not allowed in the target section are dimmed, with the reason
+                let si = self.panes.target_section();
+                PKINDS
+                    .iter()
+                    .filter(|k| ok(q, k.1))
+                    .map(|k| {
+                        let why = self.panes.allowed_in(kind_of(k.0), si).err();
+                        Item { icon: k.2, title: k.1.into(), sub: why.clone().unwrap_or_else(|| k.3.into()), sub_mono: false, detail: format!("pane.open.{}", k.0), pk: Pk::Kind(k.0), dim: why.is_some() }
+                    })
+                    .collect()
+            }
             Mode::NewPaneOn(..) => {
                 let fm = self.panes.focused_section_machine();
                 ms.iter().enumerate().filter(|(_, m)| ok(q, m.key)).map(|(i, m)| it(m.icon, m.key.into(), m.sub.into(), if fm == Some(i) { "this section".into() } else { String::new() }, Pk::KindOn(i))).collect()
@@ -220,6 +244,9 @@ impl App {
 
     /// Run the picked item (the mockup's `pick` → `onPick`).
     pub(super) fn pal_pick(&mut self, item: Item, ctx: &egui::Context, now: f64) {
+        if item.dim {
+            return;
+        }
         let mode = self.pal_mode.clone();
         self.close_pal(now);
         match (mode, item.pk) {
@@ -270,15 +297,7 @@ impl App {
         if self.view == V::Agents {
             self.set_view(false, now);
         }
-        let kind = match k {
-            "health" => Kind::Health,
-            "btop" => Kind::Btop,
-            "runs" => Kind::Runs,
-            "chart" => Kind::Chart,
-            "batch" => Kind::Batch,
-            "state" => Kind::State,
-            _ => Kind::Term,
-        };
+        let kind = kind_of(k);
         let agent = if k == "claude" { Some(model::agent(&crate::settings::get("agent")).0) } else { None };
         self.panes.new_pane_in(row, kind, m, agent, now);
     }
@@ -478,13 +497,14 @@ impl App {
             if !closing && pressed && ipos.is_some_and(|q| vis.contains(q)) {
                 click = Some(i);
             }
-            crate::icons::icon(&mut shapes, it.icon, pos2(rr.left() + 18.0, rr.center().y), 16.0, MUTE());
+            let ia = if it.dim { 0.45 } else { 1.0 };
+            crate::icons::icon(&mut shapes, it.icon, pos2(rr.left() + 18.0, rr.center().y), 16.0, alpha(MUTE(), ia));
             let tw = (rr.width() - 46.0 - if it.detail.is_empty() { 0.0 } else { 110.0 }).max(40.0);
-            let tg = txt_clip(&p, &it.title, f(13.0), FG(), tw, 1, None);
+            let tg = txt_clip(&p, &it.title, f(13.0), if it.dim { alpha(FG(), 0.4) } else { FG() }, tw, 1, None);
             let ty = if it.sub.is_empty() { rr.center().y } else { rr.top() + 15.0 };
             shapes.push(Shape::galley(pos2(rr.left() + 36.0, ty - tg.size().y / 2.0), tg, FG()));
             if !it.sub.is_empty() {
-                let sg = txt_clip(&p, &it.sub, if it.sub_mono { mono(11.0) } else { f(11.5) }, MUTE(), tw, 1, None);
+                let sg = txt_clip(&p, &it.sub, if it.sub_mono { mono(11.0) } else { f(11.5) }, if it.dim { WAIT() } else { MUTE() }, tw, 1, None);
                 shapes.push(Shape::galley(pos2(rr.left() + 36.0, rr.top() + 32.0 - sg.size().y / 2.0), sg, MUTE()));
             }
             if !it.detail.is_empty() {

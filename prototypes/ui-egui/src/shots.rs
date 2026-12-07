@@ -22,6 +22,12 @@ pub fn run(mut args: Args) {
     for _ in 0..steps {
         if let Some(p) = h.state_mut().take_scene_ptr() {
             h.event(egui::Event::PointerMoved(p));
+            if h.state_mut().take_scene_click() {
+                h.step();
+                h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+                h.step();
+                h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+            }
         }
         h.step();
     }
@@ -114,6 +120,37 @@ pub fn selftest(args: Args) {
         run(&mut h, 0.2);
         println!("term       {}", h.state().debug_state());
     }
+    // PANES.md §3: Mod+D's Chart is not allowed in nyarlathotep → a Terminal and a notice
+    if let Some(p) = h.state().debug_pane_center("Term", 2) {
+        click(&mut h, p);
+        run(&mut h, 0.2);
+        key(&mut h, Key::D, ctrl);
+        run(&mut h, 0.5);
+        println!("fallback   {} notice={:?}", h.state().debug_state(), h.state().debug_last_notice());
+        key(&mut h, Key::W, ctrl);
+        run(&mut h, 0.5);
+    }
+    // a Chart in cthulhu's section (Mod+D from its Terminal)
+    if let Some(p) = h.state().debug_pane_center("Term", 0) {
+        click(&mut h, p);
+        run(&mut h, 0.2);
+        key(&mut h, Key::D, ctrl);
+        run(&mut h, 0.6);
+    }
+    // PANES.md §2: a click on a Runs row drives the run panes linked to it
+    println!("links      {}", h.state().debug_links());
+    if let Some(p) = h.state().debug_runs_row(12) {
+        click(&mut h, p);
+        run(&mut h, 0.3);
+        println!("row 12     {}", h.state().debug_links());
+    }
+    // §2: switch cthulhu's section to nyarlathotep and back: run panes say "No runs", then return
+    h.state_mut().debug_set_machine(0, 2);
+    run(&mut h, 0.8);
+    println!("to nyarl   {}", h.state().debug_links());
+    h.state_mut().debug_set_machine(0, 0);
+    run(&mut h, 0.8);
+    println!("back       {}", h.state().debug_links());
     // v2.1: open a run (click the mem-carry card), tabs, quick look, the State ask, close
     key(&mut h, Key::Num2, ctrl);
     run(&mut h, 0.6);
