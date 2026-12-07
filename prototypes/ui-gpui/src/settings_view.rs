@@ -32,7 +32,7 @@ impl Shell {
         crate::motion::set_style(&self.settings.motion, self.settings.slow);
         crate::theme::set_glass(self.settings.material == "glass");
         let dark = self.is_dark(window);
-        let name = if dark { self.settings.dark_theme.clone() } else { self.settings.light_theme.clone() };
+        let name = self.preview.clone().unwrap_or_else(|| if dark { self.settings.dark_theme.clone() } else { self.settings.light_theme.clone() });
         let pal = derive(&theme(&name));
         let fade = (animate && !motion_off()).then(|| crate::motion::dur(T_THEME));
         set_palette(pal, fade);

@@ -156,6 +156,9 @@ pub struct Shell {
     pub sz_anim: std::cell::Cell<bool>,
     /// CUR-02..06: the overlay terminal cursor per pane (lead and tail points)
     pub tcur: RefCell<HashMap<PaneId, crate::kinds::TCur>>,
+    /// TOK-12: the mockup's `preview` hook; when set it overrides the current theme name
+    /// (unused in the UI, like the mockup)
+    pub preview: Option<String>,
     /// BAT-05: seed dots glide (split 160, ease) when their values change; keyed by (0, arm, seed) (all Batch panes show the same data)
     pub bdots: RefCell<HashMap<(PaneId, usize, usize), Anim>>,
     pub batch_hover: Option<(usize, usize)>,
@@ -322,6 +325,7 @@ impl Shell {
             szs: Default::default(),
             sz_anim: Default::default(),
             tcur: Default::default(),
+            preview: None,
             bdots: Default::default(),
             batch_hover: None,
             runs_sort: (0, false),
