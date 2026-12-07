@@ -396,3 +396,98 @@ and fades (`float` 130). It works in every view, and Esc closes it first.
   - `quicklook.png`
 - **Lines**: `loc` 5858, so v2.1 added 847 (`loc_added_v2` is now 3474).
 - **Builds**: Windows 27 s and wasm 49 s, incremental.
+
+# v3: the whole mockup (shell.html) and PANES.md
+
+v3 covers every item in `prototypes/MOCKUP-CHECKLIST.md` (270 IDs, including LIVE) and
+in `prototypes/PANES.md`. Each one's status is in `CHECKLIST-STATUS.md`:
+
+| | Mockup IDs | PANES lines |
+|---|---|---|
+| Done | 240 | 32 |
+| Partial | 23 | 4 |
+| Faked | 0 | 0 |
+| Can't | 2 | 0 |
+
+## What v3 added
+- Runtime themes: 90 Ghostty themes, run through the mockup's `derive()` and `ensure()`.
+  The app has a light mode, follows the system appearance, and crossfades between
+  themes. The settings are saved: on native as `turing-mock-4.json`, on the web in
+  localStorage.
+- The mockup's Lucide icons, rasterised with resvg.
+- The palette and all its pickers, menus, tooltips and notices. The board v3 adds
+  drag, settle and delete with undo, incoming cards and a machine filter. Also new:
+  the agent CLIs, the reconnect demo, and a dim on window blur.
+- The settings window: 9 pages, theme cards, app icons, and an init.lua page that
+  applies edits live.
+- Onboarding: 5 steps with staggers, machine checks and a QR code.
+- The machine bar in all five positions, with a sliding thumb.
+- Section hover actions (+ and ×).
+- All four focus ring modes: Glide, Draw, Fade and Instant.
+- A terminal cursor follower: Smooth or Trail.
+- A shared chart cursor step.
+- The narrow layout, where sections scroll sideways.
+- PANES.md:
+  - S/M/L size classes with a 24 px dead band, and a crossfade when the class changes;
+  - every pane's S and L layout;
+  - Batch now fills its pane;
+  - run panes follow the nearest Runs pane, or show "Pick a run ▾" and are then
+    pinned;
+  - each place has an allowed set of kinds. The picker dims the kinds that aren't
+    allowed and says why, and the split keys fall back to a Terminal with a notice.
+
+## Biggest gaps (honest)
+- **No backdrop blur anywhere.** egui has no backdrop filter, so these use a solid or
+  translucent fill instead: the Glass material, the palette, the menus, the settings
+  sheet, and the onboarding and session-entry blurs. In the mockup these are the most
+  "Mac-like" touches.
+- **No semibold font.** The 500/600 weights are drawn with the regular face, plus a
+  brighter colour where it matters. The ghost desaturation (delete, reconnect) is
+  replaced by a tint.
+- **The 0.97 press scale** is only on the onboarding button.
+- **The OS reduce-motion preference** is not read. The app's own Motion Off setting
+  works.
+- Rosie's runs have no series behind them.
+- A tall pane at the S class still leaves space under Batch's S layout.
+- Health's history starts flat at launch.
+- The init.lua pre clips long lines instead of scrolling them sideways.
+- On the web, the browser takes some keys before the app sees them: Ctrl+N, Ctrl+W
+  and Ctrl+T.
+
+## What was hard in this stack
+- **Layering.** egui gives layers with the same `Order` no fixed order relative to each
+  other. Popovers, the quick look, menus and the focus ring each had to be put in one
+  explicit layer and drawn in order, or they flickered above and below each other.
+- **Pointerdown everywhere.** egui's widgets act on click, so every control
+  hit-tests `primary_pressed` itself. Hover and press also have to be filtered by
+  hand under overlays, because egui hit-tests by registration order, not by paint
+  layer.
+- **Run-pane linking.** The "nearest Runs pane" needs the rects of every pane. Those
+  rects are rebuilt during the frame that draws the panes, so the lookup uses the
+  previous frame's rects. The pane being drawn is also taken out of the map while it
+  draws, so the link has to be computed from the pane itself (`link_for`).
+- **Determinism.** Ties in focus movement were broken by HashMap order, so the
+  selftest failed now and then. Candidates are now sorted by id.
+- **Fonts.** Inter has no ▾ (U+25BE), and drawing it panicked the run, so a chevron
+  icon is drawn instead. No semibold weight is bundled.
+- **Size classes.** The crossfade draws the whole body twice for 160 ms: the old class
+  fading out and the new one live. This only works because every layout is a pure
+  function of the rect and the data.
+- **Filling L.** The first Batch and State L layouts still looked empty. Rows had to
+  share the height, and tracks, dots and table rows had to grow with the pane, so the
+  space reads as one plot.
+
+## Screenshots in `results/v3/`
+- `size-{health,runs,chart,batch,state,btop}-{s,m,l}.png`: the PANES sizes. L is
+  zoomed.
+- `link-pick.png`, `link-noruns.png`, `newpane-dim.png`, `split-fallback.png`
+- `mbar-{top,bottom,right}.png`, `narrow.png`, `sec-hover.png`,
+  `ring-{draw,glide}.png`, `mbar-tip.png`, `tool-tip.png`
+- `settings-*.png`, `onb-{0..4}.png`, `pal-{root,new,add,agents}.png`,
+  `menu-chip.png`, `reconnect.png`, `agents.png`, `agents-light.png`,
+  `panes-{dark,light}.png`, `session-batch.png`, `quicklook.png`
+
+## Size
+- `loc`: 11,696 lines of Rust, not counting the two generated data files of 140
+  lines.
+- Run `--offscreen --selftest` to repeat the checks.
