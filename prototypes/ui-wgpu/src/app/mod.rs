@@ -9,9 +9,11 @@ pub mod model;
 pub mod palette;
 pub mod panes;
 pub mod perf;
+pub mod prefs;
 pub mod session;
 pub mod term;
 pub mod theme;
+pub mod themes_data;
 pub mod tree;
 
 use crate::gfx::anim::{ease, Tween};
@@ -173,6 +175,7 @@ pub struct App {
     next_dot: f64,
     pub frames: u64,
     pub narrow: bool,
+    pub term_jump: bool,
     // session view (SPEC-v2 §6)
     pub view_area: Rect,
     pub exp: Option<session::Expander>,
@@ -184,6 +187,13 @@ pub struct App {
     pub wtab: Tween,
     pub ql: Tween,
     pub ql_open: bool,
+    // v3
+    pub prefs: prefs::Prefs,
+    /// real time (timers, notices); `now` is the animation clock (runs at 1/mult)
+    pub rnow: f64,
+    pub sys_dark: bool,
+    pub blurred: bool,
+    theming: Option<(theme::Theme, theme::Theme, f64)>,
 }
 
 impl App {
@@ -233,6 +243,7 @@ impl App {
             next_dot: 0.32,
             frames: 0,
             narrow: false,
+            term_jump: true,
             view_area: Rect::default(),
             exp: None,
             sess_card: None,
@@ -243,7 +254,65 @@ impl App {
             wtab: Tween::linear(1.0),
             ql: Tween::linear(0.0),
             ql_open: false,
+            prefs: prefs::Prefs::new(true),
+            rnow: 0.0,
+            sys_dark: true,
+            blurred: false,
+            theming: None,
         }
+    }
+
+    /// Advance the clocks. The animation clock runs at 1/mult of real time (slow motion x5,
+    /// Snappy x0.7); with motion Off it jumps ahead so every animation ends at once (MOT-02/06).
+    pub fn tick_clock(&mut self, real: f64) {
+        let dt = (real - self.rnow).max(0.0);
+        self.rnow = real;
+        let m = self.prefs.mult();
+        self.now += if m <= 0.0 { if dt > 0.0 { 1000.0 } else { 0.0 } } else { dt / m };
+    }
+
+    pub fn load_prefs(&mut self) {
+        self.prefs = prefs::Prefs::new(false);
+        self.apply_all(false);
+        if self.prefs.is("startView", "agents") {
+            self.view = ViewKind::Agents;
+            self.prev_view = ViewKind::Agents;
+        }
+    }
+
+    pub fn is_dark(&self) -> bool {
+        match self.prefs.get("appearance") {
+            "dark" => true,
+            "light" => false,
+            _ => self.sys_dark,
+        }
+    }
+    pub fn cur_theme_name(&self) -> String {
+        self.prefs.get(if self.is_dark() { "darkTheme" } else { "lightTheme" }).to_string()
+    }
+
+    /// The mockup's applyAll: derive the theme, set the ease mode, optionally crossfade (TOK-11).
+    pub fn apply_all(&mut self, animate: bool) {
+        let target = theme::derive(theme::theme_by_name(&self.cur_theme_name()));
+        crate::gfx::anim::set_ease_mode(match self.prefs.get("motion") {
+            "snappy" => 1,
+            "off" => 2,
+            _ => 0,
+        });
+        if animate && self.prefs.mult() > 0.0 {
+            self.theming = Some((*theme::th(), target, self.now));
+        } else {
+            self.theming = None;
+            theme::set_theme(target);
+        }
+        self.term_jump = true;
+        self.needs_redraw = true;
+        self.content_seq += 1;
+    }
+
+    pub fn set_pref(&mut self, k: &str, v: &str) {
+        self.prefs.set(k, v);
+        self.apply_all(true);
     }
 
     pub fn hit_at(&self, p: [f32; 2]) -> Option<Hit> {
@@ -260,7 +329,7 @@ impl App {
         if undo.is_some() {
             self.notices.retain(|n| n.undo != undo);
         }
-        self.notices.push(Notice { text: text.into(), undo, start: self.now, dur });
+        self.notices.push(Notice { text: text.into(), undo, start: self.rnow, dur });
         if self.notices.len() > 3 {
             self.notices.remove(0);
         }
@@ -280,7 +349,8 @@ impl App {
             || self.palette.animating(n)
             || self.menu.as_ref().map(|m| n - m.t_open < 0.12).unwrap_or(false)
             || self.chart_settling
-            || self.notices.iter().any(|x| n - x.start < 0.25 || x.start + x.dur - n < 0.25)
+            || self.notices.iter().any(|x| self.rnow - x.start < 0.25 || x.start + x.dur - self.rnow < 0.25)
+            || self.theming.is_some()
             || self.show_perf
     }
 
@@ -291,7 +361,7 @@ impl App {
             t = t.min(x.start + x.dur);
         }
         if self.palette.open {
-            t = t.min(self.now + 0.5); // caret blink
+            t = t.min(self.rnow + 0.5); // caret blink
         }
         t
     }
@@ -910,8 +980,17 @@ impl App {
     }
 
     /// Per-frame state advance (timers, data ticks, view anims).
-    pub fn update(&mut self, now: f64) {
-        self.now = now;
+    pub fn update(&mut self, real: f64) {
+        self.tick_clock(real);
+        if let Some((a, b, t0)) = self.theming {
+            let k = ((self.now - t0) / 0.2).clamp(0.0, 1.0) as f32;
+            theme::set_theme(a.blend(&b, k));
+            if k >= 1.0 {
+                self.theming = None;
+            }
+        }
+        let anim_now = self.now;
+        let now = real;
         while now >= self.world.next_tick {
             self.world.tick();
             self.world.next_tick += 1.0;
@@ -934,6 +1013,7 @@ impl App {
                 self.next_dot = now + 0.32;
             }
         }
+        let now = anim_now;
         self.sh.update(now);
         self.update_session(now);
         for ev in self.board.update(now) {
@@ -944,7 +1024,8 @@ impl App {
                 }
             }
         }
-        self.notices.retain(|x| now < x.start + x.dur);
+        let r = self.rnow;
+        self.notices.retain(|x| r < x.start + x.dur);
     }
 
     /// Build the whole frame into the painter.
@@ -956,7 +1037,7 @@ impl App {
         let now = self.now;
         let [w, h] = self.size;
         self.narrow = w < 900.0;
-        p.rect(Rect::new(0.0, 0.0, w, h), 0.0, BG);
+        p.rect(Rect::new(0.0, 0.0, w, h), 0.0, BG());
         let mbar_w = if self.narrow { 0.0 } else { 88.0 };
         if !self.narrow {
             self.draw_machine_bar(p, h);
@@ -1026,7 +1107,7 @@ impl App {
         let need = self.board.needs_count();
         let aw = p.measure("Agents", &T13M)[0] + 24.0 + if need > 0 { 23.0 } else { 0.0 };
         let seg = Rect::new(seg.x, seg.y, pw + aw + 4.0, seg.h);
-        p.rect(seg, 9.0, H4);
+        p.rect(seg, 9.0, H4());
         let (tx, tw) = match self.view {
             ViewKind::Panes => (seg.x + 2.0, pw),
             ViewKind::Agents | ViewKind::Session => (seg.x + 2.0 + pw, aw),
@@ -1039,18 +1120,18 @@ impl App {
         self.seg_w.set(tw, self.now, 0.14);
         let thumb = Rect::new(self.seg_x.get(self.now), seg.y + 2.0, self.seg_w.get(self.now), seg.h - 4.0);
         p.shadow(thumb, 7.0, 1.0, 2.0, [0.0, 0.0, 0.0, 0.18]);
-        p.rect_border(thumb, 7.0, PANE, 1.0, LINE);
+        p.rect_border(thumb, 7.0, PANE(), 1.0, LINE());
         let pr = Rect::new(seg.x + 2.0, seg.y + 2.0, pw, seg.h - 4.0);
         let ar = Rect::new(seg.x + 2.0 + pw, seg.y + 2.0, aw, seg.h - 4.0);
         let hov = |h: Hit, s: &Self| s.hover == Some(h);
-        let pc = if self.view == ViewKind::Panes || hov(Hit::SegPanes, self) { FG } else { MUTE };
-        let ac = if self.view != ViewKind::Panes || hov(Hit::SegAgents, self) { FG } else { MUTE };
+        let pc = if self.view == ViewKind::Panes || hov(Hit::SegPanes, self) { FG() } else { MUTE() };
+        let ac = if self.view != ViewKind::Panes || hov(Hit::SegAgents, self) { FG() } else { MUTE() };
         p.text_mid(pr.x + 12.0, pr.cy(), "Panes", &T13M, pc, Align::Left);
         let aw0 = p.text_mid(ar.x + 12.0, ar.cy(), "Agents", &T13M, ac, Align::Left)[0];
         if need > 0 {
             let bx = ar.x + 12.0 + aw0 + 7.0 + 8.0;
-            p.circle(bx, ar.cy(), 8.0, alpha(FG, 0.82));
-            p.text_mid(bx, ar.cy(), &need.to_string(), &T11M, BG, Align::Center);
+            p.circle(bx, ar.cy(), 8.0, alpha(FG(), 0.82));
+            p.text_mid(bx, ar.cy(), &need.to_string(), &T11M, BG(), Align::Center);
         }
         self.hits.push((pr, Hit::SegPanes));
         self.hits.push((ar, Hit::SegAgents));
@@ -1059,16 +1140,16 @@ impl App {
         let label = if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl K" };
         let lw = p.measure(label, &M10)[0];
         let pill = Rect::new(w - 52.0 - (lw + 36.0), 9.0, lw + 36.0, 28.0);
-        let pf = if self.hover == Some(Hit::Search) { H8 } else { H6 };
+        let pf = if self.hover == Some(Hit::Search) { H8() } else { H6() };
         p.rect(pill, 8.0, pf);
-        icons::search(p, pill.x + 10.0, pill.cy() - 6.0, 12.0, MUTE);
-        p.text_mid(pill.x + 28.0, pill.cy(), label, &M10, MUTE, Align::Left);
+        icons::search(p, pill.x + 10.0, pill.cy() - 6.0, 12.0, MUTE());
+        p.text_mid(pill.x + 28.0, pill.cy(), label, &M10, MUTE(), Align::Left);
         self.hits.push((pill, Hit::Search));
         let g = Rect::new(w - 42.0, 9.0, 28.0, 28.0);
         if self.hover == Some(Hit::Gear) {
-            p.rect(g, 8.0, H6);
+            p.rect(g, 8.0, H6());
         }
-        icons::gear(p, g.cx(), g.cy(), 14.0, MUTE);
+        icons::gear(p, g.cx(), g.cy(), 14.0, MUTE());
         self.hits.push((g, Hit::Gear));
     }
 
@@ -1078,7 +1159,7 @@ impl App {
         p.layer(2);
         let [w, h] = self.size;
         let mut y = h - 18.0;
-        let now = self.now;
+        let now = self.rnow;
         let notices: Vec<(String, Option<UndoKind>, f64, f64)> = self.notices.iter().rev().map(|n| (n.text.clone(), n.undo, n.start, n.dur)).collect();
         for (text, undo, start, dur) in notices {
             let t_in = ((now - start) / 0.2).clamp(0.0, 1.0) as f32;
@@ -1096,13 +1177,13 @@ impl App {
             let r = Rect::new((w - nw) * 0.5, y - nh + (1.0 - e) * 6.0, nw, nh);
             p.opacity = a;
             p.shadow(r, 12.0, 10.0, 30.0, [0.0, 0.0, 0.0, 0.25]);
-            p.rect_border(r, 12.0, SIDE, 1.0, LINE);
-            p.text_mid(r.x + 12.0, r.cy(), &text, &T125, FG, Align::Left);
+            p.rect_border(r, 12.0, SIDE(), 1.0, LINE());
+            p.text_mid(r.x + 12.0, r.cy(), &text, &T125, FG(), Align::Left);
             if let Some(k) = undo {
                 let b = Rect::new(r.r() - 8.0 - bw, r.cy() - 13.0, bw, 26.0);
-                let f = if self.hover == Some(Hit::Undo(k)) { H11 } else { H6 };
-                p.rect_border(b, 7.0, f, 1.0, LINE);
-                p.text_mid(b.cx(), b.cy(), blabel, &T12M, FG, Align::Center);
+                let f = if self.hover == Some(Hit::Undo(k)) { H11() } else { H6() };
+                p.rect_border(b, 7.0, f, 1.0, LINE());
+                p.text_mid(b.cx(), b.cy(), blabel, &T12M, FG(), Align::Center);
                 self.hits.push((b, Hit::Undo(k)));
             }
             y -= nh + 8.0;

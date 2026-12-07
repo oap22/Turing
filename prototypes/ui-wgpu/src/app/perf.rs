@@ -147,22 +147,22 @@ impl App {
         let w = 380.0;
         let r = Rect::new(self.size[0] - w - 12.0, 48.0, w, 20.0 + lines.len() as f32 * 16.0);
         p.shadow(r, 10.0, 8.0, 24.0, [0.0, 0.0, 0.0, 0.3]);
-        p.rect_border(r, 10.0, alpha(SIDE, 0.94), 1.0, LINE);
+        p.rect_border(r, 10.0, alpha(SIDE(), 0.94), 1.0, LINE());
         for (i, l) in lines.iter().enumerate() {
-            p.text_box(r.x + 12.0, r.y + 10.0 + i as f32 * 16.0, w - 24.0, 1, l, &M11, if i == 0 { FG } else { MUTE }, );
+            p.text_box(r.x + 12.0, r.y + 10.0 + i as f32 * 16.0, w - 24.0, 1, l, &M11, if i == 0 { FG() } else { MUTE() }, );
         }
         // frame-time graph of the last 2 s
         let g = Rect::new(r.x, r.b() + 6.0, w, 40.0);
-        p.rect_border(g, 8.0, alpha(SIDE, 0.94), 1.0, LINE);
+        p.rect_border(g, 8.0, alpha(SIDE(), 0.94), 1.0, LINE());
         let n = pf.recent.len();
         if n > 1 {
             let t1 = pf.recent.back().unwrap().0;
             let pts: Vec<[f32; 2]> = pf.recent.iter().map(|(t, ms)| [g.r() - 6.0 - ((t1 - t) as f32 / 2.0) * (w - 12.0), g.b() - 4.0 - (ms / 33.3).min(1.0) * (g.h - 8.0)]).collect();
             let y16 = g.b() - 4.0 - (16.7 / 33.3) * (g.h - 8.0);
-            p.hline(g.x + 6.0, g.r() - 6.0, y16, alpha(OK, 0.4));
-            p.polyline(&pts, 1.2, FOCUS);
+            p.hline(g.x + 6.0, g.r() - 6.0, y16, alpha(OK(), 0.4));
+            p.polyline(&pts, 1.2, FOCUS());
         }
-        p.text(g.x + 8.0, g.y + 3.0, "frame ms (line = 16.7)", &M10, alpha(MUTE, 0.8), Align::Left);
+        p.text(g.x + 8.0, g.y + 3.0, "frame ms (line = 16.7)", &M10, alpha(MUTE(), 0.8), Align::Left);
         p.restore();
     }
 }

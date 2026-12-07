@@ -177,7 +177,7 @@ impl App {
         let bxw = bw * s;
         let r = Rect::new((w - bxw) * 0.5, by, bxw, bh * s);
         p.shadow(r, 14.0, 20.0, 60.0, [0.0, 0.0, 0.0, 0.35]);
-        p.rect_border(r, 14.0, alpha(SIDE, 0.96), 1.0, LINE);
+        p.rect_border(r, 14.0, alpha(SIDE(), 0.96), 1.0, LINE());
         if pal.open {
             self.hits.push((r, Hit::PalBox));
         }
@@ -185,19 +185,19 @@ impl App {
         let ix = r.x + 14.0;
         let icy = r.y + 23.5;
         if pal.query.is_empty() {
-            p.text_mid(ix, icy, "Search actions, ~agents, @machines, settings", &T15, alpha(MUTE, 0.8), Align::Left);
+            p.text_mid(ix, icy, "Search actions, ~agents, @machines, settings", &T15, alpha(MUTE(), 0.8), Align::Left);
         }
-        let qw = if pal.query.is_empty() { 0.0 } else { p.text_mid(ix, icy, &pal.query, &T15, FG, Align::Left)[0] };
+        let qw = if pal.query.is_empty() { 0.0 } else { p.text_mid(ix, icy, &pal.query, &T15, FG(), Align::Left)[0] };
         if pal.open && ((now - pal.t_open) * 2.0) as i64 % 2 == 0 {
-            p.rect(Rect::new(ix + qw + 1.0, icy - 9.0, 1.5, 18.0), 0.0, FOCUS);
+            p.rect(Rect::new(ix + qw + 1.0, icy - 9.0, 1.5, 18.0), 0.0, FOCUS());
         }
-        p.hline(r.x, r.r(), r.y + 47.0, LINE);
+        p.hline(r.x, r.r(), r.y + 47.0, LINE());
         // list
         let lr = Rect::new(r.x + 6.0, r.y + 47.0 + 6.0, r.w - 12.0, list_h - 12.0);
         p.save();
         p.clip_to(lr);
         if items.is_empty() {
-            p.text_mid(lr.cx(), lr.y + 24.0, "No matching actions", &T13, MUTE, Align::Center);
+            p.text_mid(lr.cx(), lr.y + 24.0, "No matching actions", &T13, MUTE(), Align::Center);
         }
         for (k, &i) in items.iter().enumerate() {
             let (title, sub, keys, aid) = pal.entry(i);
@@ -205,36 +205,36 @@ impl App {
             let sel = k == pal.sel;
             let hov = self.hover == Some(Hit::PalRow(k));
             if sel {
-                p.rect(rr, 8.0, H11);
+                p.rect(rr, 8.0, H11());
             } else if hov {
-                p.rect(rr, 8.0, H6);
+                p.rect(rr, 8.0, H6());
             }
             // icon: a small glyph per action
             let icx = rr.x + 18.0;
             let icy2 = rr.cy();
             match aid {
-                ActionId::Panes => super::icons::grid(p, icx - 6.0, icy2 - 6.0, 12.0, MUTE),
-                ActionId::Agents => super::icons::shield(p, icx - 6.0, icy2 - 6.0, 12.0, MUTE),
-                ActionId::Perf => super::icons::gauge(p, icx - 6.0, icy2 - 6.0, 12.0, MUTE),
-                ActionId::ResetBoard => super::icons::list(p, icx - 6.0, icy2 - 6.0, 12.0, MUTE),
-                ActionId::ResetChart | ActionId::PanBench => super::icons::chart_icon(p, icx - 6.0, icy2 - 6.0, 12.0, MUTE),
-                ActionId::FocusNext => super::icons::plus(p, icx, icy2, 12.0, MUTE),
-                ActionId::SplitRight => super::icons::cols(p, icx - 6.0, icy2 - 6.0, 12.0, MUTE),
-                ActionId::SplitDown => super::icons::rows(p, icx - 6.0, icy2 - 6.0, 12.0, MUTE),
-                ActionId::Close => super::icons::cross(p, icx, icy2, 12.0, MUTE),
-                ActionId::UndoClose => super::icons::list(p, icx - 6.0, icy2 - 6.0, 12.0, MUTE),
-                ActionId::Zoom => super::icons::maxi(p, icx - 6.0, icy2 - 6.0, 12.0, MUTE),
-                ActionId::Btop => super::icons::term(p, icx - 6.0, icy2 - 6.0, 12.0, MUTE),
-                ActionId::Machine(_) => super::icons::server(p, icx - 6.0, icy2 - 6.0, 12.0, MUTE),
-                ActionId::QuickLook => super::icons::chart_icon(p, icx - 6.0, icy2 - 6.0, 12.0, MUTE),
+                ActionId::Panes => super::icons::grid(p, icx - 6.0, icy2 - 6.0, 12.0, MUTE()),
+                ActionId::Agents => super::icons::shield(p, icx - 6.0, icy2 - 6.0, 12.0, MUTE()),
+                ActionId::Perf => super::icons::gauge(p, icx - 6.0, icy2 - 6.0, 12.0, MUTE()),
+                ActionId::ResetBoard => super::icons::list(p, icx - 6.0, icy2 - 6.0, 12.0, MUTE()),
+                ActionId::ResetChart | ActionId::PanBench => super::icons::chart_icon(p, icx - 6.0, icy2 - 6.0, 12.0, MUTE()),
+                ActionId::FocusNext => super::icons::plus(p, icx, icy2, 12.0, MUTE()),
+                ActionId::SplitRight => super::icons::cols(p, icx - 6.0, icy2 - 6.0, 12.0, MUTE()),
+                ActionId::SplitDown => super::icons::rows(p, icx - 6.0, icy2 - 6.0, 12.0, MUTE()),
+                ActionId::Close => super::icons::cross(p, icx, icy2, 12.0, MUTE()),
+                ActionId::UndoClose => super::icons::list(p, icx - 6.0, icy2 - 6.0, 12.0, MUTE()),
+                ActionId::Zoom => super::icons::maxi(p, icx - 6.0, icy2 - 6.0, 12.0, MUTE()),
+                ActionId::Btop => super::icons::term(p, icx - 6.0, icy2 - 6.0, 12.0, MUTE()),
+                ActionId::Machine(_) => super::icons::server(p, icx - 6.0, icy2 - 6.0, 12.0, MUTE()),
+                ActionId::QuickLook => super::icons::chart_icon(p, icx - 6.0, icy2 - 6.0, 12.0, MUTE()),
                 ActionId::Open(_) => {
-                    p.text_mid(icx, icy2, "~", &M12, MUTE, Align::Center);
+                    p.text_mid(icx, icy2, "~", &M12, MUTE(), Align::Center);
                 }
             }
-            p.text_box(rr.x + 36.0, rr.y + 7.0, (rr.w - 36.0 - 80.0).max(10.0), 1, &title, &T13, FG);
-            p.text(rr.x + 36.0, rr.y + 26.0, &sub, &M11, MUTE, Align::Left);
+            p.text_box(rr.x + 36.0, rr.y + 7.0, (rr.w - 36.0 - 80.0).max(10.0), 1, &title, &T13, FG());
+            p.text(rr.x + 36.0, rr.y + 26.0, &sub, &M11, MUTE(), Align::Left);
             if !keys.is_empty() {
-                p.text_mid(rr.r() - 10.0, rr.cy(), keys, &M11, MUTE, Align::Right);
+                p.text_mid(rr.r() - 10.0, rr.cy(), keys, &M11, MUTE(), Align::Right);
             }
             if pal.open {
                 self.hits.push((rr.intersect(&lr), Hit::PalRow(k)));
@@ -243,11 +243,11 @@ impl App {
         p.restore();
         // footer
         let fy = r.b() - 33.0;
-        p.hline(r.x, r.r(), fy, LINE);
+        p.hline(r.x, r.r(), fy, LINE());
         let fcy = fy + 16.5;
-        let mw = p.text_mid(r.x + 14.0, fcy, "↑↓ move", &T11, MUTE, Align::Left)[0];
-        p.text_mid(r.x + 14.0 + mw + 14.0, fcy, "↩ run", &T11, MUTE, Align::Left);
-        p.text_mid(r.r() - 14.0, fcy, "Esc to close", &T11, MUTE, Align::Right);
+        let mw = p.text_mid(r.x + 14.0, fcy, "↑↓ move", &T11, MUTE(), Align::Left)[0];
+        p.text_mid(r.x + 14.0 + mw + 14.0, fcy, "↩ run", &T11, MUTE(), Align::Left);
+        p.text_mid(r.r() - 14.0, fcy, "Esc to close", &T11, MUTE(), Align::Right);
         p.restore();
     }
 }

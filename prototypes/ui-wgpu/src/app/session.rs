@@ -130,9 +130,9 @@ impl App {
         let cy = bar.cy() - 2.0;
         let back = Rect::new(bar.x + 2.0, cy - 14.0, 28.0, 28.0);
         if self.hover == Some(Hit::WBack) {
-            p.rect(back, 8.0, H8);
+            p.rect(back, 8.0, H8());
         }
-        icons::chev_side(p, back.cx(), back.cy(), 16.0, true, if self.hover == Some(Hit::WBack) { FG } else { MUTE });
+        icons::chev_side(p, back.cx(), back.cy(), 16.0, true, if self.hover == Some(Hit::WBack) { FG() } else { MUTE() });
         self.hits.push((back, Hit::WBack));
         let mut x = back.r() + 4.0;
         for (i, name) in TABS.iter().enumerate() {
@@ -141,11 +141,11 @@ impl App {
             let on = i == self.wcur;
             let hov = self.hover == Some(Hit::WTab(i));
             if on {
-                p.rect(r, 8.0, H11);
+                p.rect(r, 8.0, H11());
             } else if hov {
-                p.rect(r, 8.0, H8);
+                p.rect(r, 8.0, H8());
             }
-            let c = if on || hov { FG } else { MUTE };
+            let c = if on || hov { FG() } else { MUTE() };
             let (ix, iy) = (r.x + 11.0, r.cy() - 7.0);
             match i {
                 0 => icons::pulse(p, ix, iy, 14.0, c),
@@ -207,8 +207,8 @@ impl App {
         p.save();
         p.opacity *= t;
         let x = x - 6.0 * (1.0 - ease(t));
-        icons::chev_side(p, x + 6.0, cy, 12.0, false, MUTE);
-        p.text_mid(x + 16.0, cy, name, &T13M, FG, Align::Left);
+        icons::chev_side(p, x + 6.0, cy, 12.0, false, MUTE());
+        p.text_mid(x + 16.0, cy, name, &T13M, FG(), Align::Left);
         p.restore();
     }
 
@@ -231,7 +231,7 @@ impl App {
         p.layer(2);
         p.opacity *= op;
         p.shadow(r, 12.0, 20.0, 60.0, [0.0, 0.0, 0.0, 0.25]);
-        p.rect_border(r, 12.0, PANE, 1.0, LINE);
+        p.rect_border(r, 12.0, PANE(), 1.0, LINE());
         if clone_op > 0.0 {
             if let Some(c) = self.board.cards.iter().find(|c| c.id == id) {
                 let c = c.clone();
@@ -319,30 +319,30 @@ impl App {
         let y0 = c.cy() - (hl_h + 5.0 + sub_h) * 0.5;
         // no rich-text spans: each coloured piece is placed by hand
         let (mut x, y1) = if one {
-            (c.x + p.text(c.x, y0, a, &T19M, FG, Align::Left)[0], y0)
+            (c.x + p.text(c.x, y0, a, &T19M, FG(), Align::Left)[0], y0)
         } else {
-            p.text_box(c.x, y0, text_w, 1, "carry2x is ahead of control", &T19M, FG);
-            (c.x + p.text(c.x, y0 + 25.0, "by ", &T19M, FG, Align::Left)[0], y0 + 25.0)
+            p.text_box(c.x, y0, text_w, 1, "carry2x is ahead of control", &T19M, FG());
+            (c.x + p.text(c.x, y0 + 25.0, "by ", &T19M, FG(), Align::Left)[0], y0 + 25.0)
         };
-        x += p.text(x, y1, &num, &T19M, OK, Align::Left)[0];
-        p.text(x, y1, ".", &T19M, FG, Align::Left);
-        p.text_box(c.x, y0 + hl_h + 5.0, text_w, 2, &sub, &T13, MUTE);
+        x += p.text(x, y1, &num, &T19M, OK(), Align::Left)[0];
+        p.text(x, y1, ".", &T19M, FG(), Align::Left);
+        p.text_box(c.x, y0 + hl_h + 5.0, text_w, 2, &sub, &T13, MUTE());
         if need {
             let r = Rect::new(c.r() - need_w, c.cy() - 36.5, need_w, 73.0);
-            p.rect_border(r, 12.0, [0.0; 4], 1.0, mix(LINE, WAIT, 0.45));
-            icons::msg(p, r.x + 12.0, r.y + 12.0, 14.0, WAIT);
-            p.text_box(r.x + 34.0, r.y + 10.0, (r.w - 46.0).max(8.0), 1, "Batch cap reached. Continue?", &T13M, FG);
+            p.rect_border(r, 12.0, [0.0; 4], 1.0, mix(LINE(), WAIT(), 0.45));
+            icons::msg(p, r.x + 12.0, r.y + 12.0, 14.0, WAIT());
+            p.text_box(r.x + 34.0, r.y + 10.0, (r.w - 46.0).max(8.0), 1, "Batch cap reached. Continue?", &T13M, FG());
             let by = r.y + 10.0 + 18.0 + 9.0;
             let cw = p.measure("Continue", &T12M)[0] + 22.0;
             let cb = Rect::new(r.x + 12.0, by, cw, 26.0);
             let ch = self.hover == Some(Hit::StateAnswer(true));
-            p.rect(cb, 7.0, if ch { mix(WAIT, FG, 0.15) } else { WAIT });
-            p.text_mid(cb.cx(), cb.cy(), "Continue", &T12M, BG, Align::Center);
+            p.rect(cb, 7.0, if ch { mix(WAIT(), FG(), 0.15) } else { WAIT() });
+            p.text_mid(cb.cx(), cb.cy(), "Continue", &T12M, BG(), Align::Center);
             let sw = p.measure("Stop here", &T12M)[0] + 22.0;
             let sb = Rect::new(cb.r() + 6.0, by, sw, 26.0);
             let sh = self.hover == Some(Hit::StateAnswer(false));
-            p.rect_border(sb, 7.0, if sh { H8 } else { [0.0; 4] }, 1.0, LINE);
-            p.text_mid(sb.cx(), sb.cy(), "Stop here", &T12M, FG, Align::Center);
+            p.rect_border(sb, 7.0, if sh { H8() } else { [0.0; 4] }, 1.0, LINE());
+            p.text_mid(sb.cx(), sb.cy(), "Stop here", &T12M, FG(), Align::Center);
             self.hits.push((cb, Hit::StateAnswer(true)));
             self.hits.push((sb, Hit::StateAnswer(false)));
         }
@@ -369,32 +369,32 @@ impl App {
                 3 => Align::Right,
                 _ => Align::Center,
             };
-            p.text(xm(*v), y, &s, &M11, MUTE, al);
+            p.text(xm(*v), y, &s, &M11, MUTE(), al);
         }
         y += 14.0 + 16.0;
         for a in 1..3 {
             let st = self.world.stats(a);
             let cy = y + 15.0;
-            p.text_mid(c.x, cy, ARMS[a], &T13M, FG, Align::Left);
-            p.rect(Rect::new(xm(0.0), y, 1.0, 30.0), 0.0, LINE);
+            p.text_mid(c.x, cy, ARMS[a], &T13M, FG(), Align::Left);
+            p.rect(Rect::new(xm(0.0), y, 1.0, 30.0), 0.0, LINE());
             let mut yy = y;
             while yy < y + 30.0 {
-                p.rect(Rect::new(xm(MDE), yy, 1.0, 3.0f32.min(y + 30.0 - yy)), 0.0, C2);
+                p.rect(Rect::new(xm(MDE), yy, 1.0, 3.0f32.min(y + 30.0 - yy)), 0.0, C2());
                 yy += 6.0;
             }
-            p.rect(Rect::new(xm(st.lo), cy - 3.0, (xm(st.hi) - xm(st.lo)).max(1.0), 6.0), 3.0, alpha(FG, 0.16));
+            p.rect(Rect::new(xm(st.lo), cy - 3.0, (xm(st.hi) - xm(st.lo)).max(1.0), 6.0), 3.0, alpha(FG(), 0.16));
             for d in st.d {
-                p.circle(xm(d), cy, 3.5, alpha(C2, 0.85));
+                p.circle(xm(d), cy, 3.5, alpha(C2(), 0.85));
             }
-            p.rect(Rect::new(xm(st.m) - 1.5, cy - 8.0, 3.0, 16.0), 2.0, FG);
+            p.rect(Rect::new(xm(st.m) - 1.5, cy - 8.0, 3.0, 16.0), 2.0, FG());
             let col = match st.tone {
-                0 => OK,
-                1 => RUN,
-                _ => MUTE,
+                0 => OK(),
+                1 => RUN(),
+                _ => MUTE(),
             };
             p.text_mid(c.r(), cy, st.verdict, &T12M, col, Align::Right);
             y += 30.0 + 16.0;
         }
-        p.text_box(tx, y, tw, 3, cap, &T11, MUTE);
+        p.text_box(tx, y, tw, 3, cap, &T11, MUTE());
     }
 }

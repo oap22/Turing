@@ -24,13 +24,13 @@ const GAP: f32 = 10.0;
 fn lvl(f: f32, name: &str) -> Rgba {
     let warn = matches!(name, "Memory" | "Temp" | "Power" | "Disk");
     if !warn {
-        C3
+        C3()
     } else if f < 0.7 {
-        OK
+        OK()
     } else if f < 0.9 {
-        RUN
+        RUN()
     } else {
-        BAD
+        BAD()
     }
 }
 
@@ -43,9 +43,9 @@ fn sparkline(p: &mut Painter, r: Rect, data: &VecDeque<f32>) {
     let rg = if mx > mn { mx - mn } else { 1.0 };
     let n = data.len();
     let pts: Vec<[f32; 2]> = data.iter().enumerate().map(|(i, v)| [r.x + r.w * i as f32 / (n - 1) as f32, r.y + r.h - 2.0 - (v - mn) / rg * (r.h - 4.0)]).collect();
-    let c = alpha(C3, 0.12);
+    let c = alpha(C3(), 0.12);
     p.area(&pts, r.b(), c, c);
-    p.polyline(&pts, 1.5, C3);
+    p.polyline(&pts, 1.5, C3());
 }
 
 /// A soft glow under a polyline: a triangle strip, opaque-ish at the centre, 0 at the edges.
@@ -188,7 +188,7 @@ impl App {
             let h = Hit::Divider(nid, k);
             if self.hover == Some(h) || matches!(self.drag_divider(), Some((a, b)) if a == nid && b == k) {
                 let hr = if dir == super::tree::Dir::Row { Rect::new(r.cx() - 1.0, r.cy() - 14.0, 2.0, 28.0) } else { Rect::new(r.cx() - 14.0, r.cy() - 1.0, 28.0, 2.0) };
-                p.rect(hr, 1.0, LINE);
+                p.rect(hr, 1.0, LINE());
             }
             self.hits.push((r, h));
         }
@@ -213,10 +213,10 @@ impl App {
     fn draw_add_column(&mut self, p: &mut Painter, add: Rect) {
         let hov = self.hover == Some(Hit::AddSec);
         if hov {
-            p.rect(add, 12.0, H6);
+            p.rect(add, 12.0, H6());
         }
-        dashed(p, add, 12.0, LINE);
-        icons::plus(p, add.cx(), add.cy(), 16.0, if hov { FG } else { MUTE });
+        dashed(p, add, 12.0, LINE());
+        icons::plus(p, add.cx(), add.cy(), 16.0, if hov { FG() } else { MUTE() });
         self.hits.push((add, Hit::AddSec));
     }
 
@@ -233,16 +233,16 @@ impl App {
         let nw = p.measure(m.name, &T13M)[0];
         let chip = Rect::new(hr.x + 4.0, cy - 14.0, 8.0 + 16.0 + 8.0 + nw + 8.0 + 7.0 + 8.0 + 12.0 + 10.0, 28.0);
         if self.hover == Some(Hit::SecChip(si)) {
-            p.rect(chip, 8.0, H8);
+            p.rect(chip, 8.0, H8());
         }
-        icons::machine(p, m.icon, chip.x + 8.0, cy - 8.0, 16.0, FG);
+        icons::machine(p, m.icon, chip.x + 8.0, cy - 8.0, 16.0, FG());
         let tx = chip.x + 32.0;
-        p.text_mid(tx, cy, m.name, &T13M, FG, Align::Left);
+        p.text_mid(tx, cy, m.name, &T13M, FG(), Align::Left);
         let dx = tx + nw + 8.0 + 3.5;
-        p.circle(dx, cy, 6.5, alpha(OK, 0.18));
-        p.circle(dx, cy, 3.5, OK);
-        icons::chevron(p, dx + 3.5 + 8.0 + 6.0, cy, 12.0, MUTE);
-        p.text_mid(chip.r() + 8.0, cy, &m.head(), &M12, MUTE, Align::Left);
+        p.circle(dx, cy, 6.5, alpha(OK(), 0.18));
+        p.circle(dx, cy, 3.5, OK());
+        icons::chevron(p, dx + 3.5 + 8.0 + 6.0, cy, 12.0, MUTE());
+        p.text_mid(chip.r() + 8.0, cy, &m.head(), &M12, MUTE(), Align::Left);
         self.hits.push((chip, Hit::SecChip(si)));
     }
 
@@ -304,15 +304,15 @@ impl App {
         let machine = self.sh.sections[sec].machine;
         // focus edge (1.5 px outside) and dimmed fill, both crossfade with focus
         if f > 0.0 {
-            p.rect_border(Rect::new(r.x - 1.5, r.y - 1.5, r.w + 3.0, r.h + 3.0), 13.5, [0.0; 4], 1.5, alpha(FOCUS, f));
+            p.rect_border(Rect::new(r.x - 1.5, r.y - 1.5, r.w + 3.0, r.h + 3.0), 13.5, [0.0; 4], 1.5, alpha(FOCUS(), f));
         }
-        let bg = mix(mix(PANE, BG, 0.3), PANE, f);
-        p.rect_border(r, 12.0, bg, 1.0, LINE);
+        let bg = mix(mix(PANE(), BG(), 0.3), PANE(), f);
+        p.rect_border(r, 12.0, bg, 1.0, LINE());
         self.hits.push((r, Hit::Pane(id)));
         p.save();
         p.clip_to(r);
         // title bar
-        let tc = mix(MUTE, FG, f);
+        let tc = mix(MUTE(), FG(), f);
         let cy = r.y + 16.0;
         let ic = alpha(tc, 0.9);
         match kind {
@@ -345,9 +345,9 @@ impl App {
                 p.save();
                 p.opacity *= hov;
                 if bh {
-                    p.rect(b, 6.0, H8);
+                    p.rect(b, 6.0, H8());
                 }
-                let c = if bh { FG } else { MUTE };
+                let c = if bh { FG() } else { MUTE() };
                 let (ix, iy) = (b.cx() - 7.0, b.cy() - 7.0);
                 match t {
                     Tool::Btop => icons::term(p, ix, iy, 14.0, c),
@@ -403,16 +403,16 @@ impl App {
             // hero ring
             let (cx, cy) = (content.x + 52.0, top + hx_h * 0.5);
             let hf = (h0.val / h0.max).min(1.0);
-            p.arc(cx, cy, 45.5, 6.5, 0.0, PI * 2.0, LINE);
+            p.arc(cx, cy, 45.5, 6.5, 0.0, PI * 2.0, LINE());
             p.arc(cx, cy, 45.5, 6.5, 0.0, PI * 2.0 * hf, lvl(hf, h0.name));
             let num = format!("{:.0}", h0.val);
             let nw = p.measure(&num, &M26)[0];
             let uw = p.measure(h0.unit, &T12)[0];
             let tx = cx - (nw + uw + 1.0) * 0.5;
             let ty = cy - 22.5;
-            p.text(tx, ty, &num, &M26, FG, Align::Left);
-            p.text(tx + nw + 1.0, ty + 12.0, h0.unit, &T12, MUTE, Align::Left);
-            p.text(cx, ty + 30.0, h0.name, &T115, MUTE, Align::Center);
+            p.text(tx, ty, &num, &M26, FG(), Align::Left);
+            p.text(tx + nw + 1.0, ty + 12.0, h0.unit, &T12, MUTE(), Align::Left);
+            p.text(cx, ty + 30.0, h0.name, &T115, MUTE(), Align::Center);
         }
         let rx = if compact { content.x } else { content.x + 104.0 + 20.0 };
         let rw = content.r() - rx;
@@ -422,55 +422,55 @@ impl App {
         for &i in &rows {
             let mt = &m.m[i];
             let frac = (mt.val / mt.max).min(1.0);
-            p.text_box(rx, y, k_w.max(8.0), 1, mt.name, &T125M, FG);
-            p.text_box(rx, y + 16.0, k_w.max(8.0), 1, &m.detail(i), &T115, MUTE);
+            p.text_box(rx, y, k_w.max(8.0), 1, mt.name, &T125M, FG());
+            p.text_box(rx, y + 16.0, k_w.max(8.0), 1, &m.detail(i), &T115, MUTE());
             sparkline(p, Rect::new(rx + k_w + 12.0, y + 4.0, spark_w, 24.0), &m.hist[i]);
             let vr = rx + rw;
-            let uw = p.text(vr, y + 11.0, mt.unit, &T11, MUTE, Align::Right)[0];
-            p.text(vr - uw - 2.0, y + 7.0, &format!("{:.0}", mt.val), &M15, FG, Align::Right);
+            let uw = p.text(vr, y + 11.0, mt.unit, &T11, MUTE(), Align::Right)[0];
+            p.text(vr - uw - 2.0, y + 7.0, &format!("{:.0}", mt.val), &M15, FG(), Align::Right);
             let my = y + 35.0;
-            p.rect(Rect::new(rx, my, rw, 3.0), 1.5, H6);
+            p.rect(Rect::new(rx, my, rw, 3.0), 1.5, H6());
             p.rect(Rect::new(rx, my, rw * frac, 3.0), 1.5, lvl(frac, mt.name));
             y += row_h + 10.0;
         }
         // top jobs
         let hy = top + hx_h + 14.0;
         let lab = if h0.name.contains("CPU") { "TOP JOBS · SHARE OF CPU" } else { "TOP JOBS · SHARE OF GPU" };
-        let lw = p.text(content.x, hy, lab, &T11M, MUTE, Align::Left)[0];
-        p.hline(content.x + lw + 10.0, content.r(), hy + 7.0, LINE);
+        let lw = p.text(content.x, hy, lab, &T11M, MUTE(), Align::Left)[0];
+        p.hline(content.x + lw + 10.0, content.r(), hy + 7.0, LINE());
         let mut y = hy + 19.0;
         for q in &m.procs {
             let cy = y + 12.0;
-            p.circle(content.x + 4.0, cy, 3.0, if q.share > 5.0 { RUN } else { OK });
+            p.circle(content.x + 4.0, cy, 3.0, if q.share > 5.0 { RUN() } else { OK() });
             let cols_w = content.w - 8.0 - 40.0 - if compact { 20.0 } else { 56.0 + 40.0 };
             let col = if compact { cols_w } else { cols_w * 0.5 };
-            p.text_box(content.x + 18.0, cy - 8.0, col.max(8.0), 1, q.name, &M12, FG);
+            p.text_box(content.x + 18.0, cy - 8.0, col.max(8.0), 1, q.name, &M12, FG());
             if !compact {
-                p.text_box(content.x + 18.0 + col + 10.0, cy - 8.0, col.max(8.0), 1, q.what, &T12, MUTE);
+                p.text_box(content.x + 18.0 + col + 10.0, cy - 8.0, col.max(8.0), 1, q.what, &T12, MUTE());
                 let gx = content.r() - 40.0 - 10.0 - 56.0;
-                p.rect(Rect::new(gx, cy - 2.0, 56.0, 4.0), 2.0, H6);
-                p.rect(Rect::new(gx, cy - 2.0, 56.0 * q.share / 100.0, 4.0), 2.0, C3);
+                p.rect(Rect::new(gx, cy - 2.0, 56.0, 4.0), 2.0, H6());
+                p.rect(Rect::new(gx, cy - 2.0, 56.0 * q.share / 100.0, 4.0), 2.0, C3());
             }
-            p.text_mid(content.r(), cy, &format!("{:.0}%", q.share), &M12, MUTE, Align::Right);
+            p.text_mid(content.r(), cy, &format!("{:.0}%", q.share), &M12, MUTE(), Align::Right);
             y += 24.0;
         }
         // footer
         let fy = body.b() - 16.0;
-        p.circle(body.x + 17.0, fy, 3.0, OK);
+        p.circle(body.x + 17.0, fy, 3.0, OK());
         let ft = format!("Healthy · {} · up {}", m.jobs, m.up);
-        let fw = p.text_mid(body.x + 28.0, fy, &ft, &T12, MUTE, Align::Left)[0];
+        let fw = p.text_mid(body.x + 28.0, fy, &ft, &T12, MUTE(), Align::Left)[0];
         let right = format!("{} · {}", h0.name, m.detail(0));
         let room = body.r() - 10.0 - (body.x + 28.0 + fw + 12.0);
         if room > 40.0 {
             let rw = p.measure(&right, &M11)[0].min(room);
-            p.text_box(body.r() - 10.0 - rw, fy - 7.0, rw + 1.0, 1, &right, &M11, MUTE);
+            p.text_box(body.r() - 10.0 - rw, fy - 7.0, rw + 1.0, 1, &right, &M11, MUTE());
         }
     }
 
     fn draw_runs(&mut self, p: &mut Painter, id: Pid, mi: usize, body: Rect) {
         let rows = self.world.runs(mi);
         if rows.is_empty() {
-            p.text_mid(body.cx(), body.cy(), &format!("No runs on {}", self.world.machs[mi].name), &T13, MUTE, Align::Center);
+            p.text_mid(body.cx(), body.cy(), &format!("No runs on {}", self.world.machs[mi].name), &T13, MUTE(), Align::Center);
             return;
         }
         let content_h = 2.0 + rows.len() as f32 * 30.0 + 8.0;
@@ -486,20 +486,20 @@ impl App {
             let row = Rect::new(body.x + 6.0, y, body.w - 12.0, 30.0);
             let sel = r.arm.is_some() && r.arm == Some(self.world.arm) && r.seed == self.world.seed;
             if sel {
-                p.rect(row, 7.0, H11);
+                p.rect(row, 7.0, H11());
             } else if self.hover == Some(Hit::RunRow(id, i)) {
-                p.rect(row, 7.0, H6);
+                p.rect(row, 7.0, H6());
             }
             self.hits.push((row.intersect(&body), Hit::RunRow(id, i)));
             let cy = row.cy();
-            p.circle(row.x + 8.0 + 7.0, cy, 3.0, if r.running { RUN } else { OK });
+            p.circle(row.x + 8.0 + 7.0, cy, 3.0, if r.running { RUN() } else { OK() });
             let vx = row.r() - 8.0;
             let pgx = vx - 46.0 - 10.0 - 64.0;
             let nx = row.x + 8.0 + 14.0 + 10.0;
-            p.text_box(nx, cy - 9.0, (pgx - 10.0 - nx).max(8.0), 1, &r.name, &T13, FG);
-            p.rect(Rect::new(pgx, cy - 1.5, 64.0, 3.0), 1.5, H8);
-            p.rect(Rect::new(pgx, cy - 1.5, 64.0 * r.progress, 3.0), 1.5, alpha(FG, 0.55));
-            p.text_mid(vx, cy, &format!("{:.3}", r.val), &M12, MUTE, Align::Right);
+            p.text_box(nx, cy - 9.0, (pgx - 10.0 - nx).max(8.0), 1, &r.name, &T13, FG());
+            p.rect(Rect::new(pgx, cy - 1.5, 64.0, 3.0), 1.5, H8());
+            p.rect(Rect::new(pgx, cy - 1.5, 64.0 * r.progress, 3.0), 1.5, alpha(FG(), 0.55));
+            p.text_mid(vx, cy, &format!("{:.3}", r.val), &M12, MUTE(), Align::Right);
         }
     }
 
@@ -546,16 +546,16 @@ impl App {
         // four quiet grid lines + y labels
         for i in 0..=3 {
             let py = (plot.y + plot.h * i as f32 / 3.0).round();
-            p.rect(Rect::new(plot.x, py, plot.w, 1.0), 0.0, alpha(LINE, 0.7));
+            p.rect(Rect::new(plot.x, py, plot.w, 1.0), 0.0, alpha(LINE(), 0.7));
             let yv = lo + (hi - lo) * (1.0 - i as f32 / 3.0);
-            p.text_mid(plot.x - 8.0, py, &format!("{:.2}", yv), &M11, MUTE, Align::Right);
+            p.text_mid(plot.x - 8.0, py, &format!("{:.2}", yv), &M11, MUTE(), Align::Right);
         }
         // x labels
         let step = nice_step(v.span(), (plot.w as f64 / 90.0).clamp(2.0, 5.0));
         let mut xv = (v.x0 / step).ceil() * step;
         while xv <= v.x1 + 1e-6 {
             let fx = ((xv - v.x0) / v.span()) as f32 * plot.w;
-            p.text(plot.x + fx, body.b() - 18.0, &fmt_count(xv), &M11, MUTE, Align::Center);
+            p.text(plot.x + fx, body.b() - 18.0, &fmt_count(xv), &M11, MUTE(), Align::Center);
             xv += step;
         }
         let n = cols.len();
@@ -608,13 +608,13 @@ impl App {
             if n > 0 {
                 let i = (hx.max(0.0) as usize).min(n - 1);
                 let x = xs(i).round() + 0.5;
-                p.rect(Rect::new(x - 0.5, plot.y, 1.0, plot.h), 0.0, alpha(FG, 0.4));
+                p.rect(Rect::new(x - 0.5, plot.y, 1.0, plot.h), 0.0, alpha(FG(), 0.4));
                 let mut vals = [None; 2];
                 for k in 0..2 {
                     if let Some((_, _, mean)) = cols[i][k] {
                         vals[k] = Some(mean);
                         let y = ymap(mean);
-                        p.circle(x, y, 5.5, PANE);
+                        p.circle(x, y, 5.5, PANE());
                         p.circle(x, y, 3.5, ARM_COL[k]);
                     }
                 }
@@ -622,17 +622,17 @@ impl App {
             }
         }
         let (step_at, vals) = readout.unwrap_or((v.x1.min(lens[1] as f64), [end[0].map(|e| e.2), end[1].map(|e| e.2)]));
-        let sw = p.text_mid(plot.x, body.y + 12.0, &fmt_count(step_at.round()), &M12, MUTE, Align::Left)[0];
+        let sw = p.text_mid(plot.x, body.y + 12.0, &fmt_count(step_at.round()), &M12, MUTE(), Align::Left)[0];
         if let (Some(a), Some(b)) = (vals[0], vals[1]) {
             let d = b - a;
-            p.text_mid(plot.x + sw + 14.0, body.y + 12.0, &format!("Δ {}{:.3}", if d >= 0.0 { "+" } else { "−" }, d.abs()), &M12, FG, Align::Left);
+            p.text_mid(plot.x + sw + 14.0, body.y + 12.0, &format!("Δ {}{:.3}", if d >= 0.0 { "+" } else { "−" }, d.abs()), &M12, FG(), Align::Left);
         }
         self.col_buf = cols;
     }
 
     pub fn draw_machine_bar(&mut self, p: &mut Painter, h: f32) {
         let now = self.now;
-        p.rect(Rect::new(0.0, 44.0, 88.0, h - 44.0), 0.0, SIDE);
+        p.rect(Rect::new(0.0, 44.0, 88.0, h - 44.0), 0.0, SIDE());
         let item = |i: usize| -> Rect { if i == 0 { Rect::new(14.0, 50.0, 60.0, 63.0) } else { Rect::new(14.0, 126.0 + (i - 1) as f32 * 66.0, 60.0, 60.0) } };
         // sliding selection fill
         let sel = item(self.mfocus);
@@ -643,29 +643,29 @@ impl App {
         self.mthumb_y.set(sel.y, now, dur::FOCUS);
         self.mthumb_h.set(sel.h, now, dur::FOCUS);
         let th = Rect::new(14.0, self.mthumb_y.get(now), 60.0, self.mthumb_h.get(now));
-        p.rect(th, 10.0, H6);
-        p.hline(22.0, 66.0, 119.0, LINE);
+        p.rect(th, 10.0, H6());
+        p.hline(22.0, 66.0, 119.0, LINE());
         for i in 0..4 {
             let r = item(i);
             let hov = self.hover == Some(Hit::Machine(i));
             if hov && self.mfocus != i {
-                p.rect(r, 10.0, H4);
+                p.rect(r, 10.0, H4());
             }
             let on = self.mfocus == i;
-            let c = if on || hov { FG } else { alpha(FG, 0.75) };
+            let c = if on || hov { FG() } else { alpha(FG(), 0.75) };
             if i == 0 {
                 icons::grid(p, r.cx() - 7.0, r.y + 16.0, 14.0, c);
                 p.text_mid(r.cx(), r.y + 41.0, "All", &T11M, c, Align::Center);
             } else {
                 let m = &self.world.machs[i - 1];
                 icons::machine(p, m.icon, r.cx() - 7.0, r.y + 8.0, 14.0, c);
-                p.circle(r.cx() + 18.0, r.y + 10.0, 2.5, OK);
+                p.circle(r.cx() + 18.0, r.y + 10.0, 2.5, OK());
                 p.text_box(r.x + 2.0, r.y + 25.0, 56.0, 1, m.name, &T11, c);
-                p.text_mid(r.cx(), r.y + 49.0, &m.mval(), &M10, MUTE, Align::Center);
+                p.text_mid(r.cx(), r.y + 49.0, &m.mval(), &M10, MUTE(), Align::Center);
             }
             self.hits.push((r, Hit::Machine(i)));
         }
-        icons::plus(p, 44.0, h - 34.0, 14.0, MUTE);
+        icons::plus(p, 44.0, h - 34.0, 14.0, MUTE());
     }
 
     /// The machine picker dropdown (section chevron, add-section +).
@@ -686,17 +686,17 @@ impl App {
         }
         let r = Rect::new(x, anchor.b() + 4.0 - (1.0 - ease(t)) * 4.0, mw, mh);
         p.shadow(r, 12.0, 10.0, 30.0, [0.0, 0.0, 0.0, 0.3]);
-        p.rect_border(r, 12.0, SIDE, 1.0, LINE);
+        p.rect_border(r, 12.0, SIDE(), 1.0, LINE());
         self.hits.push((r, Hit::MenuScrim));
         for (i, m) in self.world.machs.iter().enumerate() {
             let rr = Rect::new(r.x + 4.0, r.y + 4.0 + i as f32 * 42.0, r.w - 8.0, 42.0);
             if self.hover == Some(Hit::MenuItem(i)) {
-                p.rect(rr, 8.0, H8);
+                p.rect(rr, 8.0, H8());
             }
-            icons::machine(p, m.icon, rr.x + 10.0, rr.cy() - 7.0, 14.0, FG);
-            p.text(rr.x + 34.0, rr.y + 5.0, m.name, &T13, FG, Align::Left);
-            p.text(rr.x + 34.0, rr.y + 22.0, m.sub, &T11, MUTE, Align::Left);
-            p.circle(rr.r() - 14.0, rr.cy(), 3.0, OK);
+            icons::machine(p, m.icon, rr.x + 10.0, rr.cy() - 7.0, 14.0, FG());
+            p.text(rr.x + 34.0, rr.y + 5.0, m.name, &T13, FG(), Align::Left);
+            p.text(rr.x + 34.0, rr.y + 22.0, m.sub, &T11, MUTE(), Align::Left);
+            p.circle(rr.r() - 14.0, rr.cy(), 3.0, OK());
             self.hits.push((rr, Hit::MenuItem(i)));
         }
         p.restore();

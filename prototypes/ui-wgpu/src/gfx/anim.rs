@@ -41,10 +41,21 @@ impl Spring {
     }
 }
 
+static EASE_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// MOT-02: 0 Natural (spring), 1 Snappy (cubic-bezier(.2,.8,.2,1)), 2 Off (linear).
+pub fn set_ease_mode(m: u8) {
+    EASE_MODE.store(m, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// The app-wide `--ease` (mockup "natural" motion = spring(.88)).
 pub fn ease(t: f32) -> f32 {
     static S: OnceLock<Spring> = OnceLock::new();
-    S.get_or_init(|| Spring::new(0.88)).at(t)
+    match EASE_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => bezier(0.2, 0.8, 0.2, 1.0, t),
+        2 => t.clamp(0.0, 1.0),
+        _ => S.get_or_init(|| Spring::new(0.88)).at(t),
+    }
 }
 
 /// CSS cubic-bezier(x1,y1,x2,y2) evaluated at x = t.

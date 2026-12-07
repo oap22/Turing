@@ -249,9 +249,9 @@ fn card_height(p: &mut Painter, c: &Card, w: f32) -> f32 {
 
 fn spark_color(c: &Card) -> Rgba {
     match c.col {
-        Col::Needs => WAIT,
-        Col::Review => OK,
-        _ => C2,
+        Col::Needs => WAIT(),
+        Col::Review => OK(),
+        _ => C2(),
     }
 }
 
@@ -266,10 +266,10 @@ pub(super) fn draw_card(p: &mut Painter, c: &Card, r: Rect, hover: Option<Hit>, 
     if hovered {
         p.shadow(r, 12.0, 6.0, 20.0, [0.0, 0.0, 0.0, 0.12]);
     }
-    let border = if hovered { alpha(FG, 0.22) } else { LINE };
-    p.rect_border(r, 12.0, PANE, 1.0, border);
+    let border = if hovered { alpha(FG(), 0.22) } else { LINE() };
+    p.rect_border(r, 12.0, PANE(), 1.0, border);
     if c.unread {
-        p.circle(r.x + 7.0, r.y + 18.0, 2.0, OK);
+        p.circle(r.x + 7.0, r.y + 18.0, 2.0, OK());
     }
     let (px, py) = if settled { (10.0, 8.0) } else { (12.0, 12.0) };
     let x = r.x + px;
@@ -278,37 +278,37 @@ pub(super) fn draw_card(p: &mut Painter, c: &Card, r: Rect, hover: Option<Hit>, 
     // top row: status icon, loop, agent chip, age (or × on hover)
     let cy = y + 8.0;
     match c.col {
-        Col::Working => icons::dots(p, x, cy, dot_step / 4, MUTE),
-        Col::Needs => icons::shield(p, x, cy - 6.0, 12.0, MUTE),
-        Col::Review => icons::circle_check(p, x, cy - 6.0, 12.0, MUTE),
-        Col::Settled => icons::check(p, x, cy - 6.0, 12.0, MUTE),
+        Col::Working => icons::dots(p, x, cy, dot_step / 4, MUTE()),
+        Col::Needs => icons::shield(p, x, cy - 6.0, 12.0, MUTE()),
+        Col::Review => icons::circle_check(p, x, cy - 6.0, 12.0, MUTE()),
+        Col::Settled => icons::check(p, x, cy - 6.0, 12.0, MUTE()),
     }
     let mut tx = x + 21.0;
-    let nw = p.text_mid(tx, cy, c.loop_name, &T12, MUTE, Align::Left)[0];
+    let nw = p.text_mid(tx, cy, c.loop_name, &T12, MUTE(), Align::Left)[0];
     tx += nw + 7.0;
     if !c.agent.is_empty() {
         let aw = p.measure(c.agent, &T11)[0];
         let chip = Rect::new(tx, cy - 8.0, aw + 12.0, 16.0);
-        p.rect_border(chip, 4.0, H4, 1.0, alpha(LINE, 0.9));
-        p.text_mid(chip.x + 6.0, cy, c.agent, &T11, MUTE, Align::Left);
+        p.rect_border(chip, 4.0, H4(), 1.0, alpha(LINE(), 0.9));
+        p.text_mid(chip.x + 6.0, cy, c.agent, &T11, MUTE(), Align::Left);
     }
     if hovered && c.decided.is_none() {
         let xr = Rect::new(r.r() - px - 16.0, cy - 9.0, 18.0, 18.0);
         let del_hover = hover == Some(Hit::Delete(c.id));
         if del_hover {
-            p.rect(xr, 5.0, H8);
+            p.rect(xr, 5.0, H8());
         }
-        icons::cross(p, xr.cx(), xr.cy(), 11.0, if del_hover { FG } else { MUTE });
+        icons::cross(p, xr.cx(), xr.cy(), 11.0, if del_hover { FG() } else { MUTE() });
         if let Some(h) = hits.as_ref() {
             let _ = h;
         }
     } else {
-        p.text_mid(r.r() - px, cy, c.t, &T12, MUTE, Align::Right);
+        p.text_mid(r.r() - px, cy, c.t, &T12, MUTE(), Align::Right);
     }
     y += 16.0;
     if settled {
         y += 2.0;
-        p.text_box(x, y, iw, 1, &c.q, &T125, FG);
+        p.text_box(x, y, iw, 1, &c.q, &T125, FG());
         if let Some(h) = hits {
             h.push((r, Hit::Card(c.id)));
             if hovered {
@@ -319,7 +319,7 @@ pub(super) fn draw_card(p: &mut Painter, c: &Card, r: Rect, hover: Option<Hit>, 
         return;
     }
     y += 6.0;
-    let qh = p.text_box(x, y, iw, 2, &c.q, &T135M, FG)[1];
+    let qh = p.text_box(x, y, iw, 2, &c.q, &T135M, FG())[1];
     y += qh + 8.0;
     // sparkline with area fill
     let sc = spark_color(c);
@@ -335,7 +335,7 @@ pub(super) fn draw_card(p: &mut Painter, c: &Card, r: Rect, hover: Option<Hit>, 
     y += 30.0 + 8.0;
     // footer: machine · state
     let fcy = y + 8.0;
-    let mc = alpha(FG, 0.8);
+    let mc = alpha(FG(), 0.8);
     if c.machine == "rosie" {
         icons::cloud(p, x - 1.0, fcy - 7.0, 13.0, mc);
     } else {
@@ -343,9 +343,9 @@ pub(super) fn draw_card(p: &mut Painter, c: &Card, r: Rect, hover: Option<Hit>, 
     }
     let mw = p.text_mid(x + 17.0, fcy, c.machine, &T12, mc, Align::Left)[0];
     let dx = x + 17.0 + mw + 8.0;
-    p.text_mid(dx, fcy, "·", &T12, MUTE, Align::Left);
+    p.text_mid(dx, fcy, "·", &T12, MUTE(), Align::Left);
     let sx = dx + 12.0;
-    p.text_box(sx, fcy - 8.0, (r.r() - px - sx).max(10.0), 1, &c.state, &T12, MUTE);
+    p.text_box(sx, fcy - 8.0, (r.r() - px - sx).max(10.0), 1, &c.state, &T12, MUTE());
     y += 16.0;
     let mut hit_list: Vec<(Rect, Hit)> = vec![(r, Hit::Card(c.id))];
     if hovered && c.decided.is_none() {
@@ -353,9 +353,9 @@ pub(super) fn draw_card(p: &mut Painter, c: &Card, r: Rect, hover: Option<Hit>, 
     }
     if let Some(g) = &c.gate {
         y += 8.0;
-        p.hline(x, r.r() - px, y, LINE);
+        p.hline(x, r.r() - px, y, LINE());
         y += 9.0;
-        p.text(x, y, g, &T125, FG, Align::Left);
+        p.text(x, y, g, &T125, FG(), Align::Left);
         y += 17.0 + 8.0;
         let decided = c.decided;
         let morph = decided.map(|(t, _)| ease((((now - t) / 0.16) as f32).clamp(0.0, 1.0))).unwrap_or(0.0);
@@ -366,25 +366,25 @@ pub(super) fn draw_card(p: &mut Painter, c: &Card, r: Rect, hover: Option<Hit>, 
         let bw = if decided.is_some() && is_yes { lerp(aw, dw_, morph) } else { aw };
         let ab = Rect::new(x, y, bw, 26.0);
         let ahov = hover == Some(Hit::Approve(c.id)) && decided.is_none();
-        let base = if ahov { crate::gfx::paint::mix(WAIT, FG, 0.15) } else { WAIT };
-        let fill = if decided.is_some() && is_yes { crate::gfx::paint::mix(WAIT, OK, morph) } else if decided.is_some() { alpha(WAIT, 0.4) } else { base };
+        let base = if ahov { crate::gfx::paint::mix(WAIT(), FG(), 0.15) } else { WAIT() };
+        let fill = if decided.is_some() && is_yes { crate::gfx::paint::mix(WAIT(), OK(), morph) } else if decided.is_some() { alpha(WAIT(), 0.4) } else { base };
         p.rect(ab, 7.0, fill);
         if decided.is_some() && is_yes {
             p.save();
             p.opacity *= morph;
-            icons::check(p, ab.x + 10.0, ab.cy() - 6.0, 12.0, BG);
+            icons::check(p, ab.x + 10.0, ab.cy() - 6.0, 12.0, BG());
             p.restore();
-            p.text_mid(ab.x + 11.0 + 16.0 * morph, ab.cy(), "Approved", &T12M, BG, Align::Left);
+            p.text_mid(ab.x + 11.0 + 16.0 * morph, ab.cy(), "Approved", &T12M, BG(), Align::Left);
         } else {
-            p.text_mid(ab.cx(), ab.cy(), "Approve", &T12M, BG, Align::Center);
+            p.text_mid(ab.cx(), ab.cy(), "Approve", &T12M, BG(), Align::Center);
         }
         // Deny
         let dlabel = if decided.map(|d| !d.1).unwrap_or(false) { "Denied" } else { "Deny" };
         let dw = p.measure(dlabel, &T12M)[0] + 22.0;
         let db = Rect::new(ab.r() + 6.0, y, dw, 26.0);
         let dhov = hover == Some(Hit::Deny(c.id)) && decided.is_none();
-        p.rect_border(db, 7.0, if dhov { H8 } else { [0.0; 4] }, 1.0, LINE);
-        p.text_mid(db.cx(), db.cy(), dlabel, &T12M, if decided.is_some() { MUTE } else { FG }, Align::Center);
+        p.rect_border(db, 7.0, if dhov { H8() } else { [0.0; 4] }, 1.0, LINE());
+        p.text_mid(db.cx(), db.cy(), dlabel, &T12M, if decided.is_some() { MUTE() } else { FG() }, Align::Center);
         if decided.is_none() {
             hit_list.push((ab, Hit::Approve(c.id)));
             hit_list.push((db, Hit::Deny(c.id)));
@@ -455,18 +455,18 @@ impl App {
             }
             // header
             let hy = cr.y + 17.0;
-            p.text_mid(cr.x + 12.0, hy, names[ci], &T12M, MUTE, Align::Left);
+            p.text_mid(cr.x + 12.0, hy, names[ci], &T12M, MUTE(), Align::Left);
             let nw = p.measure(names[ci], &T12M)[0];
             let cnt = count.to_string();
             let cw_ = p.measure(&cnt, &T12)[0];
             p.save();
             p.opacity *= 0.7;
-            p.hline(cr.x + 12.0 + nw + 8.0, cr.r() - 12.0 - cw_ - 8.0, hy, LINE);
+            p.hline(cr.x + 12.0 + nw + 8.0, cr.r() - 12.0 - cw_ - 8.0, hy, LINE());
             p.restore();
-            p.text_mid(cr.r() - 12.0, hy, &cnt, &T12, MUTE, Align::Right);
+            p.text_mid(cr.r() - 12.0, hy, &cnt, &T12, MUTE(), Align::Right);
             if count == 0 {
                 let msg = if *col == Col::Needs { "All clear. Agents ask here when they need you." } else { "Nothing here" };
-                p.text_mid(cr.cx(), cr.y + 38.0 + 30.0, msg, &T12, alpha(MUTE, 0.7), Align::Center);
+                p.text_mid(cr.cx(), cr.y + 38.0 + 30.0, msg, &T12, alpha(MUTE(), 0.7), Align::Center);
                 y += 60.0;
             }
             content_bottom = content_bottom.max(y + scroll);

@@ -95,7 +95,7 @@ impl Term {
 }
 
 pub fn ansi(c: u8) -> Rgba {
-    if c == 255 { FG } else { ANSI[c as usize & 15] }
+    if c == 255 { FG() } else { ANSI()[c as usize & 15] }
 }
 
 /// Wrap spans into rows of `cols` characters (break-all, like the mockup's CSS).
@@ -152,9 +152,9 @@ pub fn draw(p: &mut Painter, t: &Term, r: Rect, focused: bool) {
     if crow >= first {
         let cr = Rect::new(inner.x + ccol as f32 * TCW, inner.y + (crow - first) as f32 * TM.line_h, TCW, TM.line_h);
         if focused {
-            p.rect(cr, 1.5, alpha(FOCUS, 0.92));
+            p.rect(cr, 1.5, alpha(FOCUS(), 0.92));
         } else {
-            p.rect_border(cr, 1.5, [0.0; 4], 1.0, FOCUS);
+            p.rect_border(cr, 1.5, [0.0; 4], 1.0, FOCUS());
         }
     }
 }

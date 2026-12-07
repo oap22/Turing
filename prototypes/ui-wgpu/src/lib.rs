@@ -243,7 +243,7 @@ impl Runner {
         if app.frames < 4 {
             dbg_step("frame: acquired");
         }
-        let cb = gfx.renderer.render(&gfx.device, &gfx.queue, p, &view, gfx.config.width, gfx.config.height, app.scale, app::theme::BG);
+        let cb = gfx.renderer.render(&gfx.device, &gfx.queue, p, &view, gfx.config.width, gfx.config.height, app.scale, app::theme::BG());
         gfx.queue.submit([cb]);
         window.pre_present_notify();
         gfx.queue.present(tex);
@@ -298,7 +298,7 @@ impl Runner {
     fn schedule(&mut self, el: &ActiveEventLoop) {
         let now = self.now();
         let Some(app) = &mut self.app else { return };
-        app.now = now;
+        app.tick_clock(now);
         if app.bench.is_some() {
             app.bench_dispatch(now);
         }
@@ -353,7 +353,7 @@ fn shot_to_png(device: &wgpu::Device, queue: &wgpu::Queue, renderer: &mut gfx::r
             view_formats: &[],
         });
         let view = tex.create_view(&Default::default());
-        let cb = gfx.renderer.render(&gfx.device, &gfx.queue, p, &view, w, h, scale, app::theme::BG);
+        let cb = gfx.renderer.render(&gfx.device, &gfx.queue, p, &view, w, h, scale, app::theme::BG());
         let bpr = (w * 4).div_ceil(256) * 256;
         let buf = gfx.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (bpr * h) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
         let mut enc = gfx.device.create_command_encoder(&Default::default());
@@ -450,7 +450,7 @@ pub fn headless_bench(opts: &Opts) {
         p.begin_frame();
         app.build(&mut p);
         let t_build = now();
-        let cb = renderer.render(&device, &queue, &mut p, &view, w, h, 1.0, app::theme::BG);
+        let cb = renderer.render(&device, &queue, &mut p, &view, w, h, 1.0, app::theme::BG());
         let t_rec = now();
         queue.submit([cb]);
         let t_sub = now();
@@ -656,6 +656,11 @@ impl ApplicationHandler<UserEv> for Runner {
         let scale = window.scale_factor() as f32;
         let sz = window.inner_size();
         let mut app = App::new([sz.width as f32 / scale, sz.height as f32 / scale], scale);
+        app.sys_dark = window.theme().map(|t| t == winit::window::Theme::Dark).unwrap_or(true);
+        if self.opts.bench.is_none() && self.opts.screenshot.is_none() {
+            // a real session: load saved settings (and onboarding on first run)
+            app.load_prefs();
+        }
         if self.opts.bench.is_some() {
             app.bench = Some(app::bench::Script::full(self.now()));
         }
@@ -729,6 +734,19 @@ impl ApplicationHandler<UserEv> for Runner {
         let lp = |x: f64, y: f64| [x as f32 / scale, y as f32 / scale];
         match ev {
             WindowEvent::CloseRequested => el.exit(),
+            WindowEvent::ThemeChanged(t) => {
+                if let Some(app) = &mut self.app {
+                    app.sys_dark = t == winit::window::Theme::Dark;
+                    app.apply_all(true);
+                    app.needs_redraw = true;
+                }
+            }
+            WindowEvent::Focused(f) => {
+                if let Some(app) = &mut self.app {
+                    app.blurred = !f;
+                    app.needs_redraw = true;
+                }
+            }
             WindowEvent::Resized(sz) => {
                 if let Some(g) = &mut self.gfx {
                     g.config.width = sz.width.max(1);
