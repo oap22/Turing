@@ -27,12 +27,12 @@ UI in an HTML mockup. **Doing everything in the mockup matters most to him.**
   |---|---|
   | wgpu | Finished. Checklist 233 Done, 31 Partial, 1 Can't; PANES 25 Done, 5 Partial |
   | egui | Finished. Checklist 240 Done, 23 Partial, 2 Can't (of 270 IDs; it added 5 LIVE items); PANES 32 Done, 4 Partial |
-  | GPUI | Still being built on Cthulhu |
+  | GPUI | Finished. Checklist 209 Done, 33 Partial, 21 Faked, 2 Can't; PANES 29 Done, 4 Partial |
 
   Each writes `CHECKLIST-STATUS.md` and a `RESULTS.md` v3 section, with screenshots in
   `results/v3/`.
-- **Next decision (Owen's):** once all three finish, Cthulhu's session audits them against the
-  checklist and writes a comparison. Owen then **picks one stack**. After that comes the real
+- **Next decision (Owen's):** all three are finished and audited. Read `prototypes/COMPARISON.md`:
+  it recommends GPUI, with a one-day spike to add blur and transforms. Owen then **picks one stack**. After that comes the real
   build, with all the functionality on real data:
   - Health and btop from the real machines;
   - Runs, Chart, Batch and State from the real world-models runs;
