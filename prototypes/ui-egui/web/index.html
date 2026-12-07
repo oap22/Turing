@@ -1,0 +1,7 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Turing · egui (wasm)</title>
+<style>html,body{margin:0;height:100%;background:#0e0d0d;overflow:hidden}canvas{width:100%;height:100%;display:block}#l{position:fixed;inset:0;display:grid;place-items:center;color:#838683;font:13px system-ui}</style>
+</head><body><div id="l">Loading 10M points…</div><canvas id="the_canvas"></canvas>
+<script type="module">import init from './turing-egui.js'; await init(); document.getElementById('l').remove();</script>
+</body></html>

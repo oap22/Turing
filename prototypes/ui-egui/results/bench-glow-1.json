@@ -1,0 +1,48 @@
+{
+  "adapter": "NVIDIA RTX Spark N1X (6144-core Blackwell RTX GPU)/PCIe (3.3.0 NVIDIA 621.40)",
+  "backend": "gl",
+  "board_after": {
+    "needs": [
+      "oom",
+      "exam2",
+      "disk"
+    ],
+    "working": [
+      "gh",
+      "mem",
+      "tok"
+    ]
+  },
+  "chart_view": [
+    -7524864.238928688,
+    2475135.761071305
+  ],
+  "data_gen_ms": 153.672,
+  "frame_ms": {
+    "all_p50": 1.432,
+    "all_p99": 7.874,
+    "pan_p50": 1.561,
+    "pan_p99": 3.221
+  },
+  "frames": 109,
+  "idle_rss_mb": 117.434,
+  "input_to_frame_ms": {
+    "n": 1287,
+    "p50": 59.393,
+    "p99": 121.696
+  },
+  "interval_ms": {
+    "pan_p50": 114.244,
+    "pan_p99": 115.927
+  },
+  "palette_query": "res",
+  "palette_top": "Reset board",
+  "platform": "windows-arm64",
+  "renderer": "glow",
+  "stack": "egui",
+  "vsync": true,
+  "window": [
+    1024.0,
+    768.0
+  ]
+}
