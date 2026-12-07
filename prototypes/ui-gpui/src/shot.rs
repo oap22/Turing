@@ -161,7 +161,11 @@ pub fn run(series: Arc<Series>, out: PathBuf, view: &str, w: f32, h: f32) {
     // stage 3: one more frame so labels placed from last frame's layout are current
     if v != "split-mid" && v != "session-open-mid" {
         cx.update(|app| {
-            win.update(app, |_, window, cx| {
+            win.update(app, |s, window, cx| {
+                // the focus ring follows last frame's rect; a still shot shows it settled
+                if !v.contains("focus=glide-mid") {
+                    s.panes.ring_jump = true;
+                }
                 cx.notify();
                 window.refresh();
             })
@@ -328,7 +332,39 @@ fn v3_scene(s: &mut Shell, v: &str, old: Instant, window: &mut gpui::Window, cx:
             s.apply_all(false, window);
         }
     }
+    for w in &words {
+        if let Some(m) = w.strip_prefix("mbar=") {
+            s.settings.mbar = m.into();
+            s.mbar_ins = std::array::from_fn(|_| crate::motion::Anim::new(-1.0));
+            s.panes.ring_jump = true;
+        }
+        if let Some(m) = w.strip_prefix("focus=") {
+            s.settings.focus = m.into();
+        }
+        if let Some(m) = w.strip_prefix("motion=") {
+            s.settings.motion = m.into();
+            s.apply_all(false, window);
+        }
+    }
     let v = words[0];
+    if let Some(n) = v.strip_prefix("onb-") {
+        let n: usize = n.parse().unwrap_or(0);
+        s.start_onboarding();
+        if let Some(o) = &mut s.onb {
+            o.step = n;
+            o.prev_step = n;
+            o.enter_at = old;
+            o.dots_at = old;
+            o.shown_at = old;
+            if n == 2 {
+                o.perm = [2, 2, 1];
+                o.checks = [Some(old), Some(old), None];
+            }
+            if n == 3 {
+                o.install = Some(old);
+            }
+        }
+    }
     if let Some(page) = v.strip_prefix("settings-") {
         let page: &'static str = Box::leak(page.to_string().into_boxed_str());
         s.open_settings(Some(page));

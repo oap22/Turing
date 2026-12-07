@@ -210,16 +210,23 @@ pub const V2_LOC: i64 = 5391;
 /// Lines of Rust in src/ of this build (counted from the sources compiled in).
 pub fn loc() -> usize {
     [
+        include_str!("appicon.rs"),
         include_str!("bench.rs"),
         include_str!("board.rs"),
         include_str!("btop.rs"),
         include_str!("chart.rs"),
+        include_str!("chrome.rs"),
         include_str!("data.rs"),
         include_str!("kinds.rs"),
         include_str!("main.rs"),
         include_str!("metrics.rs"),
         include_str!("motion.rs"),
+        include_str!("onboarding.rs"),
+        include_str!("overlays.rs"),
+        include_str!("palette.rs"),
         include_str!("panes.rs"),
+        include_str!("settings.rs"),
+        include_str!("settings_view.rs"),
         include_str!("shell.rs"),
         include_str!("shot.rs"),
         include_str!("theme.rs"),

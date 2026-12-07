@@ -132,3 +132,60 @@ pub fn styled_line(line: &Line, size: f32) -> StyledText {
     let _ = size;
     StyledText::new(s).with_runs(runs)
 }
+
+/// The mockup's `.sp` spinner: a 10 px ring with a gap, one turn every 0.8 s (drawn as an arc;
+/// GPUI has no rotate on divs, so the arc itself is rotated).
+pub fn spinner(t: f32, color: u32, d: f32) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |b, _, window, _| {
+            let (cx0, cy0) = (f32::from(b.origin.x) + d / 2., f32::from(b.origin.y) + d / 2.);
+            let r = d / 2. - 0.75;
+            let a0 = t / 0.8 * std::f32::consts::TAU;
+            let mut pb = stroke_round(1.5);
+            for i in 0..=24 {
+                let a = a0 + i as f32 / 24. * std::f32::consts::TAU * 0.75;
+                let p = point(px(cx0 + a.cos() * r), px(cy0 + a.sin() * r));
+                if i == 0 { pb.move_to(p) } else { pb.line_to(p) }
+            }
+            if let Ok(p) = pb.build() {
+                window.paint_path(p, c(color));
+            }
+        },
+    )
+    .size(px(d))
+    .flex_none()
+}
+
+/// The mockup's drawn check (`M20 6 9 17l-5-5`, dashoffset 24 -> 0): `frac` of the stroke shown.
+pub fn check_draw(frac: f32, color: u32, d: f32) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |b, _, window, _| {
+            let s = d / 24.;
+            let (x0, y0) = (f32::from(b.origin.x), f32::from(b.origin.y));
+            // path in drawing order: (4,12) -> (9,17) -> (20,6), length ≈ 7.07 + 15.56
+            let pts = [(4f32, 12f32), (9., 17.), (20., 6.)];
+            let segs = [7.07f32, 15.56];
+            let mut left = frac.clamp(0., 1.) * (segs[0] + segs[1]);
+            let mut pb = stroke_round(1.5 * s.max(0.6));
+            pb.move_to(point(px(x0 + pts[0].0 * s), px(y0 + pts[0].1 * s)));
+            for i in 0..2 {
+                if left <= 0. {
+                    break;
+                }
+                let f = (left / segs[i]).min(1.);
+                let (a, b2) = (pts[i], pts[i + 1]);
+                pb.line_to(point(px(x0 + (a.0 + (b2.0 - a.0) * f) * s), px(y0 + (a.1 + (b2.1 - a.1) * f) * s)));
+                left -= segs[i];
+            }
+            if frac > 0.01 {
+                if let Ok(p) = pb.build() {
+                    window.paint_path(p, c(color));
+                }
+            }
+        },
+    )
+    .size(px(d))
+    .flex_none()
+}

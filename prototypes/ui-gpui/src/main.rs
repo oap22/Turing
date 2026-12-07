@@ -7,6 +7,7 @@ mod bench;
 mod board;
 mod btop;
 mod chart;
+mod chrome;
 mod data;
 mod kinds;
 mod metrics;

@@ -186,6 +186,8 @@ pub struct Panes {
     pub scope: Option<usize>,
     /// last focused pane per scope (index 0 = Panes, 1.. = tab + 1)
     saved: [PaneId; 4],
+    /// the focus ring must jump (no glide) on its next frame (PAN-09)
+    pub ring_jump: bool,
 }
 
 /// The session's workspace tabs (the mockup's `WTABS`): name, icon.
@@ -214,6 +216,7 @@ impl Panes {
             busy_until: now,
             scope: None,
             saved: [0; 4],
+            ring_jump: true,
         };
         use Spec::*;
         let col = |a, ga, b, gb| S(Dir::Col, Box::new(P(a)), ga, Box::new(P(b)), gb);

@@ -9,7 +9,7 @@ use crate::board::{self, Board, Col};
 use crate::chart::{self, Series};
 use crate::data::{self, Machine, NAMES, RunRow, Rnd};
 use crate::metrics::{self, SharedMetrics};
-use crate::motion::{Anim, Ease, T_FAST, T_PAL, T_VIEW, ease, lerp, progress};
+use crate::motion::{Anim, Ease, T_FAST, T_SPLIT, T_VIEW, ease, lerp, progress};
 use crate::panes::{Dir, Kind, PaneId, Panes};
 use crate::widgets::{BoundsMap, rec};
 use gpui::{
@@ -139,6 +139,9 @@ pub struct Shell {
     pub ql_sc: Anim,
     /// window size, refreshed every frame
     pub viewport: (f32, f32),
+    // ---- v3 chrome ----
+    pub mbar_ins: [Anim; 4],
+    pub ring: crate::chrome::Ring,
 }
 
 impl Shell {
@@ -249,6 +252,8 @@ impl Shell {
             ql_op: Anim::new(0.0),
             ql_sc: Anim::new(0.0),
             viewport: (1440.0, 900.0),
+            mbar_ins: std::array::from_fn(|_| Anim::new(-1.0)),
+            ring: Default::default(),
         };
         data::set_mnames(&s.machines);
         s.apply_all(false, window);
@@ -700,37 +705,59 @@ impl Render for Shell {
                     s.dv_drag = None;
                 }),
             )
-            .child(self.render_topbar(now, cx))
-            .child(self.render_machinebar(now, cx));
+            ;
+        // ---- the app (hidden under onboarding: opacity, scale .985 faked by insets; blur is not possible) ----
+        let hid = self.app_hidden(now);
+        let (vw, vh) = self.viewport;
+        let mut app = div().absolute().size_full().opacity(1.0 - hid);
+        if hid > 0.0 {
+            let d = 0.0075 * ease(hid);
+            app = app.left(px(vw * d)).top(px(vh * d)).w(px(vw * (1. - 2. * d))).h(px(vh * (1. - 2. * d)));
+        }
+        app = app.child(self.render_topbar(now, cx));
+        // views area: the machine bar's position sets the insets (MBR-03), animated over split 160
+        let ins = self.view_insets(now, &mut animating);
+        let ghost = self.ghost_k(now);
+        if ghost > 0.0 {
+            animating |= ghost < 1.0;
+            set_desat(0.6 * ghost);
+        }
+        let mut views = div().absolute().left_0().top(px(46.)).w(px(vw)).bottom_0().opacity(1.0 - 0.55 * ghost);
+        let area = |k: f32| {
+            // the incoming view grows from scale .985 (SES-11), faked with insets
+            let d = 0.0075 * (1.0 - k);
+            let w = vw - ins[0] - ins[2];
+            let h = vh - 46. - ins[1] - ins[3];
+            div().absolute().left(px(ins[0] + w * d)).top(px(ins[1] + h * d)).w(px(w * (1. - 2. * d))).h(px(h * (1. - 2. * d))).opacity(k)
+        };
         if vt < 1.0 {
-            root = root.child(
-                div()
-                    .absolute()
-                    .left(px(88. - 14. * vs))
-                    .top(px(46.))
-                    .w(px(f32::from(window.viewport_size().width) - 98.))
-                    .bottom(px(10.))
-                    .opacity(1.0 - vt)
-                    .child(self.render_panes(now, &mut animating, cx)),
-            );
+            views = views.child(area(1.0 - vt).child(self.render_panes(now, &mut animating, cx)));
         }
         let bo = vt * (1.0 - self.board_off.get(now).clamp(0.0, 1.0));
         if bo > 0.0 {
-            root = root.child(
-                div()
-                    .absolute()
-                    .left(px(88. + 14. * (1.0 - vs)))
-                    .top(px(44.))
-                    .w(px(f32::from(window.viewport_size().width) - 98.))
-                    .bottom(px(10.))
-                    .opacity(bo)
-                    .child(self.render_board(now, &mut animating, window, cx)),
-            );
+            views = views.child(area(bo).child(self.render_board(now, &mut animating, window, cx)));
         }
-        root = root
+        app = app.child(views).children(self.render_machinebar(now, cx));
+        let _ = vs;
+        app = app
             .children(self.render_session(now, cx))
             .children(self.render_expander(now, cx))
-            .children(self.render_quick_look(now, window, cx))
+            .children(self.render_ring(now, &mut animating))
+            .children(self.render_quick_look(now, window, cx));
+        set_desat(0.0);
+        // window blur (BLR-01): Owen asked for a subtle dim
+        if let Some((b, t)) = self.blurred {
+            let p = progress(t, now, T_FAST);
+            if p < 1.0 {
+                animating = true;
+            }
+            let k = if b { p } else { 1.0 - p };
+            if k > 0.0 {
+                app = app.child(div().absolute().size_full().bg(gpui::hsla(0., 0., 0., 0.10 * k)));
+            }
+        }
+        root = root
+            .child(app)
             .children(self.render_notices(now, &mut animating, cx))
             .children(self.render_onboarding(now, &mut animating, window, cx))
             .children(self.render_settings(now, &mut animating, cx))
@@ -882,71 +909,6 @@ impl Shell {
                 Some(crate::palette::keys("⌘,")),
                 cx,
             ))
-    }
-
-    /// Item tops inside the bar (padding 4): All at 0; a separator; machines 66 px apart.
-    fn mbar_y(t: f32) -> f32 {
-        let y = |k: usize| if k == 0 { 0.0 } else { 75.0 + (k - 1) as f32 * 66.0 };
-        let lo = t.floor().max(0.0) as usize;
-        let hi = (lo + 1).min(NAMES.len());
-        lerp(y(lo), y(hi), t - lo as f32)
-    }
-
-    fn render_machinebar(&self, now: Instant, cx: &mut Context<Self>) -> impl IntoElement {
-        let sel = self.panes.mfocus;
-        let item = |k: usize, ic: Icon, name: &'static str, sub: Option<String>, cx: &mut Context<Self>| {
-            let on = k == sel;
-            div()
-                .id(SharedString::from(format!("mi-{k}")))
-                .relative()
-                .flex_none()
-                .w(px(60.))
-                .h(px(64.))
-                .rounded(px(10.))
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(2.))
-                .text_size(px(10.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(if on { c(FG) } else { c(MUTE) })
-                .hover(|s| s.text_color(c(FG)))
-                .cursor_pointer()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |s, _, _, cx| {
-                        s.motion();
-                        s.focus_machine(k);
-                        cx.notify();
-                    }),
-                )
-                .child(icon(ic, 18., if on { c(FG) } else { c(MUTE) }))
-                .child(div().max_w(px(54.)).whitespace_nowrap().overflow_hidden().text_ellipsis().child(name))
-                .children(sub.map(|s| div().font_family(MONO).font_weight(FontWeight::NORMAL).text_color(c(MUTE)).child(s)))
-                .when(k > 0, |d| d.child(div().absolute().top(px(8.)).right(px(9.)).size(px(6.)).rounded(px(3.)).bg(c(OK))))
-        };
-        let y = Self::mbar_y(self.panes.thumb.get(now));
-        let mo = 1.0 - self.mbar_off.get(now).clamp(0.0, 1.0);
-        let mut bar = div()
-            .absolute()
-            .opacity(mo)
-            .when(mo < 0.5, |d| d.invisible())
-            .left(px(10.))
-            .top(px(46.))
-            .bottom(px(10.))
-            .w(px(68.))
-            .p(px(4.))
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .child(div().absolute().left(px(4.)).top(px(4. + y)).w(px(60.)).h(px(64.)).rounded(px(10.)).bg(ca(FG, 0.06)))
-            .child(item(0, Icon::Grid, "All", None, cx))
-            .child(div().flex_none().h(px(1.)).mx(px(8.)).my(px(3.)).bg(c(LINE)));
-        for (i, m) in self.machines.iter().enumerate() {
-            bar = bar.child(item(i + 1, m.icon, m.name, Some(m.short()), cx));
-        }
-        bar.child(div().flex_1()).child(div().flex_none().h(px(40.)).flex().items_center().justify_center().child(icon(Icon::Plus, 18., c(MUTE))))
     }
 
     fn render_overlay(&self) -> Option<AnyElement> {

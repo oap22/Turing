@@ -46,22 +46,31 @@ impl Shell {
                 row = row.child(self.render_section(i, now, cx));
             }
         }
-        row.child(
-            div()
-                .id("addsec")
-                .flex_none()
-                .w(px(36.))
-                .mt(px(34.))
-                .rounded(px(12.))
-                .border_1()
-                .border_dashed()
-                .border_color(c(LINE))
-                .flex()
-                .items_center()
-                .justify_center()
-                .hover(|s| s.bg(ca(FG, 0.06)))
-                .child(icon(Icon::Plus, 16., c(MUTE))),
-        )
+        let add = div()
+            .id("addsec")
+            .flex_none()
+            .w(px(36.))
+            .mt(px(34.))
+            .rounded(px(12.))
+            .border_1()
+            .border_dashed()
+            .border_color(c(LINE))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(|s| s.bg(ca(FG, 0.06)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|s, _, _, cx| {
+                    s.input();
+                    s.open_menu(crate::shell::MenuKind::AddSection, crate::shell::Anchor::Hit("addsec".into()));
+                    cx.notify();
+                }),
+            )
+            .child(icon(Icon::Plus, 16., c(MUTE)))
+            .child(rec(&self.hits, "addsec".to_string()));
+        row.child(self.tipped(add, "addsec", "Add a machine section", None, cx))
     }
 
     fn render_section(&self, i: usize, now: Instant, cx: &mut Context<Self>) -> AnyElement {
@@ -106,9 +115,47 @@ impl Shell {
                     .child(rec(&self.bounds, BKey::Chip(sid)))
                     .child(rec(&self.hits, format!("chip-{sid}"))),
             )
-            .child(div().font_family(MONO).text_size(px(12.)).text_color(c(MUTE)).font_features(tnum()).child(m.head()));
+            .child(div().font_family(MONO).text_size(px(12.)).text_color(c(MUTE)).font_features(tnum()).child(m.head()))
+            .child(div().flex_1())
+            .child({
+                // SEC-04: + and × on section hover (opacity 90 ms)
+                let act = |key: String, ic: Icon, cx: &mut Context<Self>| {
+                    let k2 = key.clone();
+                    div()
+                        .id(SharedString::from(key.clone()))
+                        .size(px(26.))
+                        .rounded(px(7.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(ca(FG, 0.08)))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |s, _, _, cx| {
+                                cx.stop_propagation();
+                                s.motion();
+                                let now = Instant::now();
+                                if k2.starts_with("sadd") {
+                                    if let Some(p) = s.panes.first_pane(i) {
+                                        s.panes.split(p, crate::panes::Dir::Row, Kind::Term, now);
+                                    }
+                                } else if let Err(e) = s.panes.close_section(i, now) {
+                                    s.notify_text(e.to_string(), None, std::time::Duration::from_millis(2600), cx);
+                                }
+                                cx.notify();
+                            }),
+                        )
+                        .child(icon(ic, 14., c(MUTE)))
+                        .child(rec(&self.hits, key))
+                };
+                let a = self.tipped(act(format!("sadd-{sid}"), Icon::Plus, cx), &format!("sadd-{sid}"), "Add pane", Some(crate::palette::keys("⌘D")), cx);
+                let b = self.tipped(act(format!("sclose-{sid}"), Icon::X, cx), &format!("sclose-{sid}"), "Close section", None, cx);
+                div().flex().gap(px(2.)).opacity(0.).group_hover(SharedString::from(format!("sec{sid}")), |s| s.opacity(1.)).child(a).child(b)
+            });
         let area = self.render_area(i, now, cx);
         div()
+            .group(SharedString::from(format!("sec{sid}")))
             .flex()
             .flex_col()
             .flex_basis(px(0.))
@@ -267,9 +314,9 @@ impl Shell {
         let slot = self.bounds.borrow().get(&BKey::Slot(id)).copied();
         let sc = p.scale.get(now);
         let (mx, my) = slot.map(|b| (f32::from(b.size.width) * (1.0 - sc) / 2.0, f32::from(b.size.height) * (1.0 - sc) / 2.0)).unwrap_or((0.0, 0.0));
-        let dim = lerp(0.5, 1.0, f);
+        let dim = lerp(self.settings.inactive, 1.0, f);
         let gname = SharedString::from(format!("pane{id}"));
-        let title = crate::panes::title(p.kind, self.panes.sel);
+        let title = crate::panes::pane_title(p, self.panes.sel);
         let kind_icon = match p.kind {
             Kind::Health => Icon::Gauge,
             Kind::Btop | Kind::Term => Icon::Term,
@@ -279,7 +326,7 @@ impl Shell {
             Kind::Batch => Icon::Grid,
         };
         let tool = |key: &'static str, ic: Icon, cx: &mut Context<Self>| {
-            div()
+            let el = div()
                 .id(SharedString::from(format!("{key}-{id}")))
                 .relative()
                 .w(px(24.))
@@ -311,7 +358,16 @@ impl Shell {
                     cx.notify();
                 }))
                 .child(icon(ic, 14., ca(MUTE, 1.0)))
-                .child(rec(&self.hits, format!("{key}-{id}")))
+                .child(rec(&self.hits, format!("{key}-{id}")));
+            let (t, k) = match key {
+                "btop" => ("Open btop on this machine", None),
+                "health" => ("Back to Health", None),
+                "sr" => ("Split right", Some("⌘D")),
+                "sd" => ("Split down", Some("⇧⌘D")),
+                "z" => ("Zoom", Some("⇧⌘↩")),
+                _ => ("Close", Some("⌘W")),
+            };
+            self.tipped(el, &format!("{key}-{id}"), t, k.map(crate::palette::keys), cx)
         };
         let mut tools = div().ml_auto().flex().gap(px(1.)).opacity(0.).group_hover(gname.clone(), |s| s.opacity(1.));
         match p.kind {
@@ -375,7 +431,5 @@ impl Shell {
             )
             .child(bar)
             .child(body)
-            // focus edge: 1.5 px on the outer edge, crossfaded with the focus
-            .child(div().absolute().top_0().left_0().size_full().rounded(px(12.)).border(px(1.5)).border_color(ca(FOCUS, f)))
     }
 }
