@@ -135,6 +135,8 @@ pub struct Shell {
     pub board_off: Anim,
     pub mbar_off: Anim,
     pub crumb: Anim,
+    /// NAR-02: horizontal scroll of the sections row when narrow
+    pub sec_sx: f32,
     pub ql: Option<PaneId>,
     pub ql_open: bool,
     pub ql_op: Anim,
@@ -301,6 +303,7 @@ impl Shell {
             board_off: Anim::new(0.0),
             mbar_off: Anim::new(0.0),
             crumb: Anim::new(0.0),
+            sec_sx: 0.0,
             ql: None,
             ql_open: false,
             ql_op: Anim::new(0.0),
@@ -820,6 +823,17 @@ impl Render for Shell {
             self.board.oy = 46. + ins[1];
             self.board.w = vw - ins[0] - ins[2];
             self.board.h = vh - 46. - ins[1] - ins[3];
+            self.board.vw = vw;
+            let narrow = vw <= 760.;
+            if narrow != self.board.narrow {
+                self.board.narrow = narrow;
+                self.board.sx_anim.set(0.0);
+                self.sec_sx = 0.0;
+            }
+            self.board.sx = if narrow { self.board.sx_anim.get(now) } else { 0.0 };
+            if narrow && self.board.sx_anim.active(now) {
+                animating = true;
+            }
         }
         let qw = self.board.col_w(0) - 2.0 * board::PAD_X;
         if (qw - self.board.q_w).abs() > 1.0 || self.board.cards.iter().chain(self.board.incoming.iter()).any(|c| !self.board.q_lines.contains_key(c.id)) {
@@ -1042,8 +1056,8 @@ impl Shell {
                     .child(seg("seg-agents", "Agents", self.view != ViewKind::Panes, Some(self.board.needs_count()), ViewKind::Agents, cx)),
             )
             .child({
-                // breadcrumb: "› mem-carry" while a run is open
-                let k = self.crumb.get(now);
+                // breadcrumb: "› mem-carry" while a run is open (NAR-04: hidden when narrow)
+                let k = if self.viewport.0 <= 760. { 0.0 } else { self.crumb.get(now) };
                 let name = self.session.as_ref().map(|s| s.loop_name).unwrap_or("");
                 div()
                     .flex()

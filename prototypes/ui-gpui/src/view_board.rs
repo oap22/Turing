@@ -23,7 +23,14 @@ impl Shell {
         let (layout, ph) = self.board.layout_full();
         let (ox, oy) = (self.board.ox, self.board.oy);
         let drag = self.board.drag;
-        let mut root = div().size_full().relative();
+        let mut root = div().size_full().relative().overflow_hidden().on_scroll_wheel(cx.listener(|s, ev: &gpui::ScrollWheelEvent, _, cx| {
+            let d = ev.delta.pixel_delta(px(18.));
+            let (dx, dy) = (f32::from(d.x), f32::from(d.y));
+            let v = if dx.abs() > dy.abs() { -dx } else { -dy };
+            if s.board.wheel_by(v, Instant::now()) {
+                cx.notify();
+            }
+        }));
         for (k, name) in COL_NAMES.iter().enumerate() {
             let col = COLS[k];
             let n = self.board.cards.iter().filter(|c| c.col == col && self.board.shown(c)).count();

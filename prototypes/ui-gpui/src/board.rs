@@ -306,6 +306,13 @@ pub struct Board {
     pub q_lines: HashMap<&'static str, u32>,
     /// the column width the question lines were measured for
     pub q_w: f32,
+    /// NAR-01: ≤ 760 px wide, the 4 columns are 78vw each and scroll sideways (snap to a column)
+    pub narrow: bool,
+    pub vw: f32,
+    /// current horizontal scroll (px) and its snap animation
+    pub sx: f32,
+    pub sx_anim: crate::motion::Anim,
+    pub wheel: f32,
     pub hovered: Option<&'static str>,
     /// board area in window coordinates (set every frame)
     pub ox: f32,
@@ -332,6 +339,11 @@ impl Board {
             ghosts: vec![],
             q_lines: HashMap::new(),
             q_w: 0.0,
+            narrow: false,
+            vw: 0.0,
+            sx: 0.0,
+            sx_anim: crate::motion::Anim::new(0.0),
+            wheel: 0.0,
             hovered: None,
             ox: 98.0,
             oy: 46.0,
@@ -351,10 +363,13 @@ impl Board {
     }
 
     pub fn col_w(&self, k: usize) -> f32 {
+        if self.narrow {
+            return (self.vw * 0.78).max(120.0);
+        }
         if k == 3 { SETTLED_W } else { ((self.w - SETTLED_W - 3.0 * COL_GAP) / 3.0).max(120.0) }
     }
     pub fn col_x(&self, k: usize) -> f32 {
-        self.ox + (0..k).map(|i| self.col_w(i) + COL_GAP).sum::<f32>()
+        self.ox - self.sx + (0..k).map(|i| self.col_w(i) + COL_GAP).sum::<f32>()
     }
     pub fn col_at(&self, x: f32, y: f32) -> Option<Col> {
         if y < self.oy || y > self.oy + self.h {
@@ -486,4 +501,24 @@ pub fn rand01(seed: &mut u64) -> f32 {
     *seed ^= *seed >> 7;
     *seed ^= *seed << 17;
     (*seed >> 40) as f32 / (1u64 << 24) as f32
+}
+
+impl Board {
+    /// NAR-01: wheel or trackpad moves one column at a time (mandatory snap to a column start).
+    pub fn wheel_by(&mut self, d: f32, now: std::time::Instant) -> bool {
+        if !self.narrow {
+            return false;
+        }
+        self.wheel += d;
+        if self.wheel.abs() < 40.0 {
+            return false;
+        }
+        let step = self.col_w(0) + COL_GAP;
+        let page = (self.sx_anim.target() / step).round() + self.wheel.signum();
+        self.wheel = 0.0;
+        let max = (4.0 * step - COL_GAP - self.w).max(0.0);
+        let t = (page * step).clamp(0.0, max);
+        self.sx_anim.to(t, now, crate::motion::T_SPLIT, crate::motion::Ease::Spring);
+        true
+    }
 }

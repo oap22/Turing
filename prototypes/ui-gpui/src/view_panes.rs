@@ -40,12 +40,33 @@ pub(crate) struct Ctx {
 
 impl Shell {
     pub(crate) fn render_panes(&self, now: Instant, _animating: &mut bool, cx: &mut Context<Self>) -> impl IntoElement {
+        // NAR-02: ≤ 760 px wide, each section is at least 86vw and the row scrolls sideways
+        let narrow = self.viewport.0 <= 760.;
         let mut row = div().size_full().flex().flex_row().gap(px(10.));
+        if narrow {
+            row = row.ml(px(-self.sec_sx));
+        }
         for i in 0..self.panes.sections.len() {
             if self.panes.sections[i].ws.is_none() {
-                row = row.child(self.render_section(i, now, cx));
+                let sec = self.render_section(i, now, cx);
+                row = row.child(if narrow { div().flex_none().w(px(self.viewport.0 * 0.86)).h_full().flex().child(sec).into_any_element() } else { sec });
             }
         }
+        let row = if narrow {
+            let n = self.panes.sections.iter().filter(|s| s.ws.is_none()).count() as f32;
+            let max = (n * (self.viewport.0 * 0.86 + 10.) + 36. - self.viewport.0 + 20.).max(0.);
+            row.on_scroll_wheel(cx.listener(move |s, ev: &gpui::ScrollWheelEvent, _, cx| {
+                let d = ev.delta.pixel_delta(px(18.));
+                // horizontal wheel, or shift + vertical wheel
+                let dx = if f32::from(d.x).abs() > 0.0 { f32::from(d.x) } else if ev.modifiers.shift { f32::from(d.y) } else { 0.0 };
+                if dx != 0.0 {
+                    s.sec_sx = (s.sec_sx - dx).clamp(0.0, max);
+                    cx.notify();
+                }
+            }))
+        } else {
+            row
+        };
         let add = div()
             .id("addsec")
             .flex_none()
@@ -70,7 +91,8 @@ impl Shell {
             )
             .child(icon(Icon::Plus, 16., c(MUTE)))
             .child(rec(&self.hits, "addsec".to_string()));
-        row.child(self.tipped(add, "addsec", "Add a machine section", None, cx))
+        let row = row.child(self.tipped(add, "addsec", "Add a machine section", None, cx));
+        div().size_full().overflow_hidden().child(row)
     }
 
     fn render_section(&self, i: usize, now: Instant, cx: &mut Context<Self>) -> AnyElement {

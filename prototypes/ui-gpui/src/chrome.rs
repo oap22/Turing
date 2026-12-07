@@ -168,7 +168,10 @@ impl Shell {
                 ViewKind::Agents => false,
             }
             && self.panes.visible().contains(&f)
-            && target.is_some();
+            && target.is_some()
+            // NAR-02: a pane scrolled out of the narrow sections row has no ring
+            && !(self.viewport.0 <= 760.
+                && target.is_some_and(|t| f32::from(t.origin.x) < self.board.ox - 2. || f32::from(t.origin.x + t.size.width) > self.board.ox + self.board.w + 2.));
         let mode = self.settings.focus.clone();
         let r = &mut self.ring;
         let want = if visible { 1.0 } else { 0.0 };

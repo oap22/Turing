@@ -341,6 +341,15 @@ fn v3_scene(s: &mut Shell, v: &str, old: Instant, window: &mut gpui::Window, cx:
             s.view_slide.set(1.0);
             s.seg_t.set(1.0);
         }
+        if let Some(k) = w.strip_prefix("bpage=").and_then(|k| k.parse::<f32>().ok()) {
+            // NAR-01: the narrow board scrolled to column k
+            s.board.vw = s.viewport.0;
+            s.board.narrow = true;
+            s.board.sx_anim.set(k * (s.viewport.0 * 0.78 + crate::board::COL_GAP));
+        }
+        if let Some(k) = w.strip_prefix("secx=").and_then(|k| k.parse::<f32>().ok()) {
+            s.sec_sx = k;
+        }
         if let Some(k) = w.strip_prefix("live4=").and_then(|k| k.parse::<usize>().ok()) {
             // LIVE-01: carry4x at k of 200 mockup steps
             crate::chart::set_len4(k * 5000);
