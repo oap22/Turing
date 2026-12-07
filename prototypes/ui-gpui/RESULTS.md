@@ -16,8 +16,9 @@ Windows run in a disconnected session. Read the caveats next to them.
 | Screenshots without a display | `cargo build --release --features shot && ./target/release/turing-gpui --screenshot out.png --view panes\|agents\|palette-res\|approve\|delete[+overlay]` |
 | CPU frame cost without a display | same build, `--bench-headless out.json --scale 1` |
 
-Keys: Ctrl+1 / Ctrl+2 switch views, Ctrl+K opens the palette, F12 toggles the perf overlay,
-Ctrl+Alt+arrows move pane focus, Ctrl+Z undoes a delete. Drag the chart to pan, use the wheel to zoom
+Keys (v2): Alt+1 / Alt+2 switch views (⌘1/⌘2 on Mac), Ctrl+1..4 pick a machine, Ctrl+K opens the palette,
+F12 toggles the perf overlay, Ctrl+arrows move pane focus, Ctrl+D / Ctrl+Shift+D split, Ctrl+W closes,
+Ctrl+Shift+T undoes a close, Ctrl+Shift+Enter zooms (Esc unzooms), Ctrl+Z undoes a card delete. Drag the chart to pan, use the wheel to zoom
 about the cursor, double-click to reset.
 
 On WSLg, the stderr line `window open; gpu: ...; backend: wgpu/...` names the adapter. **Check that
@@ -197,3 +198,124 @@ Build and size (aarch64, tonight's machine was busy: load ~16 from other prototy
    regenerated when the zed rev changes.
 6. GPUI on main is a moving target with no semver. Pinning one rev is mandatory, and an update will need small API fixes.
 7. The headless bench's "frame" may not include GPU rasterisation (unknown).
+
+
+---
+
+# v2: the whole Panes view, with its animations
+
+Commits: `1d35ac0` (code), `4797dcd` (screenshots + bench). Spec: `prototypes/SPEC-v2.md`.
+Screenshots (offscreen, GPUI's wgpu headless renderer on llvmpipe, 2880x1800 at 2x) are in `results/v2/`:
+`panes.png`, `zoomed.png`, `split-mid.png`, `machine-focus.png`, `btop.png`, `chart-hover.png`.
+Regenerate them with `tools/shots-v2.sh`.
+
+## What works
+
+- **Three machine sections** as in `01-panes.png`: cthulhu (Health over Runs), rosie (Health over btop),
+  nyarlathotep (Terminal), plus the dashed "add section" column. Section header: machine icon, name,
+  status dot, chevron menu (switch the section's machine), live headline metric.
+- **Pane kinds:** Health (ring, three rows with sparkline/value/meter, top jobs, footer; a narrow mode
+  below 330 px drops the ring), Runs (15 runs on cthulhu, 6 on rosie, "No runs on X" elsewhere; clicking a
+  row selects it), Chart (the v2 chart from `d0d9478`, now drawing control vs the **selected run's arm**:
+  3 arms, 13.75 M points, carry4x stops at 75 %), btop (a port of the mockup's `drawBtop`: cpu, mem, net,
+  proc boxes, resized to the pane), Terminal (prompt, `ls`, `clear`, `btop`, "command not found",
+  block cursor when focused and hollow when not). Data drifts every second, as in the mockup.
+- **Every operation in the SPEC table**, with the mockup's BASE timings and its spring (z .88, w 10):
+  split right/down (flex 0→1 + fade, 160), close (fade + fake 0.97 scale, 130, then the sibling grows, 160),
+  last-pane notice, undo close within 60 s, zoom/unzoom (rect animates from the slot to the whole area,
+  180; others fade out linearly), focus move with Ctrl+arrows using the mockup's `focusDir` algorithm and
+  click, focus edge and dimming crossfade (120), Health ⇄ btop morph (body fade 160), machine bar with the
+  sliding fill (120) and hide/show of the other sections (flex → 0 + fade, 160), section machine swap
+  (area to 25 % and back), Panes ⇄ Agents crossfade with a 14 px slide (220), the stagger-in on entering
+  Panes (each pane 10 px down → 0 and fades, 520 each, 55 ms apart), divider drag (live, with the 2x28 px
+  handle on hover).
+- **Interruptible:** each animated value is an `Anim {from, to, start, dur, ease}`; a new target starts from
+  the current value, so spamming split/close/zoom never jumps.
+- v1 still works: Agents board with approve/delete motions (checked in a fresh screenshot), palette (new
+  actions added), F12 overlay, notices with undo.
+- Shell split into modules: `shell.rs` (state, keys, top bar, machine bar), `panes.rs` (tree model + anims),
+  `view_panes.rs`, `kinds.rs`, `view_chart.rs`, `view_board.rs`, `btop.rs`, `data.rs`, `theme.rs`, `widgets.rs`.
+- Builds: native Linux (`run.sh` starts the binary; it stays up, but see below about WSLg), wasm rebuilt into
+  `web/pkg` (served by the existing tmux server on 8093), Windows-on-Arm `.exe` rebuilt and copied to
+  `C:\Users\oap17\TuringPrototypes\gpui\turing-gpui.exe`. `cargo test`: 3 chart tests pass.
+
+## What is missing or faked
+
+1. **Scale 0.97 on close is faked.** GPUI divs have no transform. I shrink the pane with margins computed from
+   its slot size (1.5 % each side) while it fades. It looks close, but text does not scale; it re-lays out.
+2. **No blur in the stagger.** GPUI has no blur filter on elements. The stagger has offset + fade only.
+3. **btop graphs use 1/8 block characters (▁..█), not braille.** JetBrains Mono has no braille glyphs and GPUI
+   falls back badly. The look is close but coarser.
+4. **Key conflict in the spec:** Ctrl+1/2 for views and Ctrl+1..4 for the machine bar. I followed the mockup:
+   Ctrl+1..4 = machines, views = Alt+1 / Alt+2 off Mac (⌘1/⌘2 on Mac).
+5. **Velocity is not carried over** when an animation is interrupted. Position is continuous; speed restarts.
+   The mockup has the same behaviour for most of its anims, so this is a small gap.
+6. Not built: the section `+`/`×` actions, the "add section" column (drawn, click does nothing), the
+   mouse-cursor trail, terminal line wrapping (long lines are clipped), a real pty (that is `prototypes/term`).
+7. **The Chart pane is not in the starting layout** (the reference shows Health + Runs). Split Runs, then the
+   new pane is a Chart; the benches and `chart-hover.png` do this.
+8. **Layout-derived positions are one frame late.** Zoom start rects, `focusDir`, divider drag, Health's narrow
+   mode and btop's size all use bounds recorded during the previous frame's prepaint (see "hard" below).
+9. No live-window check this time: WSLg's weston is still crash-looping (SIGSEGV in `/mnt/wslg/stderr.log`), so
+   `run.sh` starts and stays up but nothing appears. The wasm build was rebuilt and is served, but I did not open
+   it in a browser. The Windows `.exe` was not launched (WSL interop cannot open a GPUI window).
+
+## What was hard in this stack (honest examples)
+
+- **No layout animation and no rect-of-element query during layout.** GPUI (taffy flexbox) animates nothing by
+  itself. Animating `flex_grow` per frame worked very well for split, close, hide and divider moves: that part
+  was easy. But anything that needs *where an element is* (zoom from the pane's rect, `focusDir`, divider drag,
+  container-size modes) needs a `canvas` child that records its bounds in prepaint, read on the **next** frame.
+  I first recorded the zoom rect on the pane itself, which made a feedback loop (the zoomed pane fed its own
+  rect back); I fixed it by recording on the tree slot wrapper instead. This is the single biggest cost of GPUI
+  for this design.
+- **No transforms (scale, rotate) and no filters (blur).** See items 1 and 2. The v1 board tilt was already
+  impossible for the same reason.
+- **No container queries.** Health's narrow mode reads last frame's width. During a split the pane shrinks
+  every frame, and the row labels first wrapped one letter per line (caught in `split-mid.png`); fixed with
+  `whitespace_nowrap` + `overflow_hidden` on each label. Every text that can be squeezed needs this by hand.
+- **Icons need an `AssetSource`.** `svg()` only loads by path, so the mockup's inline SVG paths go into a small
+  asset source (`theme::Assets`) that builds SVG strings. Tinted by text colour, which is nice once it works.
+- **Text styling inside a line** (btop's coloured spans, terminal prompt) is `StyledText::with_runs` with byte
+  ranges. It works but is fiddly; there is no "span" element.
+- **Easy parts:** the immediate-mode-like render (rebuild the tree each frame from state) made the pane tree
+  simple; `group_hover`, `border_dashed`, `PathBuilder` with round caps, and `request_animation_frame` all did
+  what I expected. GPUI's main branch API did not change under me during v2 (still rev 344bcda).
+
+## Lines added
+
+`loc` = 5391 lines of Rust in `src/` (v1 at `51e9cd8`: 2806), so **2585 lines added** in v2. Largest files:
+`shell.rs` 1206, `panes.rs` 653, `view_panes.rs` 358, `bench.rs` 313, `shot.rs` 289, `kinds.rs` 283.
+
+## Build time
+
+Measured today, `CARGO_BUILD_JOBS=6`, other agents building at the same time:
+
+| | |
+|---|---|
+| incremental release rebuild after an app-code edit, Linux | 54 s (thin LTO dominates) |
+| incremental wasm release build | 24 s |
+| incremental Windows cross-build | 28 s |
+| clean release build | not re-measured; v1 measured 2 min 39 s and v2 adds no new dependencies |
+| sizes | Linux 29.4 MB, Windows .exe 13.0 MB, wasm 17.8 MB (5.3 MB gzip) |
+
+## Anim bench (`results/v2/bench-v2.json`), throttled: read with care
+
+Headless test platform, wgpu offscreen on **llvmpipe (CPU rasteriser)**, 1440x900 at 1x, no display.
+The animation script (split right, split down, 4 focus moves, zoom, unzoom, close x2, undo close, Health→btop,
+btop→Health, machine cthulhu, All, Panes→Agents→Panes with the stagger) runs twice, paced by a 60 Hz
+wall-clock loop, because there is no vsync headless.
+
+| metric | value |
+|---|---|
+| anim.frames | 480 |
+| anim.frame_ms p50 / p99 | **3.67 / 13.4** (render start → task after draw) |
+| anim.dropped | 4 (late ticks of the 60 Hz loop, not missed vsyncs) |
+| anim.input_to_first_motion_ms_p50 | **6.1** (n = 36 inputs) |
+| refresh+draw+offscreen render per tick p50 / p99 | 3.49 / 10.2 ms |
+| v1 fields: pan p50 / p99, idle p50, board p50 | 1.95 / 3.76, 1.85, 2.16 ms |
+| rss | 253 MB (includes llvmpipe and the 13.75 M-point series) |
+
+The v1 pan p50 was 0.43 ms; the v2 frame draws far more (three sections, btop text grids, five panes), so the
+v1 fields are higher. Real numbers need a live display: Owen's `bench-all.cmd` on Windows, or `run.sh --bench`
+on WSLg once the compositor works.
