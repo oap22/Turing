@@ -1,5 +1,6 @@
 //! The app: state, input routing, frame building.
 
+pub mod actions;
 pub mod bench;
 pub mod board;
 pub mod btop;
@@ -26,7 +27,7 @@ use crate::gfx::anim::{ease, Tween};
 use crate::gfx::paint::{Painter, Rect};
 use board::Board;
 use model::World;
-use palette::{ActionId, Palette};
+use palette::Palette;
 use perf::Perf;
 use theme::*;
 use tree::{dur, Dir, Kind, Pid, Shell, Spec};
@@ -347,7 +348,9 @@ impl App {
     }
 
     /// Open an agent CLI in a terminal beside the focused pane (TRM-08). None = default agent.
-    pub fn open_agent(&mut self, _cli: Option<&str>) {}
+    pub fn open_agent(&mut self, cli: Option<&str>) {
+        self.open_agent_impl(cli);
+    }
     /// Palette "Simulate Lost Connection" (RCN-01).
     pub fn reconnect_demo(&mut self) {}
     /// Create a pane of `kind` beside the focused one (right, or below), optionally on a
@@ -405,6 +408,7 @@ impl App {
         for x in &self.notices {
             t = t.min(x.start + x.dur);
         }
+        t = t.min(self.board.next_wake());
         if self.palette.open {
             t = t.min(self.rnow + 0.5); // caret blink
         }
@@ -436,6 +440,7 @@ impl App {
         let now = self.now;
         self.mfocus = k;
         self.menu = None;
+        self.board.filter = if k == 0 { None } else { Some(k - 1) };
         if k > 0 && !self.sh.sections.iter().any(|s| s.ws == tree::WS_PANES && s.machine == k - 1) {
             self.sh.add_section(k - 1, Spec::S(Dir::Col, vec![(1.0, Spec::P(Kind::Health)), (1.0, Spec::P(Kind::Btop))]), 1.0, now, true);
         }
@@ -460,13 +465,6 @@ impl App {
         }
     }
 
-    /// The add-machine flow (ADD-01..04): host picker, then icon picker. Entry point for
-    /// the palette, menus and Settings › Machines.
-    pub fn add_machine_flow(&mut self) {
-        self.notice("Add machine… (todo)", false, 2.0);
-    }
-    /// Change-icon flow (ADD-05). `None` asks which machine first.
-    pub fn pick_machine_icon(&mut self, _m: Option<usize>) {}
     /// Set a machine's icon (index into `svgicon::MICONS`) and show the notice (SET-08).
     pub fn set_machine_icon(&mut self, m: usize, icon: u8) {
         if self.world.machs[m].icon == icon {
@@ -497,8 +495,8 @@ impl App {
             Dir::Col => Kind::Term,
         };
         let _ = fp;
-        let id = self.sh.split(f, dir, kind, self.now);
-        if kind == Kind::Chart {
+        let id = self.split_checked(f, dir, kind);
+        if self.sh.pane(id).kind == Kind::Chart {
             self.active_chart = Some(id);
         }
     }
@@ -508,7 +506,7 @@ impl App {
             (Dir::Row, _) => Kind::Chart,
             (Dir::Col, _) => Kind::Term,
         };
-        let nid = self.sh.split(id, dir, kind, self.now);
+        let nid = self.split_checked(id, dir, kind);
         if kind == Kind::Chart {
             self.active_chart = Some(nid);
         }
@@ -525,62 +523,6 @@ impl App {
     pub fn undo_close(&mut self) {
         if self.sh.undo_close(self.now) {
             self.notices.retain(|n| n.undo != Some(UndoKind::Close));
-        }
-    }
-
-    pub fn run_action(&mut self, a: ActionId) {
-        match a {
-            ActionId::Panes => self.set_view(ViewKind::Panes),
-            ActionId::Agents => self.set_view(ViewKind::Agents),
-            ActionId::Perf => self.toggle_perf(),
-            ActionId::ResetBoard => {
-                self.board = Board::new();
-                self.notices.retain(|n| n.undo != Some(UndoKind::Board));
-                self.notice("Board reset", false, 2.0);
-            }
-            ActionId::ResetChart => {
-                self.set_view(ViewKind::Panes);
-                for p in self.sh.panes.iter_mut().filter(|p| p.kind == Kind::Chart) {
-                    p.chart.view = chart::View::default();
-                }
-            }
-            ActionId::FocusNext => {
-                self.set_view(ViewKind::Panes);
-                let v = self.sh.visible_panes();
-                if let Some(i) = v.iter().position(|&x| x == self.sh.focus) {
-                    self.sh.set_focus(v[(i + 1) % v.len()], self.now);
-                }
-            }
-            ActionId::PanBench => {
-                self.set_view(ViewKind::Panes);
-                self.ensure_chart();
-                self.bench = Some(bench::Script::pan_only(self.now));
-                if !self.show_perf {
-                    self.toggle_perf();
-                }
-            }
-            ActionId::SplitRight => self.pane_split(Dir::Row),
-            ActionId::SplitDown => self.pane_split(Dir::Col),
-            ActionId::Close => self.pane_close(self.sh.focus),
-            ActionId::UndoClose => self.undo_close(),
-            ActionId::Zoom => self.sh.toggle_zoom(self.now),
-            ActionId::Btop => {
-                let f = self.sh.focus;
-                match self.sh.try_pane(f).map(|p| p.kind) {
-                    Some(Kind::Health) => self.sh.morph(f, Kind::Btop, self.now),
-                    Some(Kind::Btop) => self.sh.morph(f, Kind::Health, self.now),
-                    _ => self.notice("Focus a Health or btop pane first", false, 2.0),
-                }
-            }
-            ActionId::Machine(k) => self.focus_machine(k),
-            ActionId::QuickLook => self.toggle_ql(),
-            ActionId::Open(id) => {
-                if self.view == ViewKind::Session {
-                    self.sh.unzoom_now();
-                }
-                self.set_view(ViewKind::Agents);
-                self.pending_open = Some(id);
-            }
         }
     }
 
@@ -722,7 +664,7 @@ impl App {
             }
             return;
         }
-        if self.board_down(h, p) {
+        if self.board_down(h, p) || self.panes_down(h) {
             self.update_chart_hover();
             return;
         }
@@ -831,6 +773,9 @@ impl App {
 
     fn on_wheel(&mut self, p: [f32; 2], dy: f32) {
         self.mouse = p;
+        if self.palette_wheel(dy) {
+            return;
+        }
         if self.onb_wheel(p, dy) || self.palette.open || self.menu.is_some() || self.settings_wheel(p, dy) {
             return;
         }
@@ -853,15 +798,10 @@ impl App {
         }
     }
 
-    fn on_key(&mut self, key: K, ctrl: bool, alt: bool, shift: bool, meta: bool) {
-        let cmd = if self.mac { meta } else { ctrl };
-        if self.onb_key(key) {
-            return;
-        }
-        if !self.palette.open && self.settings_key(key, cmd, shift) {
-            return;
-        }
-        let ctrl = cmd;
+    /// The KEY table. Mod = Cmd on macOS, Ctrl elsewhere. Machines: Ctrl+1..9 on macOS,
+    /// Alt+1..9 elsewhere. Open default agent: Ctrl+Cmd+C on macOS, Ctrl+Alt+C elsewhere.
+    fn on_key(&mut self, key: K, raw_ctrl: bool, alt: bool, shift: bool, meta: bool) {
+        let cmd = if self.mac { meta } else { raw_ctrl };
         let lower = match key {
             K::Char(c) => K::Char(c.to_ascii_lowercase()),
             k => k,
@@ -870,31 +810,18 @@ impl App {
             self.toggle_perf();
             return;
         }
-        if ctrl && lower == K::Char('k') {
-            if self.palette.open { self.palette.close(self.now) } else { self.open_palette() }
+        if self.onb_key(key) {
+            return;
+        }
+        if cmd && !shift && lower == K::Char('k') {
+            if self.palette.open { self.palette.close(self.now) } else { self.open_palette_prefix("") }
             return;
         }
         if self.palette.open {
-            match key {
-                K::Escape => self.palette.close(self.now),
-                K::Up => self.palette.move_sel(-1),
-                K::Down | K::Tab => self.palette.move_sel(1),
-                K::Enter => {
-                    if let Some(a) = self.palette.selected_action() {
-                        self.palette.close(self.now);
-                        self.run_action(a);
-                    }
-                }
-                K::Backspace => {
-                    self.palette.query.pop();
-                    self.palette.sel = 0;
-                }
-                K::Char(c) if !ctrl => {
-                    self.palette.query.push(c);
-                    self.palette.sel = 0;
-                }
-                _ => {}
-            }
+            self.palette_key(key, raw_ctrl, cmd);
+            return;
+        }
+        if self.settings_key(key, cmd, shift) {
             return;
         }
         if self.menu.is_some() {
@@ -903,27 +830,41 @@ impl App {
             }
             return;
         }
-        // machine bar: Alt+1..4 (Ctrl+1/2 are taken by Panes/Agents on Windows/Linux)
-        if alt && !ctrl {
-            if let K::Char(c @ '1'..='4') = lower {
-                self.focus_machine(c as usize - '1' as usize);
+        // open the default agent (TRM-08)
+        let agent_combo = if self.mac { raw_ctrl && meta } else { raw_ctrl && alt };
+        if agent_combo && lower == K::Char('c') {
+            self.open_agent(None);
+            return;
+        }
+        // machine bar items (MBR-08)
+        let mach_mod = if self.mac { raw_ctrl && !meta && !alt } else { alt && !raw_ctrl };
+        if mach_mod && !shift {
+            if let K::Char(c @ '1'..='9') = lower {
+                let k = c as usize - '1' as usize;
+                if k <= self.world.machs.len() {
+                    self.focus_machine(k);
+                }
                 return;
             }
         }
         let now = self.now;
-        if ctrl {
+        if cmd {
             let panes = self.view == ViewKind::Panes || self.view == ViewKind::Session;
             let sess = self.view == ViewKind::Session;
             match lower {
                 K::Char('y') => self.toggle_ql(),
-                K::Char('[') | K::Char('{') if sess => self.go_tab(self.wcur.saturating_sub(1)),
-                K::Char(']') | K::Char('}') if sess => self.go_tab(self.wcur + 1),
+                K::Char('p') => self.open_palette_prefix(if shift { "" } else { "~" }),
+                K::Char('n') => self.new_pane_picker(shift),
+                K::Char(',') | K::Char('<') => self.open_settings(),
+                K::Char('[') | K::Char('{') if sess && shift => self.go_tab(self.wcur.saturating_sub(1)),
+                K::Char(']') | K::Char('}') if sess && shift => self.go_tab(self.wcur + 1),
+                K::Char('1') if sess => self.go_tab(0),
+                K::Char('2') if sess => self.go_tab(1),
+                K::Char('3') if sess => self.go_tab(2),
                 K::Char('1') => self.set_view(ViewKind::Panes),
                 K::Char('2') => self.set_view(ViewKind::Agents),
                 K::Char('z') => {
-                    if self.board.undo(self.now) {
-                        self.notices.retain(|n| n.undo != Some(UndoKind::Board));
-                    }
+                    self.board_undo_key();
                 }
                 K::Char('d') if panes => self.pane_split(if shift { Dir::Col } else { Dir::Row }),
                 K::Char('w') if panes => self.pane_close(self.sh.focus),
@@ -937,10 +878,13 @@ impl App {
             }
             return;
         }
+        if raw_ctrl || meta {
+            return;
+        }
         if self.view == ViewKind::Panes || self.view == ViewKind::Session {
-            // typing goes to a focused terminal
+            // typing goes to a focused, visible terminal (TRM-04)
             let f = self.sh.focus;
-            let is_term = self.sh.try_pane(f).map(|p| p.kind == Kind::Term && p.closing.is_none()).unwrap_or(false);
+            let is_term = self.sh.try_pane(f).map(|p| p.kind == Kind::Term && p.closing.is_none() && self.sh.section_visible(p.sec)).unwrap_or(false);
             if is_term && !alt {
                 let t = &mut self.sh.pane_mut(f).term;
                 match key {
@@ -958,6 +902,15 @@ impl App {
                         }
                         return;
                     }
+                    _ => {}
+                }
+            } else {
+                // chart scrub (CHT-09)
+                match key {
+                    K::Char(',') => return self.chart_scrub(-1),
+                    K::Char('<') => return self.chart_scrub(-10),
+                    K::Char('.') => return self.chart_scrub(1),
+                    K::Char('>') => return self.chart_scrub(10),
                     _ => {}
                 }
             }
@@ -1070,6 +1023,7 @@ impl App {
         self.update_session(now);
         let evs = self.board.update(now);
         self.board_events(evs);
+        self.board_tick();
         let r = self.rnow;
         self.notices.retain(|x| r < x.start + x.dur);
     }
@@ -1225,7 +1179,7 @@ impl App {
             let a = t_in.min(1.0) * t_out;
             let blabel = match undo {
                 Some(UndoKind::Close) => if cfg!(target_os = "macos") { "Undo  ⇧⌘T" } else { "Undo  Ctrl⇧T" },
-                _ => "Undo",
+                _ => self.board.undo_label(self.mac),
             };
             let tw = p.measure(&text, &T125)[0];
             let bw = if undo.is_some() { p.measure(blabel, &T12M)[0] + 18.0 } else { 0.0 };

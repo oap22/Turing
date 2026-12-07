@@ -29,6 +29,10 @@ pub struct Mach {
     pub mt: u32,
     pub disk: f32,
     pub hist: [VecDeque<f32>; 4],
+    /// 0 = built in, 1 = added GPU machine, 2 = added CPU machine (ADD-04)
+    pub kind: u8,
+    /// round trip shown in Settings › Machines
+    pub rtt: &'static str,
 }
 
 fn mk(name: &'static str, val: f32, unit: &'static str, max: f32) -> Metric {
@@ -42,6 +46,17 @@ impl Mach {
     /// The detail line under a metric (the mockup's m[4] functions).
     pub fn detail(&self, i: usize) -> String {
         let v = self.m[i].val;
+        match (self.kind, i) {
+            (1, 0) => return "Idle, ready for jobs".into(),
+            (1, 1) => return format!("{:.0}% of 64 GB", v / 64.0 * 100.0),
+            (1, 2) => return "Cool".into(),
+            (1, 3) => return "Mostly idle".into(),
+            (2, 0) => return "4 cores".into(),
+            (2, 1) => return format!("{:.0}% of 8 GB", v / 8.0 * 100.0),
+            (2, 2) => return "Cool".into(),
+            (2, 3) => return "64 GB SD card".into(),
+            _ => {}
+        }
         match (self.name, i) {
             ("cthulhu", 0) => "RTX Spark".into(),
             ("cthulhu", 1) => format!("{:.0}% of 128 GB unified", v / 128.0 * 100.0),
@@ -112,6 +127,8 @@ impl World {
                 mt: 128,
                 disk: 41.0,
                 hist: Default::default(),
+                kind: 0,
+                rtt: "9 ms",
             },
             Mach {
                 name: "rosie",
@@ -124,6 +141,8 @@ impl World {
                 mt: 4096,
                 disk: 71.0,
                 hist: Default::default(),
+                kind: 0,
+                rtt: "24 ms",
             },
             Mach {
                 name: "nyarlathotep",
@@ -136,6 +155,8 @@ impl World {
                 mt: 36,
                 disk: 58.0,
                 hist: Default::default(),
+                kind: 0,
+                rtt: "local",
             },
         ];
         let mut w = World {
@@ -165,6 +186,44 @@ impl World {
             w.net.push(v);
         }
         w
+    }
+
+    /// ADD-04: add a machine. `sub` is "source · what" (the source is dropped). Names are
+    /// leaked to `&'static str` (a handful per run). Returns its index.
+    pub fn add_machine(&mut self, name: &str, sub: &str, icon: u8, gpu: bool) -> usize {
+        let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
+        let parts: Vec<&str> = sub.split(" · ").collect();
+        let short = if parts.len() > 1 { parts[1..].join(" · ") } else { sub.to_string() };
+        let m = if gpu {
+            [mk("GPU", 12.0, "%", 100.0), mk("Memory", 9.0, "GB", 64.0), mk("Temp", 41.0, "°C", 95.0), mk("Power", 60.0, "W", 450.0)]
+        } else {
+            [mk("CPU", 8.0, "%", 100.0), mk("Memory", 2.0, "GB", 8.0), mk("Temp", 48.0, "°C", 90.0), mk("Disk", 30.0, "%", 100.0)]
+        };
+        let mut mach = Mach {
+            name: leak(name.to_string()),
+            icon,
+            sub: leak(short),
+            m,
+            procs: vec![pr("turingd", "Turing daemon", 1.0)],
+            jobs: "no runs yet",
+            up: "just now",
+            mt: if gpu { 64 } else { 8 },
+            disk: 20.0,
+            hist: Default::default(),
+            kind: if gpu { 1 } else { 2 },
+            rtt: if gpu { "14 ms" } else { "31 ms" },
+        };
+        for i in 0..4 {
+            mach.hist[i] = std::iter::repeat_n(mach.m[i].val, 30).collect();
+        }
+        self.machs.push(mach);
+        let mut v = VecDeque::new();
+        for i in 0..240 {
+            let r = self.rnd();
+            v.push_back(2.0 + 1.5 * (i as f32 / 7.0).sin() + r);
+        }
+        self.net.push(v);
+        self.machs.len() - 1
     }
 
     /// uniform [0, 1)

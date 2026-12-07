@@ -4,13 +4,15 @@
 //! panes and the Ctrl+Y quick look (a floating Chart).
 
 use super::board;
-use super::chart::{ARMS, N};
+use super::chart::{ARMS, N, SEEDS};
+use super::panes::{A_NEED, M13, T15M, UI};
 use super::model::MDE;
 use super::theme::*;
-use super::tree::{dur, Pid, WS_QL};
+use super::tree::{dur, Kind, Pid, CLS_L, CLS_S, WS_QL};
 use super::{icons, App, Hit, ViewKind};
 use crate::gfx::anim::{ease, lerp, Tween};
-use crate::gfx::paint::{alpha, mix, Align, Painter, Rect};
+use crate::gfx::paint::{alpha, mix, Align, Painter, Rect, Rgba};
+use crate::gfx::text::TStyle;
 
 pub const TABS: [&str; 3] = ["Overview", "Batch", "Runs"];
 pub const WBAR: f32 = 38.0;
@@ -87,6 +89,18 @@ impl App {
     pub fn toggle_ql(&mut self) {
         self.ql_open = !self.ql_open;
         self.ql.set(if self.ql_open { 1.0 } else { 0.0 }, self.now, dur::FLOAT);
+        if self.ql_open {
+            // PANES.md §3: the focused run pane if there is one, else Chart
+            let f = self.sh.try_pane(self.sh.focus).filter(|p| p.kind.is_run() && p.closing.is_none()).map(|p| (p.id, p.kind));
+            let id = self.ql_pane();
+            self.sh.ql_src = f.map(|x| x.0);
+            let kind = f.map(|x| x.1).unwrap_or(Kind::Chart);
+            let p = self.sh.pane_mut(id);
+            if p.kind != kind {
+                p.kind = kind;
+                p.class_set = false;
+            }
+        }
     }
 
     /// State pane buttons: answer the "Batch cap reached" ask.
@@ -95,6 +109,10 @@ impl App {
             return;
         }
         self.world.ask = false;
+        self.sh.answered = Some((yes, self.rnow));
+        for p in self.sh.panes.iter_mut() {
+            p.pop = false;
+        }
         if let Some(c) = self.board.cards.iter_mut().find(|c| c.id == 1) {
             c.state = if yes { "b04 queued · carry2x ahead".into() } else { "Stopped after b03".into() };
         }
@@ -124,6 +142,7 @@ impl App {
     // ---------------- drawing ----------------
 
     pub fn draw_session(&mut self, p: &mut Painter, area: Rect) {
+        self.panes_frame();
         let now = self.now;
         // tab bar: back, then the three tabs
         let bar = Rect::new(area.x, area.y, area.w, WBAR);
@@ -185,6 +204,9 @@ impl App {
                 let zt = self.sh.zoom_t.get(now);
                 self.draw_zoomed(p, z, zt);
             }
+        }
+        if self.view == ViewKind::Session {
+            self.draw_overlays(p);
         }
     }
 
@@ -253,6 +275,7 @@ impl App {
     /// Quick look: a floating Chart over the middle of the window (inset 10 % / 12 %),
     /// scaling from 0.96 and fading (float 130).
     pub fn draw_ql(&mut self, p: &mut Painter) {
+        self.panes_frame();
         let now = self.now;
         let v = self.ql.get(now).clamp(0.0, 1.0);
         if v <= 0.002 {
@@ -295,19 +318,17 @@ impl App {
         p.restore();
     }
 
-    /// State pane: the headline ("carry2x is ahead of control by +0.0xx"), a muted sub-line,
-    /// and the "Batch cap reached. Continue?" box while the run waits on Owen.
-    pub fn draw_state(&mut self, p: &mut Painter, body: Rect) {
+
+    // ---------------- State (STA, PANES.md §4) ----------------
+
+    /// State pane. M: the headline ("carry2x is ahead of control by +0.0xx."), a muted
+    /// sub-line, and the "Batch cap reached. Continue?" box while the run waits on Owen.
+    /// S: a 15 px headline and a "Needs you" chip that opens the ask as a popover.
+    /// L: M plus a timeline of the loop's last events, and the ask's full explanation.
+    pub fn draw_state(&mut self, p: &mut Painter, id: Pid, body: Rect, cls: u8) {
         let s2 = self.world.stats(1);
-        let c = body.pad(16.0, 6.0, 16.0, 14.0);
-        let need = self.world.ask;
-        let need_w = if need { 300.0f32.min(c.w * 0.4) } else { 0.0 };
-        let text_w = (c.w - if need { need_w + 18.0 } else { 0.0 }).clamp(40.0, 440.0);
         let num = f3(s2.m);
-        let a = "carry2x is ahead of control by ";
-        let full = p.measure(a, &T19M)[0] + p.measure(&num, &T19M)[0] + p.measure(".", &T19M)[0];
-        let one = full <= text_w;
-        let hl_h = if one { 25.0 } else { 50.0 };
+        let need = self.world.ask;
         let len = self.world.len[2];
         let sub = if len < N {
             let left = ((N - len) as f32 / 5000.0 * 0.7).round();
@@ -315,86 +336,361 @@ impl App {
         } else {
             "All arms finished. The verdict is ready to review.".to_string()
         };
+        if cls == CLS_S {
+            let c = body.pad(14.0, 6.0, 14.0, 10.0);
+            let chip_w = if need { p.measure("Needs you", &T12M)[0] + 26.0 } else { 0.0 };
+            let tw = (c.w - if need { chip_w + 12.0 } else { 0.0 }).max(40.0);
+            let h = headline(p, c.x, c.cy() - 10.0, tw, &num, &T15M, true);
+            let _ = h;
+            if need {
+                let chip = Rect::new(c.r() - chip_w, c.cy() - 12.0, chip_w, 24.0);
+                let hit = Hit::Ui(UI, A_NEED, id as u16);
+                let hov = self.hover == Some(hit);
+                p.rect(chip, 12.0, alpha(WAIT(), if hov { 0.28 } else { 0.18 }));
+                p.circle(chip.x + 11.0, chip.cy(), 3.0, WAIT());
+                p.text_mid(chip.x + 19.0, chip.cy(), "Needs you", &T12M, FG(), Align::Left);
+                self.hits.push((chip, hit));
+                if self.sh.pane(id).pop {
+                    let o = p.origin;
+                    self.sh.pop_req = Some((id, chip.translate(o[0], o[1])));
+                }
+            }
+            return;
+        }
+        let big = cls == CLS_L;
+        let c = body.pad(16.0, 6.0, 16.0, 14.0);
+        // M in a narrow pane: the ask box goes under the text instead of beside it
+        let stack = need && !big && c.w < 560.0;
+        let need_w = if !need { 0.0 } else if stack { c.w.min(320.0) } else { (if big { 380.0f32 } else { 300.0 }).min(c.w * 0.4) };
+        let text_w = (c.w - if need && !stack { need_w + 18.0 } else { 0.0 }).clamp(40.0, if big { 620.0 } else { 440.0 });
         let sub_h = p.measure_box(text_w, 2, &sub, &T13)[1];
-        let y0 = c.cy() - (hl_h + 5.0 + sub_h) * 0.5;
-        // no rich-text spans: each coloured piece is placed by hand
-        let (mut x, y1) = if one {
-            (c.x + p.text(c.x, y0, a, &T19M, FG(), Align::Left)[0], y0)
-        } else {
-            p.text_box(c.x, y0, text_w, 1, "carry2x is ahead of control", &T19M, FG());
-            (c.x + p.text(c.x, y0 + 25.0, "by ", &T19M, FG(), Align::Left)[0], y0 + 25.0)
-        };
-        x += p.text(x, y1, &num, &T19M, OK(), Align::Left)[0];
-        p.text(x, y1, ".", &T19M, FG(), Align::Left);
+        let one = p.measure(&format!("carry2x is ahead of control by {}.", num), &T19M)[0] <= text_w;
+        let hl_h = if one { 25.0 } else { 50.0 };
+        let events = if big { self.state_events() } else { Vec::new() };
+        let tl_h = if big { 22.0 + events.len() as f32 * 30.0 } else { 0.0 };
+        let block = hl_h + 5.0 + sub_h + tl_h;
+        let stack_h = if stack { 14.0 + 73.0 } else { 0.0 };
+        let y0 = if big { c.y + ((c.h - block) * 0.5).max(10.0).min(40.0) } else { (c.cy() - (block + stack_h) * 0.5).max(c.y) };
+        headline(p, c.x, y0, text_w, &num, &T19M, false);
         p.text_box(c.x, y0 + hl_h + 5.0, text_w, 2, &sub, &T13, MUTE());
+        if big {
+            // timeline of the loop's last events
+            let mut y = y0 + hl_h + 5.0 + sub_h + 22.0;
+            let x = c.x + 6.0;
+            p.text(c.x, y - 2.0, "LOOP EVENTS", &T11M, MUTE(), Align::Left);
+            y += 18.0;
+            let n = events.len();
+            for (i, (what, when, col)) in events.iter().enumerate() {
+                let cy = y + 9.0;
+                if i + 1 < n {
+                    p.rect(Rect::new(x - 0.5, cy, 1.0, 30.0), 0.0, LINE());
+                }
+                p.circle(x, cy, 4.0, *col);
+                p.text_mid(x + 16.0, cy, what, &T13, FG(), Align::Left);
+                p.text_mid(c.x + text_w, cy, when, &M12, MUTE(), Align::Right);
+                y += 30.0;
+            }
+        }
         if need {
-            let r = Rect::new(c.r() - need_w, c.cy() - 36.5, need_w, 73.0);
-            p.rect_border(r, 12.0, [0.0; 4], 1.0, mix(LINE(), WAIT(), 0.45));
-            icons::msg(p, r.x + 12.0, r.y + 12.0, 14.0, WAIT());
-            p.text_box(r.x + 34.0, r.y + 10.0, (r.w - 46.0).max(8.0), 1, "Batch cap reached. Continue?", &T13M, FG());
-            let by = r.y + 10.0 + 18.0 + 9.0;
-            let cw = p.measure("Continue", &T12M)[0] + 22.0;
-            let cb = Rect::new(r.x + 12.0, by, cw, 26.0);
-            let ch = self.hover == Some(Hit::StateAnswer(true));
-            p.rect(cb, 7.0, if ch { mix(WAIT(), FG(), 0.15) } else { WAIT() });
-            p.text_mid(cb.cx(), cb.cy(), "Continue", &T12M, BG(), Align::Center);
-            let sw = p.measure("Stop here", &T12M)[0] + 22.0;
-            let sb = Rect::new(cb.r() + 6.0, by, sw, 26.0);
-            let sh = self.hover == Some(Hit::StateAnswer(false));
-            p.rect_border(sb, 7.0, if sh { H8() } else { [0.0; 4] }, 1.0, LINE());
-            p.text_mid(sb.cx(), sb.cy(), "Stop here", &T12M, FG(), Align::Center);
-            self.hits.push((cb, Hit::StateAnswer(true)));
-            self.hits.push((sb, Hit::StateAnswer(false)));
+            let expl = if big {
+                let st4 = self.world.stats(2);
+                format!(
+                    "b03 has used its batch cap: 2 arms × 5 seeds. carry2x leads control by {} (95% CI {} to {}). carry4x is {} so far. Continue starts b04 with 5 more seeds per arm on cthulhu. Stop here keeps today's verdict and frees the GPU.",
+                    f3(s2.m),
+                    f3(s2.lo),
+                    f3(s2.hi),
+                    f3(st4.m)
+                )
+            } else {
+                String::new()
+            };
+            let ew = need_w - 24.0;
+            let eh = if big { p.measure_box(ew, 8, &expl, &T13)[1] + 10.0 } else { 0.0 };
+            let bh = 73.0 + eh;
+            let r = if stack {
+                Rect::new(c.x, y0 + block + 14.0, need_w, bh)
+            } else {
+                Rect::new(c.r() - need_w, if big { y0.max(c.y) } else { c.cy() - bh * 0.5 }, need_w, bh)
+            };
+            self.ask_box(p, r, if big { Some(&expl) } else { None });
         }
     }
 
-    /// Batch pane: per arm, a track from -0.04 to +0.08 with zero line, dashed MDE line,
-    /// CI bar, seed dots, mean tick and a verdict.
-    pub fn draw_batch(&mut self, p: &mut Painter, body: Rect) {
-        let (lo, hi) = (-0.04f32, 0.08f32);
-        let c = body.pad(16.0, 8.0, 16.0, 12.0);
-        let (name_w, verdict_w, gap) = (72.0, 96.0, 14.0);
+    /// The "Batch cap reached. Continue?" box with Continue / Stop here (STA-03/04).
+    fn ask_box(&mut self, p: &mut Painter, r: Rect, expl: Option<&str>) {
+        p.rect_border(r, 12.0, [0.0; 4], 1.0, mix(LINE(), WAIT(), 0.45));
+        icons::msg(p, r.x + 12.0, r.y + 12.0, 14.0, WAIT());
+        p.text_box(r.x + 34.0, r.y + 10.0, (r.w - 46.0).max(8.0), 1, "Batch cap reached. Continue?", &T13M, FG());
+        let mut by = r.y + 10.0 + 18.0 + 9.0;
+        if let Some(e) = expl {
+            let h = p.text_box(r.x + 12.0, by, r.w - 24.0, 8, e, &T13, MUTE())[1];
+            by += h + 10.0;
+        }
+        let cw = p.measure("Continue", &T12M)[0] + 22.0;
+        let cb = Rect::new(r.x + 12.0, by, cw, 26.0);
+        let ch = self.hover == Some(Hit::StateAnswer(true));
+        p.rect(cb, 7.0, if ch { mix(WAIT(), FG(), 0.15) } else { WAIT() });
+        p.text_mid(cb.cx(), cb.cy(), "Continue", &T12M, BG(), Align::Center);
+        let sw = p.measure("Stop here", &T12M)[0] + 22.0;
+        let sb = Rect::new(cb.r() + 6.0, by, sw, 26.0);
+        let sh = self.hover == Some(Hit::StateAnswer(false));
+        p.rect_border(sb, 7.0, if sh { H8() } else { [0.0; 4] }, 1.0, LINE());
+        p.text_mid(sb.cx(), sb.cy(), "Stop here", &T12M, FG(), Align::Center);
+        self.hits.push((cb, Hit::StateAnswer(true)));
+        self.hits.push((sb, Hit::StateAnswer(false)));
+    }
+
+    /// S: the ask as a small popover under the "Needs you" chip.
+    pub fn draw_need_pop(&mut self, p: &mut Painter) {
+        let Some((_, chip)) = self.sh.pop_req else { return };
+        if !self.world.ask {
+            return;
+        }
+        let va = self.view_area;
+        let w = 280.0;
+        let x = (chip.r() - w).clamp(va.x + 4.0, va.r() - w - 4.0);
+        let mut y = chip.b() + 6.0;
+        if y + 73.0 > va.b() {
+            y = chip.y - 6.0 - 73.0;
+        }
+        let r = Rect::new(x, y, w, 73.0);
+        p.save();
+        p.layer(2);
+        p.origin = [0.0, 0.0];
+        p.clip = None;
+        p.shadow(r, 12.0, 8.0, 24.0, [0.0, 0.0, 0.0, 0.25]);
+        p.rect(r, 12.0, PANE());
+        self.hits.push((r, Hit::QlBox));
+        self.ask_box(p, r, None);
+        p.restore();
+    }
+
+    /// The loop's last events for the L timeline (mock times; Owen's answer when given).
+    fn state_events(&self) -> Vec<(String, String, Rgba)> {
+        let mut v = vec![
+            ("b03 started · 2 arms × 5 seeds".to_string(), "09:12".to_string(), MUTE()),
+            ("carry2x crossed the smallest gain worth having".to_string(), "10:47".to_string(), OK()),
+            (format!("carry4x at {}%", (self.world.len[2] as f32 / N as f32 * 100.0).round()), "now".to_string(), RUN()),
+        ];
+        if self.world.ask {
+            v.insert(2, ("Batch cap reached · asked Owen".to_string(), "11:58".to_string(), WAIT()));
+        } else {
+            let yes = self.sh.answered.map(|a| a.0).unwrap_or(true);
+            v.insert(2, (format!("Owen answered: {}", if yes { "Continue" } else { "Stop here" }), "just now".to_string(), WAIT()));
+        }
+        v
+    }
+
+    // ---------------- Batch (BAT, PANES.md §4) ----------------
+
+    /// Batch pane. S: one line per arm (name, mean Δ, verdict chip). M: the rows share the
+    /// body height (track 30..56 px, dots 7..12 px), a data-driven axis with faint grid lines
+    /// through every row, verdict chips with their numbers, and the caption at the bottom.
+    /// L: M plus dot tooltips, a seed table and progress / ETA for a running arm.
+    pub fn draw_batch(&mut self, p: &mut Painter, id: Pid, body: Rect, cls: u8) {
+        let now = self.now;
+        let stats = [self.world.stats(1), self.world.stats(2)];
+        // seed dots glide when values change (BAT-05, split 160)
+        {
+            let pn = self.sh.pane_mut(id);
+            if pn.dots.len() != 2 * SEEDS {
+                pn.dots = stats.iter().flat_map(|s| s.d.iter().map(|&d| Tween::new(d))).collect();
+            } else {
+                for (k, s) in stats.iter().enumerate() {
+                    for (i, &d) in s.d.iter().enumerate() {
+                        pn.dots[k * SEEDS + i].set(d, now, dur::SPLIT);
+                    }
+                }
+            }
+        }
+        let dots: Vec<f32> = self.sh.pane(id).dots.iter().map(|t| t.get(now)).collect();
+        let tone = |t: u8| match t {
+            0 => OK(),
+            1 => RUN(),
+            _ => MUTE(),
+        };
+        if cls == CLS_S {
+            let c = body.pad(14.0, 6.0, 14.0, 8.0);
+            let rh = 30.0f32.min(c.h / 2.0);
+            let y0 = c.cy() - rh;
+            for (k, st) in stats.iter().enumerate() {
+                let cy = y0 + rh * (k as f32 + 0.5);
+                p.text_mid(c.x, cy, ARMS[k + 1], &T13M, FG(), Align::Left);
+                let cw = chip(p, c.r(), cy, st.verdict, tone(st.tone), false);
+                p.text_mid(c.r() - cw - 12.0, cy, &f3(st.m), &M12, FG(), Align::Right);
+            }
+            return;
+        }
+        let big = cls == CLS_L;
+        // axis range from the data, in 0.02 steps, always including 0 and the MDE
+        let (mut lo, mut hi) = (0.0f32, MDE);
+        for st in &stats {
+            lo = lo.min(st.lo).min(st.d.iter().cloned().fold(f32::MAX, f32::min));
+            hi = hi.max(st.hi).max(st.d.iter().cloned().fold(f32::MIN, f32::max));
+        }
+        let lo = ((lo - 0.004) / 0.02).floor() * 0.02;
+        let hi = ((hi + 0.004) / 0.02).ceil() * 0.02;
+        let span = (hi - lo).max(0.02);
+        let c = body.pad(16.0, 10.0, 16.0, 12.0);
+        let nums: Vec<String> = stats.iter().map(|s| format!("{}  [{}, {}]", f3(s.m), f3(s.lo), f3(s.hi))).collect();
+        let nw = nums.iter().map(|s| p.measure(s, &M11)[0]).fold(0.0, f32::max);
+        let (name_w, gap) = (72.0, 14.0);
+        let verdict_w = nw.max(96.0) + if big { 8.0 } else { 0.0 };
         let tx = c.x + name_w + gap;
         let tw = (c.w - name_w - verdict_w - 2.0 * gap).max(20.0);
         let xm = |v: f32| tx + (v - lo) / (hi - lo) * tw;
+        // tick step: at most 6 labels and at least 46 px per label, so they never collide
+        let max_n = (tw / 46.0).floor().clamp(2.0, 6.0);
+        let tick = [0.02f32, 0.04, 0.08, 0.16, 0.32].into_iter().find(|t| span / t <= max_n).unwrap_or(0.32);
         let cap = "Difference from control, each dot one seed. Dashed line: smallest gain worth having.";
         let cap_h = p.measure_box(tw, 3, cap, &T11)[1];
-        let total = 14.0 + 16.0 + 30.0 + 16.0 + 30.0 + 16.0 + cap_h;
-        let mut y = c.y + ((c.h - total) * 0.5).max(0.0);
-        let ticks = [-0.04f32, 0.0, 0.04, 0.08];
+        let table_h = if big { 24.0 + SEEDS as f32 * 24.0 + 18.0 } else { 0.0 };
+        let axis_y = c.y;
+        let rows_top = axis_y + 14.0 + 10.0;
+        let rows_bot = c.b() - cap_h - 12.0 - table_h;
+        // L caps each arm's row; the spare height goes to the seed table rows (24..34 px)
+        let avail = rows_bot - rows_top;
+        let slot = (avail / 2.0).max(46.0).min(140.0);
+        let trh = if big { (24.0 + (avail - 2.0 * slot) / (SEEDS as f32 + 1.0)).clamp(24.0, 36.0) } else { 24.0 };
+        let need = if big { 62.0 } else { 44.0 };
+        let track_h = (slot - 16.0).clamp(30.0, 56.0).max(30.0);
+        let row_h = track_h.max(need);
+        let dot_d = lerp(7.0, 12.0, ((track_h - 30.0) / 26.0).clamp(0.0, 1.0));
+        // axis labels at the top, faint grid lines down through every row
+        let mut ticks = Vec::new();
+        let mut v = (lo / tick).ceil() * tick;
+        while v <= hi + 1e-5 {
+            ticks.push(v);
+            v += tick;
+        }
+        let grid_bot = rows_top + slot * 2.0;
         for (j, v) in ticks.iter().enumerate() {
-            let s = format!("{}{:.2}", if *v > 0.0 { "+" } else { "" }, v);
-            let al = match j {
-                0 => Align::Left,
-                3 => Align::Right,
-                _ => Align::Center,
-            };
-            p.text(xm(*v), y, &s, &M11, MUTE(), al);
-        }
-        y += 14.0 + 16.0;
-        for a in 1..3 {
-            let st = self.world.stats(a);
-            let cy = y + 15.0;
-            p.text_mid(c.x, cy, ARMS[a], &T13M, FG(), Align::Left);
-            p.rect(Rect::new(xm(0.0), y, 1.0, 30.0), 0.0, LINE());
-            let mut yy = y;
-            while yy < y + 30.0 {
-                p.rect(Rect::new(xm(MDE), yy, 1.0, 3.0f32.min(y + 30.0 - yy)), 0.0, C2());
-                yy += 6.0;
+            let s = if v.abs() < 1e-6 { "0.00".to_string() } else { format!("{}{:.2}", if *v > 0.0 { "+" } else { "-" }, v.abs()) };
+            let al = if j == 0 { Align::Left } else if j + 1 == ticks.len() { Align::Right } else { Align::Center };
+            p.text(xm(*v), axis_y, &s, &M11, MUTE(), al);
+            if v.abs() > 1e-6 {
+                p.rect(Rect::new(xm(*v).round(), rows_top, 1.0, grid_bot - rows_top), 0.0, alpha(LINE(), 0.45));
             }
+        }
+        for (k, st) in stats.iter().enumerate() {
+            let sy = rows_top + slot * k as f32;
+            let cy = sy + slot * 0.5;
+            let ty = cy - track_h * 0.5;
+            p.text_mid(c.x, cy, ARMS[k + 1], &T13M, FG(), Align::Left);
+            // zero line, dashed MDE line, CI bar, seed dots, mean tick
+            p.rect(Rect::new(xm(0.0).round(), ty, 1.0, track_h), 0.0, LINE());
+            super::panes::vdash(p, xm(MDE).round(), ty, ty + track_h, C2());
             p.rect(Rect::new(xm(st.lo), cy - 3.0, (xm(st.hi) - xm(st.lo)).max(1.0), 6.0), 3.0, alpha(FG(), 0.16));
-            for d in st.d {
-                p.circle(xm(d), cy, 3.5, alpha(C2(), 0.85));
+            for i in 0..SEEDS {
+                let d = dots[k * SEEDS + i];
+                let x = xm(d);
+                p.circle(x, cy, dot_d * 0.5, alpha(C2(), 0.85));
+                if big {
+                    self.tip(Rect::new(x - dot_d, cy - dot_d, dot_d * 2.0, dot_d * 2.0), format!("seed {} · {}", i + 1, f3(st.d[i])));
+                }
             }
-            p.rect(Rect::new(xm(st.m) - 1.5, cy - 8.0, 3.0, 16.0), 2.0, FG());
-            let col = match st.tone {
-                0 => OK(),
-                1 => RUN(),
-                _ => MUTE(),
-            };
-            p.text_mid(c.r(), cy, st.verdict, &T12M, col, Align::Right);
-            y += 30.0 + 16.0;
+            let mh = 16.0 * track_h / 30.0;
+            p.rect(Rect::new(xm(st.m) - 1.5, cy - mh * 0.5, 3.0, mh), 2.0, FG());
+            // verdict chip, numbers under it, and (L) progress and ETA while running
+            let vy = cy - row_h * 0.5 + if big { 4.0 } else { 6.0 };
+            chip(p, c.r(), vy + 11.0, st.verdict, tone(st.tone), true);
+            p.text(c.r(), vy + 26.0, &nums[k], &M11, MUTE(), Align::Right);
+            if big && st.tone == 1 {
+                let len = self.world.len[k + 1];
+                let f = len as f32 / N as f32;
+                let eta = format!("{:.0} min left", ((N - len) as f32 / 5000.0 * 0.7).round());
+                let ew = p.measure(&eta, &T11)[0];
+                let by = vy + 46.0;
+                let bw = (verdict_w - ew - 10.0).max(30.0);
+                p.rect(Rect::new(c.r() - verdict_w, by - 1.5, bw, 3.0), 1.5, H8());
+                p.rect(Rect::new(c.r() - verdict_w, by - 1.5, bw * f, 3.0), 1.5, RUN());
+                p.text_mid(c.r(), by, &eta, &T11, MUTE(), Align::Right);
+            }
         }
-        p.text_box(tx, y, tw, 3, cap, &T11, MUTE());
+        let mut y = grid_bot + 8.0;
+        if big {
+            y = self.batch_seed_table(p, c.x, y + 6.0, c.w, trh, &stats);
+        }
+        // caption sits right under the rows (or the L table), so a tall pane has no hole in the middle
+        let cap_y = (y + 14.0).min(c.b() - cap_h);
+        p.text_box(tx, cap_y, tw, 3, cap, &T11, MUTE());
     }
+
+    /// L: seed, control score, then each arm's score and Δ; best and worst Δ tinted.
+    fn batch_seed_table(&mut self, p: &mut Painter, x: f32, y: f32, w: f32, rh: f32, stats: &[super::model::Stats; 2]) -> f32 {
+        let heads = ["Seed", "control", "carry2x", "Δ", "carry4x", "Δ"];
+        let cw = (w / 6.0).min(170.0);
+        let tx = |j: usize| x + cw * (j as f32 + 1.0) - 8.0;
+        p.hline(x, x + cw * 6.0, y, LINE());
+        for (j, h) in heads.iter().enumerate() {
+            if j == 0 {
+                p.text_mid(x, y + 12.0, h, &T11M, MUTE(), Align::Left);
+            } else {
+                p.text_mid(tx(j), y + 12.0, h, &T11M, MUTE(), Align::Right);
+            }
+        }
+        let mut yy = y + 24.0;
+        for s in 0..SEEDS {
+            let cy = yy + rh * 0.5;
+            p.text_mid(x, cy, &format!("{}", s + 1), &M12, MUTE(), Align::Left);
+            let ctrl = self.world.series.score(0, s, self.world.len[0]);
+            p.text_mid(tx(1), cy, &format!("{:.3}", ctrl), &M12, FG(), Align::Right);
+            for (k, st) in stats.iter().enumerate() {
+                let a = k + 1;
+                let v = self.world.series.score(a, s, self.world.len[a]);
+                p.text_mid(tx(2 + 2 * k), cy, &format!("{:.3}", v), &M12, FG(), Align::Right);
+                let d = st.d[s];
+                let best = st.d.iter().all(|&o| d >= o);
+                let worst = st.d.iter().all(|&o| d <= o);
+                let cell = Rect::new(tx(3 + 2 * k) - cw + 16.0, cy - 10.0, cw - 8.0, 20.0);
+                if best {
+                    p.rect(cell, 5.0, alpha(OK(), 0.16));
+                } else if worst {
+                    p.rect(cell, 5.0, alpha(BAD(), 0.14));
+                }
+                p.text_mid(tx(3 + 2 * k), cy, &f3(d), &M12, if best { OK() } else if worst { BAD() } else { FG() }, Align::Right);
+            }
+            yy += rh;
+        }
+        yy
+    }
+}
+
+/// "carry2x is ahead of control by +0.0xx." with the number in mono `ok` (STA-01). Wraps
+/// onto two lines when it doesn't fit. Returns the height used.
+fn headline(p: &mut Painter, x: f32, y: f32, w: f32, num: &str, st: &TStyle, small: bool) -> f32 {
+    let mono = if small { &M13 } else { &super::panes::M20 };
+    let tail = p.measure(num, mono)[0] + p.measure(".", st)[0];
+    let lh = st.line_h;
+    let dy = (st.size - mono.size) * 0.55;
+    // one line if it fits; otherwise break at a word, never cut a word (STA-01 at S and M)
+    let opts: [(&str, &str); 4] = [
+        ("", "carry2x is ahead of control by "),
+        ("carry2x is ahead of control", "by "),
+        ("carry2x is ahead of", "control by "),
+        ("carry2x leads", "by "),
+    ];
+    let pick = opts
+        .iter()
+        .position(|(l1, l2)| p.measure(l1, st)[0] <= w && p.measure(l2, st)[0] + tail <= w)
+        .unwrap_or(3);
+    let (l1, l2) = opts[pick];
+    let mut y1 = y;
+    if !l1.is_empty() {
+        p.text(x, y, l1, st, FG(), Align::Left);
+        y1 += lh;
+    }
+    let mut cx = x + p.text(x, y1, l2, st, FG(), Align::Left)[0];
+    cx += p.text(cx, y1 + dy, num, mono, OK(), Align::Left)[0];
+    p.text(cx, y1, ".", st, FG(), Align::Left);
+    y1 - y + lh
+}
+
+/// A verdict chip right-aligned at `r`, centred on `cy`. Returns its width.
+fn chip(p: &mut Painter, r: f32, cy: f32, text: &str, col: Rgba, filled: bool) -> f32 {
+    let w = p.measure(text, &T12M)[0] + 18.0;
+    let b = Rect::new(r - w, cy - 11.0, w, 22.0);
+    p.rect(b, 11.0, alpha(col, if filled { 0.16 } else { 0.12 }));
+    p.text_mid(b.cx(), cy, text, &T12M, col, Align::Center);
+    w
 }

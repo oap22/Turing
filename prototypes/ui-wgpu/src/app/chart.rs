@@ -175,6 +175,41 @@ pub fn fmt_count(x: f64) -> String {
     }
 }
 
+/// Per-pixel-column mean of every seed of one arm (the L chart's "seeds" toggle).
+/// Columns past the arm's progress are None.
+pub fn decimate_seeds(s: &Series, v: View, cols: usize, arm: usize, len: usize, out: &mut Vec<Option<[f32; SEEDS]>>) {
+    out.clear();
+    let per = v.span() / cols.max(1) as f64;
+    for c in 0..cols {
+        let a = (v.x0 + c as f64 * per).floor() as usize;
+        let b = ((v.x0 + (c + 1) as f64 * per).floor() as usize).max(a + 1);
+        if a >= len {
+            out.push(None);
+            continue;
+        }
+        let b = b.min(len);
+        let mut m = [0.0f32; SEEDS];
+        for (seed, x) in m.iter_mut().enumerate() {
+            *x = s.mean(arm, seed, a, b);
+        }
+        out.push(Some(m));
+    }
+}
+
+/// Mean, min and max across seeds of one arm around step `t` (the L readout table).
+pub fn at_step(s: &Series, arm: usize, t: usize) -> (f32, f32, f32) {
+    let a = t.saturating_sub(2500);
+    let b = (t + 2500).min(N);
+    let (mut mn, mut mx, mut sum) = (f32::MAX, f32::MIN, 0.0);
+    for seed in 0..SEEDS {
+        let v = s.mean(arm, seed, a, b);
+        mn = mn.min(v);
+        mx = mx.max(v);
+        sum += v;
+    }
+    (sum / SEEDS as f32, mn, mx)
+}
+
 /// "Nice" tick step for a range so we get about `n` ticks.
 pub fn nice_step(range: f64, n: f64) -> f64 {
     let raw = range / n;

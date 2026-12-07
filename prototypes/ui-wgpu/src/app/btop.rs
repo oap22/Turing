@@ -85,13 +85,18 @@ fn rpad(s: &str, n: usize) -> String {
     format!("{:<w$}", t, w = n)
 }
 
-pub fn draw(p: &mut Painter, m: &Mach, net: &VecDeque<f32>, r: Rect) {
+/// `class`: 0 S (cpu box only), 1 M (the mockup), 2 L (all boxes, taller cpu history, more procs).
+pub fn draw(p: &mut Painter, m: &Mach, net: &VecDeque<f32>, r: Rect, class: u8) {
     if r.w < 160.0 {
         return;
     }
-    let w = (((r.w - 24.0) / CW).floor() as usize).max(40);
+    let w = (((r.w - 24.0) / CW).floor() as usize).max(if class == 0 { 24 } else { 40 });
     let hh = (((r.h - 10.0) / BM.line_h).floor() as usize).max(14);
-    let g = ((hh as i32 - 14) / 2).clamp(2, 5) as usize;
+    let g = match class {
+        0 => hh.saturating_sub(3).clamp(2, 12),
+        2 => ((hh as i32 - 14) / 2).clamp(2, 10) as usize,
+        _ => ((hh as i32 - 14) / 2).clamp(2, 5) as usize,
+    };
     let side = w >= 56;
     let gw = w - 2 - if side { 23 } else { 0 };
     let gl = graph(&m.hist[0], gw, g);
@@ -182,7 +187,8 @@ pub fn draw(p: &mut Painter, m: &Mach, net: &VecDeque<f32>, r: Rect) {
         pl.push(vec![a(if *share > 20.0 { 3 } else { 7 }, &t)]);
     }
     let proc_b = bx("⁴", "proc", 1, w, pl, vec![a(1, "┤"), a(FGC, "↑↓ select"), a(1, "├")]);
-    let hl_row = cpu.len() + mem.len() + 2; // first proc row (after box top and header)
+    let hl_row = if class == 0 { usize::MAX } else { cpu.len() + mem.len() + 2 }; // first proc row
+    let cpu_n = cpu.len();
     let mut rows: Vec<Row> = cpu;
     for (i, l) in mem.into_iter().enumerate() {
         let mut l = l;
@@ -191,7 +197,11 @@ pub fn draw(p: &mut Painter, m: &Mach, net: &VecDeque<f32>, r: Rect) {
         }
         rows.push(l);
     }
-    rows.extend(proc_b);
+    if class == 0 {
+        rows.truncate(cpu_n);
+    } else {
+        rows.extend(proc_b);
+    }
     let x0 = r.x + 12.0;
     let y0 = r.y + 6.0;
     for (i, row) in rows.iter().take(hh).enumerate() {

@@ -134,7 +134,7 @@ fn parse_path(d: &str, prims: &mut Vec<Prim>) {
             line.clear();
         }
     };
-    let mut nums = |i: &mut usize, n: usize| -> Option<Vec<f32>> {
+    let nums = |i: &mut usize, n: usize| -> Option<Vec<f32>> {
         let mut v = Vec::with_capacity(n);
         for _ in 0..n {
             match toks.get(*i) {

@@ -35,6 +35,47 @@ pub mod dur {
 /// Which area a section belongs to: the Panes view, a session tab, or the quick look.
 pub const WS_PANES: u8 = 0;
 pub const WS_QL: u8 = 4;
+/// a closed section (kept as a tombstone so pane section indices stay valid)
+pub const WS_DEAD: u8 = 9;
+
+/// Size classes (PANES.md §1): S, M (the mockup's size), L (zoomed, quick look, big splits).
+pub const CLS_S: u8 = 0;
+pub const CLS_M: u8 = 1;
+pub const CLS_L: u8 = 2;
+/// The dead band: a class only changes once the size is this far past the boundary.
+pub const BAND: f32 = 24.0;
+
+fn raw_class(w: f32, h: f32) -> u8 {
+    if w < 360.0 || h < 220.0 {
+        CLS_S
+    } else if w >= 900.0 && h >= 520.0 {
+        CLS_L
+    } else {
+        CLS_M
+    }
+}
+
+/// Size class of a pane body `w` x `h`, given the class it has now (None on the first frame).
+/// Growing needs the size to be BAND px past the boundary, and shrinking BAND px below it, so
+/// dragging a divider across a boundary doesn't flicker.
+pub fn size_class(w: f32, h: f32, cur: Option<u8>) -> u8 {
+    let r = raw_class(w, h);
+    let Some(c) = cur else { return r };
+    if r > c {
+        let r2 = raw_class(w - BAND, h - BAND);
+        if r2 > c { r2 } else { c }
+    } else if r < c {
+        let r2 = raw_class(w + BAND, h + BAND);
+        if r2 < c { r2 } else { c }
+    } else {
+        c
+    }
+}
+
+/// Tiny panes (under 200 x 120) show only the icon, the title and one key number.
+pub fn is_tiny(w: f32, h: f32) -> bool {
+    w < 200.0 || h < 120.0
+}
 
 
 pub const DIV: f32 = 8.0;
@@ -57,6 +98,10 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// Run panes show one run or batch (Chart, Batch, State); the rest are machine panes.
+    pub fn is_run(self) -> bool {
+        matches!(self, Kind::Chart | Kind::Batch | Kind::State)
+    }
     pub fn title(self) -> &'static str {
         match self {
             Kind::Health => "Health",
@@ -91,6 +136,11 @@ pub struct ChartState {
     pub ylo: f32,
     pub yhi: f32,
     pub yinit: bool,
+    /// the crosshair step, easing toward the shared step (CHT-08)
+    pub cur: f64,
+    pub cur_t: f64,
+    /// L: draw every seed as a thin line
+    pub seeds: bool,
 }
 
 pub struct Pane {
@@ -113,6 +163,31 @@ pub struct Pane {
     pub term: Term,
     /// rect from the last layout pass
     pub rect: Rect,
+    /// where it was drawn on screen this frame (zoom and slides included) and which frame
+    pub vis: Rect,
+    pub vis_frame: u64,
+    /// the title shown last frame (for the "Closed <title>" notice)
+    pub title: String,
+    /// run panes: the run picked from "Pick a run ▾" (row index in the machine's runs)
+    pub pin: Option<usize>,
+    /// size class, the class before it, and when it changed (body crossfade, fast 160)
+    pub class: u8,
+    pub class_prev: u8,
+    pub class_t: f64,
+    pub class_set: bool,
+    /// terminal cursor overlay: lead and tail points (body-local), last update time
+    pub cur_lead: [f32; 2],
+    pub cur_tail: [f32; 2],
+    pub cur_t: f64,
+    pub cur_jump: bool,
+    /// "Pick a run ▾" menu open; State "Needs you" popover open
+    pub menu: bool,
+    pub pop: bool,
+    /// Runs at L: sort column (0 none, 1 name, 2 value, 3 Δ, 4 ETA) and descending
+    pub sort: (u8, bool),
+    pub last_sel: Option<(usize, usize)>,
+    /// Batch seed dots (BAT-05: they animate when values change)
+    pub dots: Vec<Tween>,
 }
 
 pub struct Section {
@@ -129,6 +204,9 @@ pub struct Section {
     pub removing: bool,
     /// WS_PANES, 1..=3 = session tab, WS_QL
     pub ws: u8,
+    /// header actions (+ and ×) fade in on section hover (90 ms)
+    pub hover_f: Tween,
+    pub closed_at: Option<f64>,
 }
 
 pub struct Undo {
@@ -154,6 +232,39 @@ pub struct Shell {
     /// remembered focus per area
     pub ctx_focus: [Pid; 5],
     next_pid: Pid,
+    /// the shared chart step (`ctx.stepT`), in steps
+    pub step_t: f64,
+    /// focus ring overlay (PAN-07..09): current rect, jump next frame, draw/fade start
+    pub ring: [f32; 4],
+    pub ring_jump: bool,
+    pub ring_anim: Option<(u8, f64)>,
+    pub ring_op: Tween,
+    /// Settings › Focus highlight: 0 glide, 1 draw, 2 fade, 3 instant
+    pub focus_mode: u8,
+    /// per machine: has runs, and the reason shown when run panes aren't allowed
+    pub mach_runs: Vec<(bool, &'static str)>,
+    /// notices raised inside the shell (flushed by the app each frame)
+    pub pending_notice: Vec<String>,
+    /// a follower (ring, chart cursor, terminal cursor) is still moving
+    pub following: bool,
+    pub last_t: f64,
+    pub frame_dt: f32,
+    /// State "Needs you" popover to draw on top this frame: pane, chip rect
+    pub pop_req: Option<(Pid, Rect)>,
+    pub frame_no: u64,
+    /// "Pick a run ▾" menu to draw on top this frame: pane, button rect
+    pub menu_req: Option<(Pid, Rect)>,
+    /// the run pane the quick look shows (the focused run pane when it opened)
+    pub ql_src: Option<Pid>,
+    /// the State ask was answered: Continue?, when (real time)
+    pub answered: Option<(bool, f64)>,
+    /// scheduled screenshot steps (anim time, action) run by panes_frame
+    pub shot_steps: Vec<(f64, u8)>,
+}
+
+/// Machines and whether they have runs (the mock data: nyarlathotep has none).
+pub fn default_mach_runs() -> Vec<(bool, &'static str)> {
+    vec![(true, "cthulhu has no runs"), (true, "rosie has no runs"), (false, "nyarlathotep has no runs")]
 }
 
 pub enum Spec {
@@ -176,6 +287,23 @@ impl Shell {
             ctx: WS_PANES,
             ctx_focus: [0; 5],
             next_pid: 1,
+            step_t: 750_000.0,
+            ring: [0.0; 4],
+            ring_jump: true,
+            ring_anim: None,
+            ring_op: Tween::linear(1.0),
+            focus_mode: 0,
+            mach_runs: default_mach_runs(),
+            pending_notice: Vec::new(),
+            following: false,
+            last_t: 0.0,
+            frame_dt: 0.0,
+            pop_req: None,
+            frame_no: u64::MAX,
+            menu_req: None,
+            ql_src: None,
+            answered: None,
+            shot_steps: Vec::new(),
         };
         use Spec::*;
         s.add_section(0, S(Dir::Col, vec![(1.0, P(Kind::Health)), (1.25, P(Kind::Runs))]), 1.15, 0.0, false);
@@ -217,6 +345,7 @@ impl Shell {
             p.focus_f.snap(0.0);
         }
         self.ctx = c;
+        self.ring_jump = true;
         let mut f = self.ctx_focus[c as usize];
         if !self.try_pane(f).map(|p| p.closing.is_none() && self.section_visible(p.sec)).unwrap_or(false) {
             f = self.visible_panes().first().copied().unwrap_or(f);
@@ -236,7 +365,21 @@ impl Shell {
             grow = Tween { from: 0.0001, to: base, start: now, dur: dur::SPLIT, linear: false };
             op = Tween { from: 0.0, to: 1.0, start: now, dur: dur::CLOSE, linear: true };
         }
-        self.sections.push(Section { machine, root, base, grow, op, area_op: Tween::linear(1.0), swap: None, area: Rect::default(), head: Rect::default(), removing: false, ws: WS_PANES });
+        self.sections.push(Section {
+            machine,
+            root,
+            base,
+            grow,
+            op,
+            area_op: Tween::linear(1.0),
+            swap: None,
+            area: Rect::default(),
+            head: Rect::default(),
+            removing: false,
+            ws: WS_PANES,
+            hover_f: Tween::linear(0.0),
+            closed_at: None,
+        });
         si
     }
 
@@ -286,6 +429,23 @@ impl Shell {
             chart: ChartState::default(),
             term: Term::boot(machine),
             rect: Rect::default(),
+            vis: Rect::default(),
+            vis_frame: u64::MAX,
+            title: String::new(),
+            pin: None,
+            class: CLS_M,
+            class_prev: CLS_M,
+            class_t: -10.0,
+            class_set: false,
+            cur_lead: [0.0; 2],
+            cur_tail: [0.0; 2],
+            cur_t: -1.0,
+            cur_jump: true,
+            menu: false,
+            pop: false,
+            sort: (0, false),
+            last_sel: None,
+            dots: Vec::new(),
         });
         id
     }
@@ -398,6 +558,57 @@ impl Shell {
         }
         self.focus = id;
         self.pane_mut(id).focus_f.set(1.0, now, dur::FOCUS);
+        // Draw and Fade restart their animation and jump (PAN-08)
+        if self.focus_mode == 1 || self.focus_mode == 2 {
+            self.ring_anim = Some((self.focus_mode, now));
+            self.ring_jump = true;
+        }
+    }
+
+    /// A quiet focus change (close, section close): the ring jumps (PAN-09).
+    pub fn set_focus_quiet(&mut self, id: Pid, now: f64) {
+        self.set_focus(id, now);
+        self.ring_jump = true;
+    }
+
+    /// PANES.md §3: the section machine has runs?
+    pub fn machine_has_runs(&self, m: usize) -> bool {
+        self.mach_runs.get(m).map(|x| x.0).unwrap_or(false)
+    }
+
+    /// The kind to make when `want` was asked for in section `sec`: `want` if allowed, else
+    /// a Terminal and the reason (the split keys' fallback).
+    pub fn fallback_kind(&self, want: Kind, sec: usize) -> (Kind, Option<&'static str>) {
+        match self.kind_allowed(want, sec) {
+            Ok(()) => (want, None),
+            Err(why) => (Kind::Term, Some(why)),
+        }
+    }
+
+    /// Close a Panes-view section: it shrinks to flex 0 and fades, then is dropped (SEC-05).
+    pub fn close_section(&mut self, si: usize, now: f64) -> Result<(), &'static str> {
+        let live = self.sections.iter().filter(|s| s.ws == WS_PANES && !s.removing).count();
+        if live < 2 {
+            return Err("Keep at least one section");
+        }
+        if self.zoom.map(|z| self.pane(z).sec == si).unwrap_or(false) {
+            self.unzoom_now();
+        }
+        {
+            let s = &mut self.sections[si];
+            s.removing = true;
+            s.closed_at = Some(now);
+            s.grow.set(0.0001, now, dur::SPLIT);
+            s.op = Tween { from: s.op.get(now), to: 0.0, start: now, dur: dur::CLOSE, linear: true };
+        }
+        let in_sec = self.try_pane(self.focus).map(|p| p.sec == si).unwrap_or(true);
+        if in_sec {
+            if let Some(r) = self.sections.iter().find(|s| s.ws == WS_PANES && !s.removing).map(|s| s.root) {
+                let f = self.first_pane(r);
+                self.set_focus_quiet(f, now);
+            }
+        }
+        Ok(())
     }
 
     /// Split pane `id` in `dir`, new pane of `kind` grows in from flex 0 and fades in.
@@ -456,7 +667,7 @@ impl Shell {
         };
         let near = self.first_pane(sib);
         let kind = self.pane(id).kind;
-        let title = kind.title().to_string();
+        let title = if self.pane(id).title.is_empty() { kind.title().to_string() } else { self.pane(id).title.clone() };
         let term = self.pane(id).term.clone();
         self.undo.push(Undo { kind, dir, near, at: now, term });
         {
@@ -466,7 +677,7 @@ impl Shell {
         }
         self.pane_mut(id).closing = Some(now);
         if self.focus == id {
-            self.set_focus(near, now);
+            self.set_focus_quiet(near, now);
         }
         Ok(title)
     }
@@ -515,8 +726,19 @@ impl Shell {
             return false;
         }
         let target = if self.try_pane(u.near).map(|p| p.closing.is_none() && self.section_visible(p.sec)).unwrap_or(false) { u.near } else { self.focus };
-        let pid = self.split(target, u.dir, u.kind, now);
-        self.pane_mut(pid).term = u.term;
+        let Some(sec) = self.try_pane(target).map(|p| p.sec) else { return false };
+        // the same check as the pickers: never reopen where the kind isn't supported
+        let (kind, why) = self.fallback_kind(u.kind, sec);
+        if let Some(why) = why {
+            self.pending_notice.push(format!("{} · reopened as a Terminal", why));
+        }
+        let pid = self.split(target, u.dir, kind, now);
+        let m = self.sections[sec].machine;
+        let p = self.pane_mut(pid);
+        p.term = u.term;
+        if p.term.machine != m {
+            p.term = Term::boot(m);
+        }
         true
     }
 
@@ -607,9 +829,21 @@ impl Shell {
                     self.panes_in(self.sections[si].root, &mut ids);
                     for id in ids {
                         let p = self.pane_mut(id);
+                        // terminals reboot with the new prompt; agent panes go back to a shell
                         p.term = Term::boot(m);
                         p.scroll = 0.0;
+                        p.pin = None;
+                        p.menu = false;
+                        p.cur_jump = true;
                     }
+                }
+            }
+        }
+        for s in self.sections.iter_mut() {
+            if let Some(t) = s.closed_at {
+                if now - t > dur::SPLIT as f64 + 0.02 {
+                    s.ws = WS_DEAD;
+                    s.closed_at = None;
                 }
             }
         }
@@ -626,6 +860,11 @@ impl Shell {
             || self.sections.iter().any(|s| s.grow.active(now) || s.op.active(now) || s.area_op.active(now) || s.swap.is_some())
             || self.zoom_t.active(now)
             || self.zoom_fade.active(now)
+            || self.following
+            || self.ring_op.active(now)
+            || self.ring_anim.map(|(m, t)| now - t < if m == 1 { dur::DRAW as f64 } else { dur::FOCUS as f64 }).unwrap_or(false)
+            || self.panes.iter().any(|p| now - p.class_t < dur::FAST as f64 || p.dots.iter().any(|d| d.active(now)))
+            || self.sections.iter().any(|s| s.hover_f.active(now) || s.closed_at.is_some())
     }
 }
 
@@ -648,7 +887,97 @@ impl CloneNow for Tween {
 impl Shell {
     /// PANES.md: may a pane of `kind` live in section `sec`? Err holds the reason shown
     /// in pickers (dimmed row).
-    pub fn kind_allowed(&self, _kind: Kind, _sec: usize) -> Result<(), &'static str> {
-        Ok(())
+    /// - session tabs: all kinds (a session always has a run and a machine);
+    /// - a Panes-view section: machine panes always, run panes only if its machine has runs;
+    /// - quick look: run panes only.
+    pub fn kind_allowed(&self, kind: Kind, sec: usize) -> Result<(), &'static str> {
+        let Some(s) = self.sections.get(sec) else { return Err("No such section") };
+        match s.ws {
+            WS_QL => {
+                if kind.is_run() {
+                    Ok(())
+                } else {
+                    Err("Quick look shows run panes only")
+                }
+            }
+            WS_PANES => {
+                if !kind.is_run() {
+                    return Ok(());
+                }
+                match self.mach_runs.get(s.machine) {
+                    Some((true, _)) => Ok(()),
+                    Some((false, why)) => Err(why),
+                    None => Err("This machine has no runs"),
+                }
+            }
+            WS_DEAD => Err("This section is closed"),
+            _ => Ok(()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn size_classes_and_dead_band() {
+        assert_eq!(size_class(359.0, 400.0, None), CLS_S);
+        assert_eq!(size_class(360.0, 220.0, None), CLS_M);
+        assert_eq!(size_class(900.0, 520.0, None), CLS_L);
+        assert_eq!(size_class(899.0, 600.0, None), CLS_M);
+        // S stays S until 24 px past the boundary
+        assert_eq!(size_class(370.0, 400.0, Some(CLS_S)), CLS_S);
+        assert_eq!(size_class(383.0, 400.0, Some(CLS_S)), CLS_S);
+        assert_eq!(size_class(384.0, 400.0, Some(CLS_S)), CLS_M);
+        // M stays M until 24 px below the boundary
+        assert_eq!(size_class(350.0, 400.0, Some(CLS_M)), CLS_M);
+        assert_eq!(size_class(336.0, 400.0, Some(CLS_M)), CLS_M);
+        assert_eq!(size_class(335.0, 400.0, Some(CLS_M)), CLS_S);
+        assert_eq!(size_class(500.0, 200.0, Some(CLS_M)), CLS_M);
+        assert_eq!(size_class(500.0, 195.0, Some(CLS_M)), CLS_S);
+        // M <-> L with the band on both edges
+        assert_eq!(size_class(910.0, 600.0, Some(CLS_M)), CLS_M);
+        assert_eq!(size_class(924.0, 544.0, Some(CLS_M)), CLS_L);
+        assert_eq!(size_class(890.0, 600.0, Some(CLS_L)), CLS_L);
+        assert_eq!(size_class(875.0, 600.0, Some(CLS_L)), CLS_M);
+        // a zoom can jump S -> L in one go
+        assert_eq!(size_class(1200.0, 800.0, Some(CLS_S)), CLS_L);
+        assert_eq!(size_class(200.0, 800.0, Some(CLS_L)), CLS_S);
+        assert!(is_tiny(199.0, 300.0) && is_tiny(300.0, 119.0) && !is_tiny(200.0, 120.0));
+    }
+
+    #[test]
+    fn kinds_allowed_per_place() {
+        let sh = Shell::new();
+        let ny = sh.sections.iter().position(|s| s.ws == WS_PANES && s.machine == 2).unwrap();
+        let ct = sh.sections.iter().position(|s| s.ws == WS_PANES && s.machine == 0).unwrap();
+        let ql = sh.ws_section(WS_QL);
+        let tab = sh.ws_section(2);
+        for k in [Kind::Health, Kind::Runs, Kind::Btop, Kind::Term] {
+            assert!(sh.kind_allowed(k, ny).is_ok());
+            assert!(sh.kind_allowed(k, ct).is_ok());
+            assert!(sh.kind_allowed(k, tab).is_ok());
+            assert!(sh.kind_allowed(k, ql).is_err());
+        }
+        for k in [Kind::Chart, Kind::Batch, Kind::State] {
+            assert_eq!(sh.kind_allowed(k, ny), Err("nyarlathotep has no runs"));
+            assert!(sh.kind_allowed(k, ct).is_ok());
+            assert!(sh.kind_allowed(k, tab).is_ok());
+            assert!(sh.kind_allowed(k, ql).is_ok());
+        }
+        assert_eq!(sh.fallback_kind(Kind::Chart, ny), (Kind::Term, Some("nyarlathotep has no runs")));
+        assert_eq!(sh.fallback_kind(Kind::Chart, ct), (Kind::Chart, None));
+    }
+
+    #[test]
+    fn close_section_keeps_one() {
+        let mut sh = Shell::new();
+        assert!(sh.close_section(0, 0.0).is_ok());
+        assert!(sh.close_section(1, 0.0).is_ok());
+        assert_eq!(sh.close_section(2, 0.0), Err("Keep at least one section"));
+        sh.update(1.0);
+        assert_eq!(sh.sections[0].ws, WS_DEAD);
+        assert_eq!(sh.pane(sh.focus).sec, 2);
     }
 }
