@@ -16,6 +16,8 @@ use web_time::Instant;
 /// Everything the palette, keys, menus and buttons can do.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
+    /// pin a run pane to (arm, seed) from "Pick a run ▾"
+    PinRun(crate::panes::PaneId, usize, usize),
     NewPane(Dir),
     NewPaneKind(Dir, usize),
     NewPaneOn(Dir, usize, usize),
@@ -86,9 +88,11 @@ pub struct PItem {
     pub mono: bool,
     pub detail: String,
     pub act: Act,
+    /// not allowed here (PANES.md §3): dimmed, can't be picked, `sub` says why
+    pub dis: bool,
 }
 fn it(icon: Icon, title: impl Into<String>, sub: impl Into<String>, mono: bool, detail: impl Into<String>, act: Act) -> PItem {
-    PItem { icon, title: title.into(), sub: sub.into(), mono, detail: detail.into(), act }
+    PItem { icon, title: title.into(), sub: sub.into(), mono, detail: detail.into(), act, dis: false }
 }
 
 pub struct Palette {
@@ -284,7 +288,14 @@ impl Shell {
                     .iter()
                     .enumerate()
                     .filter(|(_, k)| ok(k.1))
-                    .map(|(i, k)| it(k.2, k.1, k.3, false, format!("pane.open.{}", k.0), Act::NewPaneKind(*d, i)))
+                    .map(|(i, k)| {
+                        let mut x = it(k.2, k.1, k.3, false, format!("pane.open.{}", k.0), Act::NewPaneKind(*d, i));
+                        if let Err(why) = self.kind_allowed(pkind(i), self.panes.focus) {
+                            x.sub = why;
+                            x.dis = true;
+                        }
+                        x
+                    })
                     .collect(),
             ),
             Picker::NewPaneMachine(d, k) => {
@@ -434,7 +445,7 @@ impl Shell {
 
     pub fn pick(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         let items = self.pal_items().2;
-        let Some(a) = items.into_iter().nth(i).map(|x| x.act) else { return };
+        let Some(a) = items.into_iter().nth(i).filter(|x| !x.dis).map(|x| x.act) else { return };
         self.palette = None;
         self.input();
         self.exec(a, window, cx);
@@ -461,7 +472,8 @@ impl Shell {
                 .items_center()
                 .gap(px(10.))
                 .text_color(c(MUTE))
-                .when(i == sel, |d| d.bg(ca(FG, 0.11)))
+                .when(x.dis, |d| d.opacity(0.45))
+                .when(i == sel && !x.dis, |d| d.bg(ca(FG, 0.11)))
                 .on_mouse_move(cx.listener(move |s, _, _, cx| {
                     if let Some(p) = &mut s.palette {
                         if p.sel != i {
@@ -596,9 +608,23 @@ impl Shell {
                 }
             }
             Act::NewPaneOn(d, k, m) => self.new_pane_on(d, k, Some(m)),
-            Act::SplitRight if in_panes => self.split(Dir::Row, Kind::Chart),
-            Act::SplitDown if in_panes => self.split(Dir::Col, Kind::Term),
-            Act::SplitKind(k) if in_panes => self.split(Dir::Row, k),
+            Act::PinRun(p, a, s) => {
+                if let Some(p) = self.panes.panes.get_mut(&p) {
+                    p.pin = Some((a, s));
+                }
+                self.panes.sel = (a, s);
+            }
+            Act::SplitRight | Act::SplitDown | Act::SplitKind(_) if in_panes => {
+                let (d, k) = match a {
+                    Act::SplitRight => (Dir::Row, Kind::Chart),
+                    Act::SplitDown => (Dir::Col, Kind::Term),
+                    Act::SplitKind(k) => (Dir::Row, k),
+                    _ => unreachable!(),
+                };
+                if let Some(t) = self.split(d, k) {
+                    self.notice_api(Some(Icon::Term), t, Some("pane.split".into()), None, cx);
+                }
+            }
             Act::ClosePane if in_panes => self.close_focused(cx),
             Act::UndoClose if in_panes => {
                 self.panes.undo_close(now);

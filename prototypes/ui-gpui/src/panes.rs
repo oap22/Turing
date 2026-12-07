@@ -123,6 +123,8 @@ pub struct Pane {
     /// stagger-in progress when entering the Panes view
     pub stag: Anim,
     pub term: Term,
+    /// run panes with no Runs pane in their section: the run picked from "Pick a run ▾" (PANES.md §2)
+    pub pin: Option<(usize, usize)>,
 }
 
 pub struct Node {
@@ -265,6 +267,7 @@ impl Panes {
                 focus: Anim::new(0.0),
                 stag: Anim::new(1.0),
                 term: Term::boot(machine),
+                pin: None,
             },
         );
         id

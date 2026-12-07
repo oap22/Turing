@@ -166,6 +166,8 @@ pub fn run(series: Arc<Series>, out: PathBuf, view: &str, w: f32, h: f32) {
                 if !v.contains("focus=glide-mid") {
                     s.panes.ring_jump = true;
                 }
+                // size classes settle at once in a still shot (no crossfade in flight)
+                s.szs.borrow_mut().clear();
                 cx.notify();
                 window.refresh();
             })
@@ -338,6 +340,27 @@ fn v3_scene(s: &mut Shell, v: &str, old: Instant, window: &mut gpui::Window, cx:
             s.mbar_ins = std::array::from_fn(|_| crate::motion::Anim::new(-1.0));
             s.panes.ring_jump = true;
         }
+        if let Some(k) = w.strip_prefix("kind=") {
+            let kind = match k {
+                "batch" => Kind::Batch,
+                "state" => Kind::State,
+                "chart" => Kind::Chart,
+                "runs" => Kind::Runs,
+                "btop" => Kind::Btop,
+                "term" => Kind::Term,
+                _ => Kind::Health,
+            };
+            let f = s.panes.focus;
+            if let Some(p) = s.panes.panes.get_mut(&f) {
+                p.kind = kind;
+            }
+        }
+        if *w == "solo" {
+            s.panes.focus_machine(1, old);
+        }
+        if *w == "seeds" {
+            s.chart_seeds = true;
+        }
         if let Some(m) = w.strip_prefix("focus=") {
             s.settings.focus = m.into();
         }
@@ -374,4 +397,11 @@ fn v3_scene(s: &mut Shell, v: &str, old: Instant, window: &mut gpui::Window, cx:
     }
 }
 /// v3 shot scenes, stage 2 (needs last frame's bounds).
-fn v3_stage2(_s: &mut Shell, _v: &str, _window: &mut gpui::Window, _cx: &mut gpui::Context<Shell>) {}
+fn v3_stage2(s: &mut Shell, v: &str, _window: &mut gpui::Window, _cx: &mut gpui::Context<Shell>) {
+    let past = |ms: u64| Instant::now() - Duration::from_millis(ms);
+    if v.split('+').any(|w| w == "zoom") {
+        let f = s.panes.focus;
+        s.panes.set_focus(f, past(2000));
+        s.panes.toggle_zoom(past(2000));
+    }
+}

@@ -17,6 +17,7 @@ mod overlays;
 mod palette;
 mod panes;
 mod shell;
+mod sized;
 mod gen_data;
 mod settings;
 mod settings_view;

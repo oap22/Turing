@@ -85,7 +85,7 @@ pub fn stats(s: &Series, arm: usize) -> Stats {
     };
     Stats { d, m, lo, hi, verdict }
 }
-fn f3(v: f32) -> String {
+pub fn f3(v: f32) -> String {
     format!("{}{:.3}", if v >= 0.0 { "+" } else { "−" }, v.abs())
 }
 
@@ -231,8 +231,18 @@ impl Shell {
     /// The mockup's `quickLook()`: a floating Chart, opacity linear and scale .96 -> 1 (`float` 130).
     pub fn toggle_quick_look(&mut self) {
         let now = Instant::now();
-        if self.ql.is_none() {
-            self.ql = Some(self.panes.float_pane(Kind::Chart, 0));
+        // PANES.md: Ctrl+Y shows the focused run pane (its kind and run), else Chart
+        let f = self.panes.focus;
+        let (kind, run) = match self.panes.panes.get(&f) {
+            Some(p) if crate::sized::is_run_kind(p.kind) && !matches!(self.run_src(f), crate::sized::RunSrc::NoRuns(_) | crate::sized::RunSrc::Pick(_)) => (p.kind, self.run_src(f).run(self.panes.sel)),
+            _ => (Kind::Chart, None),
+        };
+        if !self.ql_open {
+            let id = *self.ql.get_or_insert_with(|| self.panes.float_pane(kind, 0));
+            if let Some(p) = self.panes.panes.get_mut(&id) {
+                p.kind = kind;
+                p.pin = run;
+            }
         }
         self.ql_open = !self.ql_open;
         let t = if self.ql_open { 1.0 } else { 0.0 };

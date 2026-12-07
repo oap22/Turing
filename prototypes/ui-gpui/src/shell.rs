@@ -42,6 +42,8 @@ pub enum BKey {
     Node(u32),
     /// a section's pane area
     Area(u32),
+    /// the zoomed pane's rect (drawn above its area)
+    Zoomed(PaneId),
     /// a section's machine chip
     Chip(u32),
 }
@@ -142,6 +144,15 @@ pub struct Shell {
     // ---- v3 chrome ----
     pub mbar_ins: [Anim; 4],
     pub ring: crate::chrome::Ring,
+    // ---- PANES.md ----
+    pub szs: RefCell<HashMap<PaneId, crate::sized::SzState>>,
+    pub sz_anim: std::cell::Cell<bool>,
+    pub batch_hover: Option<(usize, usize)>,
+    /// Runs at L: (column, descending)
+    pub runs_sort: (u8, bool),
+    pub runs_scroll: gpui::ScrollHandle,
+    pub state_pop: Option<PaneId>,
+    pub chart_seeds: bool,
 }
 
 impl Shell {
@@ -254,6 +265,13 @@ impl Shell {
             viewport: (1440.0, 900.0),
             mbar_ins: std::array::from_fn(|_| Anim::new(-1.0)),
             ring: Default::default(),
+            szs: Default::default(),
+            sz_anim: Default::default(),
+            batch_hover: None,
+            runs_sort: (0, false),
+            runs_scroll: gpui::ScrollHandle::new(),
+            state_pop: None,
+            chart_seeds: false,
         };
         data::set_mnames(&s.machines);
         s.apply_all(false, window);
@@ -295,9 +313,23 @@ impl Shell {
 
     // ---- pane actions (keys, tools, palette) ----
 
-    pub fn split(&mut self, dir: Dir, kind: Kind) {
+    /// Split the focused pane; a kind not allowed here falls back to Terminal (PANES.md §3).
+    /// Returns the fallback notice.
+    pub fn split(&mut self, dir: Dir, kind: Kind) -> Option<String> {
         let f = self.panes.focus;
-        self.panes.split(f, dir, kind, Instant::now());
+        self.split_pane(f, dir, kind)
+    }
+    pub fn split_pane(&mut self, f: PaneId, dir: Dir, kind: Kind) -> Option<String> {
+        match self.kind_allowed(kind, f) {
+            Ok(()) => {
+                self.panes.split(f, dir, kind, Instant::now());
+                None
+            }
+            Err(why) => {
+                self.panes.split(f, dir, Kind::Term, Instant::now());
+                Some(format!("{why} · opened a Terminal instead"))
+            }
+        }
     }
     pub fn close_focused(&mut self, cx: &mut Context<Self>) {
         let f = self.panes.focus;
@@ -766,6 +798,7 @@ impl Render for Shell {
             .children(self.render_tip(now, &mut animating))
             .children(self.render_overlay());
 
+        animating |= self.sz_anim.take();
         self.metrics.borrow_mut().frame_anim(animating);
         if animating {
             window.request_animation_frame();

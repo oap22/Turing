@@ -201,7 +201,8 @@ impl Shell {
                     .left(px(lerp(x0, 0.0, t)))
                     .top(px(lerp(y0, 0.0, t)))
                     .w(px(lerp(w0, w1, t)))
-                    .h(px(lerp(h0, h1, t)));
+                    .h(px(lerp(h0, h1, t)))
+                    .child(rec(&self.bounds, BKey::Zoomed(z.pane)));
                 area = area.child(pane);
             }
         }
@@ -316,7 +317,7 @@ impl Shell {
         let (mx, my) = slot.map(|b| (f32::from(b.size.width) * (1.0 - sc) / 2.0, f32::from(b.size.height) * (1.0 - sc) / 2.0)).unwrap_or((0.0, 0.0));
         let dim = lerp(self.settings.inactive, 1.0, f);
         let gname = SharedString::from(format!("pane{id}"));
-        let title = crate::panes::pane_title(p, self.panes.sel);
+        let title = self.run_title(id, p.kind).unwrap_or_else(|| crate::panes::pane_title(p, self.panes.sel));
         let kind_icon = match p.kind {
             Kind::Health => Icon::Gauge,
             Kind::Btop | Kind::Term => Icon::Term,
@@ -346,7 +347,9 @@ impl Shell {
                         "btop" | "health" => s.toggle_btop(id),
                         "sr" => {
                             let k = if s.panes.panes.get(&id).is_some_and(|p| p.kind == Kind::Health) { Kind::Runs } else { Kind::Chart };
-                            s.panes.split(id, crate::panes::Dir::Row, k, now);
+                            if let Some(t) = s.split_pane(id, crate::panes::Dir::Row, k) {
+                                s.notice_api(Some(Icon::Term), t, Some("pane.split".into()), None, cx);
+                            }
                         }
                         "sd" => {
                             s.panes.split(id, crate::panes::Dir::Col, Kind::Term, now);
@@ -369,7 +372,8 @@ impl Shell {
             };
             self.tipped(el, &format!("{key}-{id}"), t, k.map(crate::palette::keys), cx)
         };
-        let mut tools = div().ml_auto().flex().gap(px(1.)).opacity(0.).group_hover(gname.clone(), |s| s.opacity(1.));
+        // absolute, so hidden tools never take the title's width (a tiny pane keeps its title)
+        let mut tools = div().absolute().right(px(6.)).top(px(5.)).pl(px(6.)).rounded(px(7.)).bg(mix(BG, PANE, 0.7 + 0.3 * f)).flex().gap(px(1.)).opacity(0.).group_hover(gname.clone(), |s| s.opacity(1.));
         match p.kind {
             Kind::Health => tools = tools.child(tool("btop", Icon::Term, cx)),
             Kind::Btop => tools = tools.child(tool("health", Icon::Gauge, cx)),
@@ -379,6 +383,7 @@ impl Shell {
             tools = tools.child(tool("sr", Icon::Cols, cx)).child(tool("sd", Icon::Rows, cx)).child(tool("z", Icon::Max, cx)).child(tool("c", Icon::X, cx));
         }
         let bar = div()
+            .relative()
             .h(px(32.))
             .flex_none()
             .flex()

@@ -158,7 +158,8 @@ impl Shell {
     /// The focus ring overlay (PAN-07..09): a 1.5 px `focus` stroke, radius 12, following the pane.
     pub fn render_ring(&mut self, now: Instant, animating: &mut bool) -> Option<AnyElement> {
         let f = self.panes.focus;
-        let target = self.bounds.borrow().get(&BKey::Slot(f)).copied();
+        let zoomed = self.panes.zoom.as_ref().is_some_and(|z| z.pane == f);
+        let target = self.bounds.borrow().get(&if zoomed { BKey::Zoomed(f) } else { BKey::Slot(f) }).copied();
         let visible = self.onb.is_none()
             && self.ex.is_none()
             && match self.view {

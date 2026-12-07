@@ -42,6 +42,8 @@ pub enum MenuKind {
     Section(usize),
     AddSection,
     MbarAdd,
+    /// a run pane's "Pick a run ▾"
+    PickRun(crate::panes::PaneId),
 }
 pub enum Anchor {
     Hit(String),
@@ -289,6 +291,18 @@ impl Shell {
 
     fn menu_items(&self, kind: MenuKind) -> Vec<(Icon, String, String, bool, crate::palette::Act)> {
         use crate::palette::{Act, Picker};
+        if let MenuKind::PickRun(id) = kind {
+            let m = self.panes.section_of(id).map(|s| self.panes.sections[s].machine).unwrap_or(0);
+            return self.runs[m]
+                .iter()
+                .enumerate()
+                // rosie's runs have no curves in the mock data: they borrow mem-carry's series
+                .map(|(i, r)| {
+                    let (a, s) = r.arm.unwrap_or((1 + i % 2, i % crate::chart::SEEDS));
+                    (Icon::Chart, r.name.clone(), format!("{:.3} · {:.0}% done", r.value, r.progress * 100.), false, Act::PinRun(id, a, s))
+                })
+                .collect();
+        }
         let mut v: Vec<(Icon, String, String, bool, Act)> = self
             .machines
             .iter()
@@ -298,6 +312,7 @@ impl Shell {
                     MenuKind::Section(sec) => Act::SetSectionMachine(sec, i),
                     MenuKind::AddSection => Act::AddSection(i),
                     MenuKind::MbarAdd => Act::Machine(i + 1),
+                    MenuKind::PickRun(_) => unreachable!(),
                 };
                 (m.icon, m.name.to_string(), m.sub.to_string(), true, act)
             })
@@ -344,7 +359,7 @@ impl Shell {
             *animating = true;
         }
         let e = ease(p);
-        let sep_at = self.machines.len();
+        let sep_at = if matches!(m.kind, MenuKind::PickRun(_)) { usize::MAX } else { self.machines.len() };
         let mut list = div().flex().flex_col();
         for (i, (ic, title, sub, dot, act)) in items.into_iter().enumerate() {
             if i == sep_at {

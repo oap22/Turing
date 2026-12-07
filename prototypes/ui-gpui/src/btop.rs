@@ -104,10 +104,17 @@ fn sel_bg() -> u32 {
     (m(16) << 16) | (m(8) << 8) | m(0)
 }
 
-pub fn lines(m: &Machine, net: &[f32], w_px: f32, h_px: f32) -> Vec<Line> {
-    let w = (((w_px - 24.0) / CW).floor() as usize).max(40);
-    let hh = (((h_px - 10.0) / LH).floor() as usize).max(14);
-    let g = ((hh as isize - 14) / 2).clamp(2, 5) as usize;
+/// PANES.md: S is the cpu box only, M the mockup, L all boxes with a taller cpu history
+/// and more proc rows. The font never scales.
+pub fn lines(m: &Machine, net: &[f32], w_px: f32, h_px: f32, sz: crate::sized::Sz) -> Vec<Line> {
+    use crate::sized::Sz;
+    let w = (((w_px - 24.0) / CW).floor() as usize).max(if sz == Sz::S { 24 } else { 40 });
+    let hh = (((h_px - 10.0) / LH).floor() as usize).max(if sz == Sz::S { 4 } else { 14 });
+    let g = match sz {
+        Sz::S => hh.saturating_sub(2).clamp(1, 12),
+        Sz::M => ((hh as isize - 14) / 2).clamp(2, 5) as usize,
+        Sz::L => ((hh as isize - 14) / 2).clamp(4, 10) as usize,
+    };
     let side = w >= 56;
     let gw = w - 2 - if side { 23 } else { 0 };
     let hist: Vec<f32> = m.hist[0].iter().copied().collect();
@@ -126,6 +133,11 @@ pub fn lines(m: &Machine, net: &[f32], w_px: f32, h_px: f32) -> Vec<Line> {
         .collect();
     let cpu_lines = gl.into_iter().enumerate().map(|(i, l)| if side { cat(cat(l, vec![f(" ")]), st.get(i).cloned().unwrap_or_default()) } else { l }).collect();
     let cpu = bx("¹", "cpu", 2, w, cpu_lines, vec![a(2, "┤"), f("1000ms"), a(2, "├")]);
+    if sz == Sz::S {
+        let mut out = cpu;
+        out.truncate(hh);
+        return out;
+    }
 
     let w1 = w / 2;
     let w2 = w - w1;
@@ -173,6 +185,11 @@ pub fn lines(m: &Machine, net: &[f32], w_px: f32, h_px: f32) -> Vec<Line> {
     rows.push((880, "sshd".into(), "sshd: owen [priv]".into(), 0.1));
     rows.push((2210, "zsh".into(), "-zsh".into(), 0.0));
     rows.push((1, "systemd".into(), "/sbin/init splash".into(), 0.0));
+    if sz == Sz::L {
+        for (pid, p, c, u) in [(412, "systemd-journal", "/lib/systemd/systemd-journald", 0.0), (733, "cron", "/usr/sbin/cron -f", 0.0), (2981, "tmux: server", "tmux new -s gpui-serve", 0.1), (3120, "python3", "-m http.server 8093", 0.0), (655, "dbus-daemon", "--system --address=systemd:", 0.0), (1188, "containerd", "/usr/bin/containerd", 0.2), (2440, "node", "vite --port 5173", 0.3)] {
+            rows.push((pid, p.into(), c.into(), u));
+        }
+    }
     let cw = (w as isize - 32).max(6) as usize;
     let prows = (hh as isize - (g as isize + 2) - 6 - 3).max(1) as usize;
     let mut pl = vec![vec![f(format!("{}{}{}{}", pad_end(" Pid", 8), pad_end("Program", 12), pad_end("Command", cw), pad_start("Cpu%", 7)))]];

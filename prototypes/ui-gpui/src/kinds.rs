@@ -8,24 +8,9 @@ use crate::widgets::{ring, sparkline, styled_line};
 use gpui::{AnyElement, Context, FontWeight, MouseButton, SharedString, div, prelude::*, px, relative};
 
 impl Shell {
-    pub(crate) fn render_kind(&self, id: PaneId, focused: bool, cx: &mut Context<Self>) -> AnyElement {
-        let p = &self.panes.panes[&id];
-        let body = self.bounds.borrow().get(&BKey::Body(id)).copied();
-        let (w, h) = body.map(|b| (f32::from(b.size.width), f32::from(b.size.height))).unwrap_or((400.0, 300.0));
-        match p.kind {
-            Kind::Health => self.render_health(p.machine, w).into_any_element(),
-            Kind::Runs => self.render_runs(id, p.machine, cx),
-            Kind::Chart => self.render_chart(id, cx).into_any_element(),
-            Kind::Btop => self.render_btop(p.machine, w, h),
-            Kind::Term => self.render_term(id, focused, h),
-            Kind::State => self.render_state(cx),
-            Kind::Batch => self.render_batch(),
-        }
-    }
-
     /// The mockup's `drawHealth` (hero ring + 3 rows, top jobs, footer). Below 330 px wide the
     /// ring hides and its metric becomes the first row, like the mockup's container query.
-    fn render_health(&self, machine: usize, w: f32) -> impl IntoElement {
+    pub(crate) fn render_health(&self, machine: usize, w: f32) -> impl IntoElement {
         let m = &self.machines[machine];
         let wide = w > 330.0;
         let h0 = &m.m[0];
@@ -168,7 +153,7 @@ impl Shell {
     }
 
     /// The mockup's `drawRuns`. Clicking a cthulhu row selects that arm and seed; the Chart follows.
-    fn render_runs(&self, id: PaneId, machine: usize, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_runs(&self, id: PaneId, machine: usize, cx: &mut Context<Self>) -> AnyElement {
         let rows = &self.runs[machine];
         if rows.is_empty() {
             return div()
@@ -230,11 +215,11 @@ impl Shell {
             .into_any_element()
     }
 
-    fn render_btop(&self, machine: usize, w: f32, h: f32) -> AnyElement {
+    pub(crate) fn render_btop(&self, machine: usize, w: f32, h: f32, sz: crate::sized::Sz) -> AnyElement {
         if w < 160.0 {
             return div().into_any_element();
         }
-        let lines = crate::btop::lines(&self.machines[machine], &self.net[machine], w, h);
+        let lines = crate::btop::lines(&self.machines[machine], &self.net[machine], w, h, sz);
         div()
             .absolute()
             .size_full()
@@ -253,7 +238,7 @@ impl Shell {
 
     /// Fake shell (the mockup's `termBoot`/`termKey`): echo when focused, canned replies on Enter,
     /// block cursor that turns hollow when the pane loses focus.
-    fn render_term(&self, id: PaneId, focused: bool, h: f32) -> AnyElement {
+    pub(crate) fn render_term(&self, id: PaneId, focused: bool, h: f32) -> AnyElement {
         let p = &self.panes.panes[&id];
         const LH: f32 = 18.1; // 12.5 px * 1.45
         let fit = (((h - 12.0) / LH).floor() as usize).max(1);

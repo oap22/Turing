@@ -6,15 +6,23 @@
 use crate::chart;
 use crate::panes::PaneId;
 use crate::shell::{ChartCache, PLOT_B, PLOT_L, PLOT_R, PLOT_T, Shell};
+use crate::sized::Sz;
 use crate::theme::*;
 use crate::widgets::stroke_round;
 use gpui::{AnyElement, Bounds, Context, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, PathBuilder, ScrollEvent, SharedString, canvas, div, fill, point, prelude::*, px, size};
 
 impl Shell {
-    pub(crate) fn render_chart(&self, id: PaneId, cx: &mut Context<Self>) -> impl IntoElement {
+    /// PANES.md: S is lines and bands with end values; M the v2 chart; L adds a legend with a
+    /// seeds toggle, a readout table under the plot and more ticks.
+    pub(crate) fn render_chart(&self, id: PaneId, sz: Sz, run: (usize, usize), cx: &mut Context<Self>) -> AnyElement {
         let series = self.series.clone();
         let v = self.chart.view;
-        let arms = [0usize, self.panes.sel.0.max(1)];
+        let arms = [0usize, run.0.max(1)];
+        let small = sz == Sz::S;
+        let large = sz == Sz::L;
+        let seeds_on = large && self.chart_seeds;
+        let (pl, pr, pt, pb) = if small { (8., 60., 10., 8.) } else { (PLOT_L, PLOT_R, PLOT_T, PLOT_B) };
+        let ny = if large { 6 } else { 3 };
         let cache_cell = self.cache.clone();
         let hover = self.chart.hover.filter(|h| h.0 == id).map(|h| h.1);
         let cache = self.cache.borrow();
@@ -24,20 +32,35 @@ impl Shell {
         let (w, hgt) = (f32::from(cc.plot.size.width), f32::from(cc.plot.size.height));
         let mono = |s: String, col: u32| div().font_family(MONO).text_size(px(11.)).text_color(c(col)).child(s);
         let mut labels: Vec<AnyElement> = vec![];
-        if w > 10.0 {
-            let step = chart::nice_step(v.span(), 5.0);
+        if w > 10.0 && small {
+            // S: one value label at the end of each line
+            let mut ys = [cc.end_y[0].unwrap_or(0.0), cc.end_y[1].unwrap_or(0.0)];
+            if (ys[0] - ys[1]).abs() < 16.0 {
+                let mid = (ys[0] + ys[1]) / 2.0;
+                let up = if ys[1] < ys[0] { 1 } else { 0 };
+                ys[up] = mid - 8.0;
+                ys[1 - up] = mid + 8.0;
+            }
+            for k in 0..2 {
+                if cc.end_y[k].is_some() {
+                    labels.push(div().absolute().right(px(4.)).top(px(pt + ys[k] - 8.)).child(mono(format!("{:.3}", cc.end_v[k]), ARM_COL[k])).into_any_element());
+                }
+            }
+        }
+        if w > 10.0 && !small {
+            let step = chart::nice_step(v.span(), if large { 10.0 } else { 5.0 });
             let mut x = (v.x0 / step).ceil() * step;
             while x <= v.x1 {
                 let fx = ((x - v.x0) / v.span()) as f32 * w;
-                labels.push(div().absolute().left(px(PLOT_L + fx - 30.)).bottom(px(4.)).w(px(60.)).flex().justify_center().child(mono(chart::fmt_count(x), MUTE)).into_any_element());
+                labels.push(div().absolute().left(px(pl + fx - 30.)).bottom(px(4.)).w(px(60.)).flex().justify_center().child(mono(chart::fmt_count(x), MUTE)).into_any_element());
                 x += step;
             }
             let (lo, hi) = cc.y_range;
             if hi > lo {
-                for i in 0..=3 {
-                    let y = lo + (hi - lo) * i as f32 / 3.0;
-                    let fy = (1.0 - i as f32 / 3.0) * hgt;
-                    labels.push(div().absolute().left(px(0.)).top(px(PLOT_T + fy - 7.)).w(px(PLOT_L - 8.)).flex().justify_end().child(mono(format!("{:.2}", y), MUTE)).into_any_element());
+                for i in 0..=ny {
+                    let y = lo + (hi - lo) * i as f32 / ny as f32;
+                    let fy = (1.0 - i as f32 / ny as f32) * hgt;
+                    labels.push(div().absolute().left(px(0.)).top(px(pt + fy - 7.)).w(px(pl - 8.)).flex().justify_end().child(mono(format!("{:.2}", y), MUTE)).into_any_element());
                 }
             }
             // arm names at the right end of each line, nudged apart if they collide
@@ -55,8 +78,8 @@ impl Shell {
                 labels.push(
                     div()
                         .absolute()
-                        .right(px(PLOT_R + 2.))
-                        .top(px(PLOT_T + ys[k] - 22.))
+                        .right(px(pr + 2.))
+                        .top(px(pt + ys[k] - 22.))
                         .text_size(px(12.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(c(ARM_COL[k]))
@@ -76,7 +99,7 @@ impl Shell {
             labels.push(
                 div()
                     .absolute()
-                    .left(px(PLOT_L))
+                    .left(px(pl))
                     .top(px(2.))
                     .flex()
                     .gap(px(14.))
@@ -87,11 +110,100 @@ impl Shell {
                     .into_any_element(),
             );
         }
+        // L: the readout table, at the cursor's step (or the view's end)
+        let table = large.then(|| {
+            let step_at = cc.hover.map(|h| h.0).unwrap_or(v.x1);
+            let win = (v.span() / w.max(1.0) as f64 * 2.0).max(1.0);
+            let row = |name: String, col: u32, cells: [String; 4], head: bool| {
+                let cell = |t: String| div().w(px(92.)).flex().justify_end().font_family(MONO).text_size(px(if head { 11. } else { 12. })).child(t);
+                div()
+                    .h(px(24.))
+                    .flex()
+                    .items_center()
+                    .text_color(c(if head { MUTE } else { FG }))
+                    .when(head, |d| d.font_weight(FontWeight::SEMIBOLD))
+                    .child(div().w(px(120.)).flex().items_center().gap(px(8.)).when(!head, |d| d.child(div().size(px(8.)).rounded(px(4.)).bg(c(col)))).child(name))
+                    .children(cells.map(cell))
+            };
+            let mut t = div()
+                .flex_none()
+                .mx(px(pl))
+                .mb(px(8.))
+                .pt(px(6.))
+                .border_t_1()
+                .border_color(c(LINE))
+                .flex()
+                .flex_col()
+                .child(row(format!("at {}", chart::fmt_count(step_at.round())), MUTE, ["MEAN".into(), "MIN".into(), "MAX".into(), "Δ".into()], true));
+            let mut base = None;
+            for k in 0..2 {
+                let arm = arms[k];
+                let b = (step_at as usize).min(chart::LEN[arm]);
+                if (step_at as usize) > chart::LEN[arm] + win as usize {
+                    t = t.child(row(chart::ARMS[arm].into(), ARM_COL[k], ["—".into(), "—".into(), "—".into(), "not there yet".into()], false));
+                    continue;
+                }
+                let a = b.saturating_sub(win as usize);
+                let ys: Vec<f32> = (0..chart::SEEDS).map(|s| series.mean(arm, s, a, b.max(a + 1))).collect();
+                let m = ys.iter().sum::<f32>() / ys.len() as f32;
+                let (mn, mx) = ys.iter().fold((f32::MAX, f32::MIN), |a, v| (a.0.min(*v), a.1.max(*v)));
+                let d = match base {
+                    None => {
+                        base = Some(m);
+                        "—".to_string()
+                    }
+                    Some(b0) => format!("{}{:.3}", if m >= b0 { "+" } else { "−" }, (m - b0).abs()),
+                };
+                t = t.child(row(chart::ARMS[arm].into(), ARM_COL[k], [format!("{m:.3}"), format!("{mn:.3}"), format!("{mx:.3}"), d], false));
+            }
+            t
+        });
+        let legend = large.then(|| {
+            let on = self.chart_seeds;
+            div()
+                .flex_none()
+                .h(px(28.))
+                .mx(px(pl))
+                .flex()
+                .items_center()
+                .gap(px(16.))
+                .children((0..2).map(|k| div().flex().items_center().gap(px(6.)).child(div().w(px(14.)).h(px(3.)).rounded(px(2.)).bg(c(ARM_COL[k])))
+                    .child(div().text_size(px(12.)).child(chart::ARMS[arms[k]]))))
+                .child(div().flex_1())
+                .child(
+                    div()
+                        .id(SharedString::from(format!("seeds-{id}")))
+                        .h(px(24.))
+                        .px(px(10.))
+                        .rounded(px(7.))
+                        .border_1()
+                        .border_color(c(LINE))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .text_size(px(12.))
+                        .cursor_pointer()
+                        .when(on, |d| d.bg(ca(FG, 0.1)))
+                        .hover(|s| s.bg(ca(FG, 0.06)))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|s, _, _, cx| {
+                                cx.stop_propagation();
+                                s.input();
+                                s.chart_seeds = !s.chart_seeds;
+                                cx.notify();
+                            }),
+                        )
+                        .child(div().size(px(8.)).rounded(px(2.)).border_1().border_color(c(MUTE)).when(on, |d| d.bg(c(FG))))
+                        .child("seeds"),
+                )
+        });
         drop(cache);
-        div()
+        let plot_el = div()
             .id(SharedString::from(format!("chart-body-{id}")))
-            .absolute()
-            .size_full()
+            .relative()
+            .flex_1()
+            .min_h(px(0.))
             .cursor_crosshair()
             .on_mouse_down(
                 MouseButton::Left,
@@ -141,8 +253,8 @@ impl Shell {
                     move |bounds, _, _| bounds,
                     move |bounds, _, window, _| {
                         let plot = Bounds {
-                            origin: point(bounds.origin.x + px(PLOT_L), bounds.origin.y + px(PLOT_T)),
-                            size: size(bounds.size.width - px(PLOT_L + PLOT_R), bounds.size.height - px(PLOT_T + PLOT_B)),
+                            origin: point(bounds.origin.x + px(pl), bounds.origin.y + px(pt)),
+                            size: size(bounds.size.width - px(pl + pr), bounds.size.height - px(pt + pb)),
                         };
                         let mut cache = cache_cell.borrow_mut();
                         let cc = cache.entry(id).or_default();
@@ -159,14 +271,40 @@ impl Shell {
                         let (lo, hi) = (lo - pad, hi + pad);
                         cc.y_range = (lo, hi);
                         let ymap = |y: f32| oy + (1.0 - (y - lo) / (hi - lo)) * ph;
-                        for i in 0..=3 {
-                            let py = (oy + ph * i as f32 / 3.0).round();
+                        for i in 0..=ny {
+                            if small {
+                                break;
+                            }
+                            let py = (oy + ph * i as f32 / ny as f32).round();
                             window.paint_quad(fill(Bounds { origin: point(px(ox), px(py)), size: size(plot.size.width, px(1.)) }, ca(LINE, 0.7)));
                         }
                         let cols = &cc.cols;
                         let xs = |i: usize| ox + i as f32 + 0.5;
                         let nv = |k: usize| cols.iter().take_while(|c| c.arm[k].is_some()).count();
                         window.with_content_mask(Some(gpui::ContentMask { bounds: plot }), |window| {
+                            if seeds_on {
+                                // each seed as a thin line (column means straight from the prefix sums)
+                                for k in 0..2 {
+                                    let arm = arms[k];
+                                    for seed in 0..chart::SEEDS {
+                                        let mut pb = stroke_round(1.0);
+                                        let mut started = false;
+                                        for i in 0..pw {
+                                            let a = v.x0 + i as f64 * v.span() / pw as f64;
+                                            let b = a + v.span() / pw as f64;
+                                            if a as usize >= chart::LEN[arm] {
+                                                break;
+                                            }
+                                            let y = series.mean(arm, seed, a as usize, (b as usize).max(a as usize + 1));
+                                            let p = point(px(xs(i)), px(ymap(y)));
+                                            if started { pb.line_to(p) } else { pb.move_to(p); started = true }
+                                        }
+                                        if let Ok(path) = pb.build() {
+                                            window.paint_path(path, ca(ARM_COL[k], 0.45));
+                                        }
+                                    }
+                                }
+                            }
                             for k in 0..2 {
                                 let n = nv(k);
                                 if n < 2 {
@@ -234,6 +372,7 @@ impl Shell {
                 )
                 .size_full(),
             )
-            .children(labels)
+            .children(labels);
+        div().absolute().size_full().flex().flex_col().children(legend).child(plot_el).children(table).into_any_element()
     }
 }

@@ -229,6 +229,7 @@ pub fn loc() -> usize {
         include_str!("settings_view.rs"),
         include_str!("shell.rs"),
         include_str!("shot.rs"),
+        include_str!("sized.rs"),
         include_str!("theme.rs"),
         include_str!("view_board.rs"),
         include_str!("view_chart.rs"),
