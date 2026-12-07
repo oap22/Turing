@@ -11,6 +11,8 @@ web-time = "1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 png = "0.18"
+# offscreen screenshots only (`--features shots`): renders with wgpu, here on lavapipe (CPU)
+egui_kittest = { version = "0.38", features = ["wgpu", "eframe"], optional = true }
 env_logger = { version = "0.11", default-features = false, features = ["auto-color"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -23,6 +25,9 @@ windows-sys = { version = "0.61", features = ["Win32_System_ProcessStatus", "Win
 wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlCanvasElement", "console"] }
 log = "0.4"
+
+[features]
+shots = ["dep:egui_kittest"]
 
 [profile.release]
 opt-level = 3

@@ -4,6 +4,12 @@ mod anim;
 mod app;
 mod bench;
 mod chart;
+mod kinds;
+mod model;
+mod panes;
+mod theme;
+#[cfg(feature = "shots")]
+mod shots;
 
 pub use bench::FrameRec as FrameRecT;
 
@@ -11,6 +17,15 @@ pub use bench::FrameRec as FrameRecT;
 fn main() -> eframe::Result {
     env_logger::init();
     let args = app::Args::parse(std::env::args().collect());
+    #[cfg(feature = "shots")]
+    if args.offscreen {
+        if args.selftest {
+            shots::selftest(args);
+            return Ok(());
+        }
+        shots::run(args);
+        return Ok(());
+    }
     let renderer = match args.renderer.as_str() {
         "wgpu" => eframe::Renderer::Wgpu,
         _ => eframe::Renderer::Glow,

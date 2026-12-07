@@ -5,61 +5,18 @@
 
 use crate::anim::{Tween, cubic_bezier, ease, lerp};
 use crate::chart::{self, Series};
+use crate::panes::{NoticeReq, Panes};
+use crate::theme::*;
 use egui::emath::{Rot2, TSTransform};
 use egui::epaint::{ClippedShape, Primitive, RectShape, Shadow};
-use egui::text::LayoutJob;
 use egui::{
-    Align2, Color32, CornerRadius, Event, FontFamily, FontId, Galley, Id, Key, LayerId, Mesh, Order, Painter, Pos2,
-    Rect, Sense, Shape, Stroke, StrokeKind, TextFormat, Vec2, pos2, vec2,
+    Align2, Color32, CornerRadius, Event, FontFamily, Galley, Id, Key, LayerId, Order, Painter, Pos2,
+    Rect, Sense, Shape, Stroke, StrokeKind, Vec2, pos2, vec2,
 };
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use web_time::Instant;
 
-// ---------- theme (Kanagawa Dragon, from the mockup's computed CSS) ----------
-const BG: Color32 = Color32::from_rgb(0x0e, 0x0d, 0x0d);
-const SIDE: Color32 = Color32::from_rgb(0x11, 0x0f, 0x0f);
-const PANE: Color32 = Color32::from_rgb(0x1e, 0x1c, 0x1c);
-const LINE: Color32 = Color32::from_rgb(0x2f, 0x2d, 0x2d);
-const FG: Color32 = Color32::from_rgb(0xc5, 0xc9, 0xc5);
-const MUTE: Color32 = Color32::from_rgb(0x83, 0x86, 0x83);
-const FOCUS: Color32 = Color32::from_rgb(0xc8, 0xc0, 0x93);
-const OK: Color32 = Color32::from_rgb(0x8a, 0x9a, 0x7b);
-const RUN: Color32 = Color32::from_rgb(0xc4, 0xb2, 0x8a);
-const BAD: Color32 = Color32::from_rgb(0xc4, 0x74, 0x6e);
-const WAIT: Color32 = Color32::from_rgb(0x8b, 0xa4, 0xb0);
-const SERIES: [Color32; 6] = [
-    Color32::from_rgb(0x8b, 0xa4, 0xb0),
-    Color32::from_rgb(0xc4, 0xb2, 0x8a),
-    Color32::from_rgb(0xa2, 0x92, 0xa3),
-    Color32::from_rgb(0x8e, 0xa4, 0xa2),
-    Color32::from_rgb(0x8a, 0x9a, 0x7b),
-    Color32::from_rgb(0xc4, 0x74, 0x6e),
-];
-
-fn alpha(c: Color32, a: f32) -> Color32 {
-    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (a * 255.0).round() as u8)
-}
-fn h(p: f32) -> Color32 {
-    alpha(FG, p / 100.0)
-}
-
-fn f(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Proportional)
-}
-fn fm(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name("med".into()))
-}
-fn mono(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Monospace)
-}
-
-// mockup durations (ms -> s)
-const T_FAST: f64 = 0.160;
-const T_FOCUS: f64 = 0.120;
-const T_PAL: f64 = 0.100;
-const T_VIEW: f64 = 0.220;
-const T_EXPAND: f64 = 0.480;
 
 pub fn install_fonts(ctx: &egui::Context) {
     use egui::{FontData, FontDefinitions};
@@ -93,11 +50,15 @@ pub struct Args {
     pub renderer: String,
     pub shot_frames: u64,
     pub shot_at: Option<f64>,
+    pub scene: Option<String>,
+    pub offscreen: bool,
+    pub selftest: bool,
+    pub ppp: f32,
 }
 
 impl Args {
     pub fn parse(v: Vec<String>) -> Self {
-        let mut a = Args { renderer: "glow".into(), shot_frames: 90, ..Default::default() };
+        let mut a = Args { renderer: "glow".into(), shot_frames: 90, ppp: 1.0, ..Default::default() };
         let mut it = v.into_iter().skip(1);
         while let Some(s) = it.next() {
             match s.as_str() {
@@ -109,6 +70,10 @@ impl Args {
                 "--no-vsync" => a.no_vsync = true,
                 "--renderer" => a.renderer = it.next().unwrap_or_else(|| "glow".into()),
                 "--shot-at" => a.shot_at = it.next().and_then(|x| x.parse().ok()),
+                "--scene" => a.scene = it.next(),
+                "--offscreen" => a.offscreen = true,
+                "--selftest" => a.selftest = true,
+                "--ppp" => a.ppp = it.next().and_then(|x| x.parse().ok()).unwrap_or(1.0),
                 "--shot-frames" => a.shot_frames = it.next().and_then(|x| x.parse().ok()).unwrap_or(90),
                 _ => eprintln!("unknown arg {s}"),
             }
@@ -269,6 +234,8 @@ struct Notice {
     t0: f64,
     ttl: f64,
     undo: bool,
+    /// "Closed X · Undo" for a pane (undo close) rather than a board card
+    pane_undo: bool,
     check: bool,
 }
 
@@ -283,6 +250,14 @@ enum Cmd {
     FocusNext,
     PanBench,
     Undo,
+    SplitR,
+    SplitD,
+    Close,
+    UndoClose,
+    Zoom,
+    Btop,
+    Machine(usize),
+    ResetPanes,
 }
 const CMDS: &[(&str, &str, &str, Cmd)] = &[
     ("Switch to Panes", "view.panes", "Ctrl 1", Cmd::Panes),
@@ -290,9 +265,20 @@ const CMDS: &[(&str, &str, &str, Cmd)] = &[
     ("Toggle perf overlay", "perf.overlay", "F12", Cmd::Overlay),
     ("Reset board", "board.reset", "", Cmd::ResetBoard),
     ("Reset chart view", "chart.reset", "Double-click", Cmd::ResetChart),
-    ("Focus next pane", "pane.focus.next", "Ctrl Alt →", Cmd::FocusNext),
+    ("Focus next pane", "pane.focus.next", "Ctrl →", Cmd::FocusNext),
     ("Run chart pan benchmark", "bench.chart.pan", "", Cmd::PanBench),
     ("Undo delete", "board.undo", "Ctrl Z", Cmd::Undo),
+    ("Split right", "pane.split.right", "Ctrl D", Cmd::SplitR),
+    ("Split down", "pane.split.down", "Ctrl Shift D", Cmd::SplitD),
+    ("Close pane", "pane.close", "Ctrl W", Cmd::Close),
+    ("Undo close pane", "pane.undo_close", "Ctrl Shift T", Cmd::UndoClose),
+    ("Zoom pane", "pane.zoom", "Ctrl Shift ↵", Cmd::Zoom),
+    ("Open btop / back to Health", "pane.morph", "", Cmd::Btop),
+    ("Show all machines", "machines.all", "Alt 1", Cmd::Machine(0)),
+    ("Focus cthulhu", "machines.focus cthulhu", "Alt 2", Cmd::Machine(1)),
+    ("Focus rosie", "machines.focus rosie", "Alt 3", Cmd::Machine(2)),
+    ("Focus nyarlathotep", "machines.focus nyarlathotep", "Alt 4", Cmd::Machine(3)),
+    ("Reset panes", "panes.reset", "", Cmd::ResetPanes),
 ];
 
 fn fuzzy(q: &str, s: &str) -> Option<i32> {
@@ -317,18 +303,16 @@ pub struct App {
     agents: bool,
     view_mix: Tween,
     seg: (Tween, Tween),
-    focus: usize,
-    focus_op: [Tween; 2],
-    // health
     rng: u64,
-    last_tick: f64,
-    vals: [f32; 4], // gpu %, mem GB, temp C, power W
-    hist: [VecDeque<f32>; 4],
-    // chart
+    // panes view (sections, split trees, pane kinds)
+    panes: Panes,
     series: Series,
-    cview: chart::View,
-    scratch: chart::Scratch,
     chart_changed: bool,
+    // bench: anim phase bookkeeping
+    frame_inputs: Vec<Instant>,
+    scene_step: u32,
+    scene_ptr: Option<Pos2>,
+    motion_wait: Vec<(Instant, u64)>,
     // board
     cards: Vec<Card>,
     anims: HashMap<&'static str, CardAnim>,
@@ -392,36 +376,24 @@ impl App {
         println!("renderer backend: {backend}");
         println!("adapter: {adapter}");
         let t = Instant::now();
-        let series = Series::generate(chart::N);
+        let series = Series::generate();
         let load_ms = t.elapsed().as_secs_f64() * 1000.0;
-        println!("generated {} points + LOD pyramid in {:.0} ms", chart::N, load_ms);
-
-        let mut hist: [VecDeque<f32>; 4] = Default::default();
-        let vals = [77.0, 60.0, 68.0, 86.0];
-        let mut rng = 0x1234_5678_9abc_def1u64;
-        for (i, hq) in hist.iter_mut().enumerate() {
-            let mut v = vals[i];
-            for _ in 0..120 {
-                v = walk(&mut rng, v, i);
-                hq.push_back(v);
-            }
-        }
+        println!("generated {} points (3 arms x 5 seeds x 1M, prefix sums) in {:.0} ms", 3 * chart::SEEDS * chart::N, load_ms);
+        let rng = 0x1234_5678_9abc_def1u64;
         let agents = args.agents;
         let overlay = args.overlay;
         let mut app = Self {
             agents,
-            view_mix: Tween { spring: false, ..Tween::fixed(if agents { 1.0 } else { 0.0 }) },
+            view_mix: Tween::lin(if agents { 1.0 } else { 0.0 }),
             seg: (Tween::fixed(0.0), Tween::fixed(0.0)),
-            focus: 0,
-            focus_op: [Tween { spring: false, ..Tween::fixed(1.0) }, Tween { spring: false, ..Tween::fixed(0.5) }],
             rng,
-            last_tick: 0.0,
-            vals,
-            hist,
+            panes: Panes::new(),
             series,
-            cview: chart::View::full(),
-            scratch: Default::default(),
             chart_changed: false,
+            frame_inputs: vec![],
+            scene_step: 0,
+            scene_ptr: None,
+            motion_wait: vec![],
             cards: initial_cards(),
             anims: HashMap::new(),
             moved_id: None,
@@ -473,13 +445,11 @@ impl App {
         }
         self.agents = agents;
         self.view_mix.set(if agents { 1.0 } else { 0.0 }, now, T_VIEW);
-    }
-
-    fn set_focus(&mut self, i: usize, now: f64) {
-        self.focus = i;
-        for k in 0..2 {
-            self.focus_op[k].set(if k == i { 1.0 } else { 0.5 }, now, T_FOCUS);
+        self.panes.close_menu();
+        if !agents {
+            self.panes.stagger(now);
         }
+        self.panes.anim_started = true;
     }
 
     fn reset_board(&mut self) {
@@ -500,14 +470,32 @@ impl App {
             Cmd::Overlay => self.overlay = !self.overlay,
             Cmd::ResetBoard => self.reset_board(),
             Cmd::ResetChart => {
-                self.cview = chart::View::full();
+                for p in self.panes.panes.values_mut() {
+                    p.cview = chart::View::default();
+                }
                 self.chart_changed = true;
             }
             Cmd::FocusNext => {
                 self.set_view(false, now);
-                let n = (self.focus + 1) % 2;
-                self.set_focus(n, now);
+                let order = self.panes.leaves_in_order();
+                if let Some(i) = order.iter().position(|&p| p == self.panes.focus) {
+                    self.panes.set_focus(order[(i + 1) % order.len()], now);
+                }
             }
+            Cmd::SplitR => self.panes.split_focused(true, now),
+            Cmd::SplitD => self.panes.split_focused(false, now),
+            Cmd::Close => self.panes.close_focused(now),
+            Cmd::UndoClose => {
+                self.panes.undo_close(now);
+                self.notices.retain(|n| !n.pane_undo);
+            }
+            Cmd::Zoom => self.panes.toggle_zoom(now),
+            Cmd::Btop => {
+                let f = self.panes.focus;
+                self.panes.morph(f, now);
+            }
+            Cmd::Machine(k) => self.panes.focus_machine(k, now),
+            Cmd::ResetPanes => self.panes.reset(),
             Cmd::PanBench => {
                 #[cfg(not(target_arch = "wasm32"))]
                 if self.bench.is_none() {
@@ -564,29 +552,7 @@ impl App {
         self.undo = Some((card.clone(), idx));
         self.notices.retain(|n| !n.undo);
         let q: String = card.q.chars().take(36).collect();
-        self.notices.push(Notice { text: format!("Deleted “{q}” · loop.delete"), t0: now, ttl: 5.0, undo: true, check: false });
-    }
-
-    fn tick_data(&mut self, now: f64) {
-        if self.last_tick == 0.0 {
-            self.last_tick = now;
-        }
-        let mut n = 0;
-        while now - self.last_tick >= 0.1 && n < 5 {
-            self.last_tick += 0.1;
-            n += 1;
-            for i in 0..4 {
-                let v = walk(&mut self.rng, self.vals[i], i);
-                self.vals[i] = v;
-                self.hist[i].push_back(v);
-                if self.hist[i].len() > 120 {
-                    self.hist[i].pop_front();
-                }
-            }
-        }
-        if now - self.last_tick > 1.0 {
-            self.last_tick = now;
-        }
+        self.notices.push(Notice { text: format!("Deleted “{q}” · loop.delete"), t0: now, ttl: 5.0, undo: true, pane_undo: false, check: false });
     }
 
     fn process_timers(&mut self, now: f64) {
@@ -601,7 +567,7 @@ impl App {
                 c.state = "Approved · agent is on it".into();
                 self.cards.insert(0, c);
                 self.moved_id = Some(id);
-                self.notices.push(Notice { text: "Approved · loop.gate.approve".into(), t0: now, ttl: 3.0, undo: false, check: true });
+                self.notices.push(Notice { text: "Approved · loop.gate.approve".into(), t0: now, ttl: 3.0, undo: false, pane_undo: false, check: true });
             }
         }
         let rem: Vec<&'static str> = self.pending_remove.iter().filter(|(t, _)| *t <= now).map(|(_, id)| *id).collect();
@@ -612,6 +578,15 @@ impl App {
         }
         self.ghosts.retain(|g| now - g.t0 < GHOST_D);
         self.notices.retain(|n| now - n.t0 < n.ttl);
+        for r in std::mem::take(&mut self.panes.notices) {
+            match r {
+                NoticeReq::Text(t) => self.notices.push(Notice { text: t, t0: now, ttl: 3.0, undo: false, pane_undo: false, check: false }),
+                NoticeReq::Closed(t) => {
+                    self.notices.retain(|n| !n.pane_undo);
+                    self.notices.push(Notice { text: format!("Closed {t}"), t0: now, ttl: 5.0, undo: false, pane_undo: true, check: false });
+                }
+            }
+        }
         if self.notices.iter().all(|n| !n.undo) {
             // undo window over
             if self.undo.is_some() && !self.notices.iter().any(|n| n.undo) {
@@ -638,19 +613,37 @@ impl App {
                             }
                         }
                         Key::F12 => self.overlay = !self.overlay,
-                        Key::Num1 if cmd => self.set_view(false, now),
-                        Key::Num2 if cmd => self.set_view(true, now),
+                        Key::Num1 if cmd && !modifiers.alt => self.set_view(false, now),
+                        Key::Num2 if cmd && !modifiers.alt => self.set_view(true, now),
+                        // machine bar: Alt+1..4 (Ctrl+1/2 already switch views; see RESULTS.md)
+                        Key::Num1 | Key::Num2 | Key::Num3 | Key::Num4 if modifiers.alt && !cmd && !self.pal_open => {
+                            let k = match key {
+                                Key::Num1 => 0,
+                                Key::Num2 => 1,
+                                Key::Num3 => 2,
+                                _ => 3,
+                            };
+                            self.panes.focus_machine(k, now);
+                        }
                         Key::Z if cmd => self.do_undo(now),
-                        Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown if cmd && modifiers.alt => {
-                            if !self.agents {
-                                let n = match key {
-                                    Key::ArrowLeft | Key::ArrowUp => 0,
-                                    _ => 1,
-                                };
-                                self.set_focus(n, now);
-                            }
+                        Key::D if cmd && !self.pal_open && !self.agents => self.panes.split_focused(!modifiers.shift, now),
+                        Key::W if cmd && !self.pal_open && !self.agents => self.panes.close_focused(now),
+                        Key::T if cmd && modifiers.shift && !self.pal_open && !self.agents => self.run_cmd(Cmd::UndoClose, ctx, now),
+                        Key::Enter if cmd && modifiers.shift && !self.pal_open && !self.agents => self.panes.toggle_zoom(now),
+                        Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown if cmd && !self.pal_open && !self.agents => {
+                            let (dx, dy) = match key {
+                                Key::ArrowLeft => (-1.0, 0.0),
+                                Key::ArrowRight => (1.0, 0.0),
+                                Key::ArrowUp => (0.0, -1.0),
+                                _ => (0.0, 1.0),
+                            };
+                            self.panes.focus_dir(dx, dy, now);
                         }
                         Key::Escape if self.pal_open => self.pal_open = false,
+                        Key::Escape if self.panes.menu_open() => self.panes.close_menu(),
+                        Key::Escape if !self.agents => {
+                            self.panes.unzoom(now);
+                        }
                         Key::ArrowDown if self.pal_open => self.pal_sel += 1,
                         Key::ArrowUp if self.pal_open => self.pal_sel = self.pal_sel.saturating_sub(1),
                         Key::Backspace if self.pal_open => {
@@ -696,94 +689,7 @@ fn rnd01(s: &mut u64) -> f32 {
     (*s >> 40) as f32 / (1u64 << 24) as f32
 }
 
-fn walk(rng: &mut u64, v: f32, i: usize) -> f32 {
-    let (lo, hi, step) = [(55.0, 96.0, 2.0), (52.0, 66.0, 0.4), (60.0, 76.0, 0.35), (70.0, 98.0, 1.5)][i];
-    let r = rnd01(rng) * 2.0 - 1.0;
-    let mid = (lo + hi) * 0.5;
-    (v + r * step + (mid - v) * 0.02).clamp(lo, hi)
-}
-
 // ---------- painting helpers ----------
-fn txt(out: &mut Vec<Shape>, p: &Painter, pos: Pos2, anchor: Align2, s: &str, font: FontId, col: Color32) -> Rect {
-    let g = p.layout_no_wrap(s.to_string(), font, col);
-    let r = anchor.anchor_size(pos, g.size());
-    out.push(Shape::galley(r.min, g, col));
-    r
-}
-
-fn txt_clip(p: &Painter, s: &str, font: FontId, col: Color32, width: f32, rows: usize, line_h: Option<f32>) -> Arc<Galley> {
-    let mut job = LayoutJob::single_section(s.to_string(), TextFormat { font_id: font, color: col, line_height: line_h, ..Default::default() });
-    job.wrap.max_width = width;
-    job.wrap.max_rows = rows;
-    job.wrap.overflow_character = Some('…');
-    if rows == 1 {
-        job.wrap.break_anywhere = true;
-    }
-    p.layout_job(job)
-}
-
-fn spark_shapes(out: &mut Vec<Shape>, r: Rect, vals: &[f32], col: Color32, fill_a: f32) {
-    if vals.len() < 2 {
-        return;
-    }
-    let (lo, hi) = vals.iter().fold((f32::MAX, f32::MIN), |(a, b), &v| (a.min(v), b.max(v)));
-    let span = (hi - lo).max(1e-6);
-    let n = vals.len();
-    let pts: Vec<Pos2> = vals
-        .iter()
-        .enumerate()
-        .map(|(i, &v)| pos2(r.left() + r.width() * i as f32 / (n - 1) as f32, r.bottom() - 2.0 - (v - lo) / span * (r.height() - 4.0)))
-        .collect();
-    let mut m = Mesh::default();
-    let fc = alpha(col, fill_a);
-    for (i, p) in pts.iter().enumerate() {
-        m.colored_vertex(*p, fc);
-        m.colored_vertex(pos2(p.x, r.bottom()), fc);
-        if i > 0 {
-            let b = (i as u32) * 2;
-            m.add_triangle(b - 2, b - 1, b);
-            m.add_triangle(b - 1, b + 1, b);
-        }
-    }
-    out.push(Shape::mesh(m));
-    out.push(Shape::line(pts, Stroke::new(1.25, alpha(col, 0.85))));
-}
-
-fn icon_server(out: &mut Vec<Shape>, c: Pos2, col: Color32) {
-    let s = Stroke::new(1.1, col);
-    out.push(Shape::Rect(RectShape::stroke(Rect::from_center_size(c - vec2(0.0, 2.6), vec2(11.0, 4.6)), 1.2, s, StrokeKind::Middle)));
-    out.push(Shape::Rect(RectShape::stroke(Rect::from_center_size(c + vec2(0.0, 2.6), vec2(11.0, 4.6)), 1.2, s, StrokeKind::Middle)));
-}
-fn icon_cloud(out: &mut Vec<Shape>, c: Pos2, col: Color32) {
-    let s = Stroke::new(1.1, col);
-    let pts: Vec<Pos2> = (0..=24)
-        .map(|i| {
-            let a = std::f32::consts::PI * (i as f32 / 24.0);
-            c + vec2(-5.5 * a.cos(), 2.5 - 5.0 * a.sin())
-        })
-        .collect();
-    out.push(Shape::line(pts, s));
-    out.push(Shape::line_segment([c + vec2(-5.5, 2.5), c + vec2(5.5, 2.5)], s));
-}
-fn icon_shield(out: &mut Vec<Shape>, c: Pos2, col: Color32) {
-    let p = |x: f32, y: f32| c + vec2(x, y);
-    out.push(Shape::closed_line(vec![p(0.0, -6.0), p(5.0, -4.0), p(5.0, 0.5), p(0.0, 6.0), p(-5.0, 0.5), p(-5.0, -4.0)], Stroke::new(1.1, col)));
-}
-fn icon_check(out: &mut Vec<Shape>, c: Pos2, col: Color32, w: f32) {
-    out.push(Shape::line(vec![c + vec2(-4.0, 0.0), c + vec2(-1.2, 2.8), c + vec2(4.0, -3.0)], Stroke::new(w, col)));
-}
-fn ring(out: &mut Vec<Shape>, c: Pos2, r: f32, frac: f32, col: Color32, track: Color32, w: f32) {
-    out.push(Shape::circle_stroke(c, r, Stroke::new(w, track)));
-    let n = 96;
-    let pts: Vec<Pos2> = (0..=((n as f32 * frac) as usize).max(1))
-        .map(|i| {
-            let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * (i as f32 / n as f32).min(frac);
-            c + vec2(a.cos(), a.sin()) * r
-        })
-        .collect();
-    out.push(Shape::line(pts, Stroke::new(w, col)));
-}
-
 /// Emit shapes with scale + rotation about `center` and a translation.
 /// egui shapes can't rotate, so we tessellate to meshes and rotate vertices.
 fn emit_xf(ctx: &egui::Context, painter: &Painter, shapes: Vec<Shape>, center: Pos2, xf: &Xf) {
@@ -883,7 +789,7 @@ fn card_shapes(p: &Painter, c: &Card, r: Rect, hv: &CardHover, gpu_hist: &VecDeq
     }
     out.push(Shape::galley(pos2(x + 12.0, g.title_y), g.title.clone(), FG));
     let (scol, live): (Color32, Vec<f32>) = match c.col {
-        Col::Working => (SERIES[2], if c.live { gpu_hist.iter().copied().collect::<Vec<f32>>().chunks(6).map(|c| c.iter().sum::<f32>() / c.len() as f32).collect() } else { c.spark.clone() }),
+        Col::Working => (SERIES[2], if c.live { gpu_hist.iter().copied().collect::<Vec<f32>>() } else { c.spark.clone() }),
         Col::Needs => (SERIES[0], c.spark.clone()),
     };
     spark_shapes(&mut out, g.spark, &live, scol, 0.10);
@@ -936,15 +842,23 @@ impl eframe::App for App {
             }
             let mut q = sh.queue.lock().unwrap();
             while let Some((t, e)) = q.pop_front() {
-                let needs_change = matches!(e, Event::PointerMoved(_) | Event::MouseWheel { .. }) && phase == 2;
-                self.pending.push((t, needs_change));
+                if phase >= 6 && phase != 9 {
+                    // anim script: key and button presses start animations
+                    if matches!(e, Event::Key { pressed: true, .. } | Event::PointerButton { pressed: true, .. }) {
+                        self.frame_inputs.push(t);
+                    }
+                } else {
+                    let needs_change = matches!(e, Event::PointerMoved(_) | Event::MouseWheel { .. }) && phase == 2;
+                    self.pending.push((t, needs_change));
+                }
                 raw.events.push(e);
             }
         }
+        self.scene_inject(raw);
         if self.frames.len() > 200_000 {
             self.frames.drain(..100_000);
         }
-        self.frames.push(crate::FrameRecT { start, cpu_ms: f64::NAN, phase, reflected: vec![] });
+        self.frames.push(crate::FrameRecT { start, cpu_ms: f64::NAN, phase, reflected: vec![], anim: false, motion: vec![] });
         if real {
             self.real_input_frame.push(self.frames.len() - 1);
         }
@@ -987,9 +901,17 @@ impl eframe::App for App {
             }
         }
         self.chart_changed = false;
-        self.tick_data(now);
+        self.panes.chart_changed = false;
+        self.panes.anim_started = false;
+        self.panes.tick(now);
         self.process_timers(now);
+        self.scene_tick(now);
+        let term_ok = !self.pal_open && !self.agents && !self.panes.menu_open();
         self.handle_keys(&ctx, now);
+        if term_ok && !self.pal_open {
+            let ev = ctx.input(|i| i.events.clone());
+            self.panes.term_input(&ev, now);
+        }
 
         let screen = ctx.content_rect();
         let live = !self.pal_open;
@@ -997,19 +919,47 @@ impl eframe::App for App {
         painter.rect_filled(screen, 0, BG);
 
         self.top_bar(ui, &painter, screen, now, live);
-        self.machine_bar(ui, &painter, screen);
+        self.panes.mbar(ui, &painter, screen, now, live);
 
+        // views: opacity crossfades linearly, scale .985 <-> 1 on the spring (the mockup's .view)
         let mix = self.view_mix.get(now);
+        let em = lerp(self.view_mix.from, self.view_mix.to, ease(self.view_mix.progress(now)));
         let area = Rect::from_min_max(pos2(88.0, 46.0), pos2(screen.right() - 10.0, screen.bottom() - 10.0));
+        let scale_about = |s: f32| {
+            let c = area.center();
+            TSTransform::new(vec2(c.x * (1.0 - s), c.y * (1.0 - s)), s)
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some((sh, _)) = &self.bench {
+            let t = self.panes.targets;
+            let mut bt = sh.targets.lock().unwrap();
+            if t.chart.is_some() {
+                bt.chart = t.chart;
+            }
+            if t.runs_title.is_some() {
+                bt.runs_title = t.runs_title;
+            }
+            if t.health_title.is_some() {
+                bt.health_title = t.health_title;
+                bt.health_tool = t.health_tool;
+            }
+        }
         if mix < 0.999 {
-            let mut p = painter.clone();
+            let layer = LayerId::new(Order::Middle, Id::new("panes-view"));
+            ctx.set_transform_layer(layer, scale_about(lerp(1.0, 0.985, em)));
+            let mut p = ctx.layer_painter(layer);
             p.multiply_opacity(1.0 - mix);
-            self.panes_view(ui, &p, area, now, live && !self.agents);
+            self.panes.ui(ui, &p, area, now, live && !self.agents, &self.series);
         }
         if mix > 0.001 {
-            let mut p = painter.clone();
+            let layer = LayerId::new(Order::Middle, Id::new("board-view"));
+            ctx.set_transform_layer(layer, scale_about(lerp(0.985, 1.0, em)));
+            let mut p = ctx.layer_painter(layer);
             p.multiply_opacity(mix);
             self.board_view(ui, &p, area, now, live && self.agents, mix);
+        }
+        if self.panes.chart_changed {
+            self.chart_changed = true;
         }
         self.paint_notices(ui, now);
         self.palette(ui, now);
@@ -1032,13 +982,38 @@ impl eframe::App for App {
             self.pending = keep;
         }
 
+        // anim bench: which frames animate, and input -> first visible motion
+        let pane_anim = self.panes.animating(now) || self.view_mix.active(now);
+        if let Some(fr) = self.frames.last_mut() {
+            fr.anim = pane_anim;
+        }
+        if self.panes.anim_started {
+            for t in self.frame_inputs.drain(..) {
+                self.motion_wait.push((t, self.frame_no));
+            }
+        } else {
+            self.frame_inputs.clear(); // input that started nothing (not counted)
+        }
+        if !self.motion_wait.is_empty() && (self.panes.moved(now) || self.view_mix.moved(now)) {
+            let fno = self.frame_no;
+            let fr = self.frames.last_mut().unwrap();
+            self.motion_wait.retain(|(t, f)| {
+                if *f < fno {
+                    fr.motion.push(*t);
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+
         self.bench_tick(&ctx);
         self.screenshot_tick(&ctx);
 
         // repaint policy: on demand, continuous while anything moves
         let animating = self.view_mix.active(now)
             || self.seg.0.active(now)
-            || self.focus_op.iter().any(|t| t.active(now))
+            || pane_anim
             || self.anims.values().any(|a| a.active(now))
             || !self.ghosts.is_empty()
             || !self.pending_approve.is_empty()
@@ -1050,13 +1025,107 @@ impl eframe::App for App {
         if animating {
             ctx.request_repaint();
         } else {
-            let next = (self.last_tick + 0.1 - now).max(0.0);
-            ctx.request_repaint_after(std::time::Duration::from_secs_f64(next));
+            // next data drift is at most 1 s away
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(1.0));
         }
     }
 }
 
 impl App {
+    /// `--scene NAME` sets up a state for a screenshot, through the same calls the keys use.
+    /// Times are seconds of app time; pair with `--shot-at`.
+    fn scene_tick(&mut self, now: f64) {
+        let Some(sc) = self.args.scene.clone() else { return };
+        let step = |app: &mut Self, k: u32| -> bool {
+            let due = now >= 1.0 + k as f64 * 0.6;
+            let done = app.scene_step > k;
+            if due && !done {
+                app.scene_step = k + 1;
+                true
+            } else {
+                false
+            }
+        };
+        match sc.as_str() {
+            "zoomed" => {
+                if step(self, 0) {
+                    self.panes.toggle_zoom(now);
+                }
+            }
+            "split-mid" => {
+                // the split starts at t = 1.0; shoot about 80 ms in (half of `split` 160)
+                if step(self, 0) {
+                    self.panes.split_focused(true, now);
+                }
+            }
+            "machine-focus" => {
+                if step(self, 0) {
+                    self.panes.focus_machine(1, now);
+                }
+            }
+            "btop" => {
+                if step(self, 0) {
+                    self.panes.focus_machine(2, now);
+                }
+                if step(self, 1) {
+                    let order = self.panes.leaves_in_order();
+                    if let Some(&b) = order.iter().find(|p| self.panes.panes[p].kind == crate::panes::Kind::Btop) {
+                        self.panes.set_focus(b, now);
+                        self.panes.toggle_zoom(now);
+                    }
+                }
+            }
+            "chart-hover" => {
+                if step(self, 0) {
+                    let order = self.panes.leaves_in_order();
+                    if let Some(&r) = order.iter().find(|p| self.panes.panes[p].kind == crate::panes::Kind::Runs) {
+                        self.panes.set_focus(r, now);
+                        self.panes.split_focused(true, now);
+                    }
+                }
+                if step(self, 1) {
+                    self.panes.toggle_zoom(now);
+                }
+                if step(self, 2) {
+                    // hover two thirds of the way along the plot (a real PointerMoved event)
+                    if let Some(c) = self.panes.targets.chart {
+                        self.scene_ptr = Some(c + vec2(c.x * 0.25, 0.0));
+                    }
+                }
+            }
+            "agents" => {
+                if step(self, 0) {
+                    self.set_view(true, now);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn debug_state(&self) -> String {
+        self.panes.debug_state(self.agents)
+    }
+    #[allow(dead_code)]
+    pub fn targets(&self) -> crate::panes::Targets {
+        self.panes.targets
+    }
+    #[allow(dead_code)]
+    pub fn debug_term_target(&self) -> Option<Pos2> {
+        let id = self.panes.leaves_in_order().into_iter().find(|p| self.panes.panes[p].kind == crate::panes::Kind::Term)?;
+        self.panes.rects.get(&id).map(|r| r.center())
+    }
+    #[allow(dead_code)]
+    pub fn take_scene_ptr(&mut self) -> Option<Pos2> {
+        self.scene_ptr.take()
+    }
+
+    fn scene_inject(&mut self, raw: &mut egui::RawInput) {
+        if let Some(p) = self.scene_ptr.take() {
+            raw.events.push(Event::PointerMoved(p));
+        }
+    }
+
     fn bench_active(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -1101,6 +1170,8 @@ impl App {
                 "linux"
             };
             let idle = *sh.idle_rss_mb.lock().unwrap();
+            // refresh interval: the pan phase's median present interval (it repaints every vsync)
+            let an = crate::bench::summarize_anim(&self.frames, if s.int_p50 > 0.0 { s.int_p50 } else { 1000.0 / 60.0 });
             let ppp = ctx.pixels_per_point();
             let sz = ctx.content_rect().size();
             let j = serde_json::json!({
@@ -1123,7 +1194,20 @@ impl App {
                 },
                 "palette_query": self.pal_q,
                 "palette_top": self.pal_list().first().map(|c| c.0),
-                "chart_view": [self.cview.x0, self.cview.x1],
+                "anim": {
+                    "frames": an.frames,
+                    "frame_ms_p50": r3(an.p50),
+                    "frame_ms_p99": r3(an.p99),
+                    "dropped": an.dropped,
+                    "refresh_ms_est": r3(an.refresh_ms),
+                    "input_to_first_motion_ms_p50": r3(an.lat_p50),
+                    "input_to_first_motion_ms_p99": r3(an.lat_p99),
+                    "input_to_first_motion_n": an.lat_n,
+                    "passes": 2,
+                },
+                "loc": crate::bench::loc(),
+                "loc_added_v2": crate::bench::loc() as i64 - crate::bench::LOC_V1 as i64,
+                "chart_view": self.panes.panes.values().find(|p| p.kind == crate::panes::Kind::Chart).map(|p| [p.cview.x0, p.cview.x1]),
             });
             let out = self.args.bench.clone().unwrap();
             std::fs::write(&out, serde_json::to_string_pretty(&j).unwrap()).expect("write bench json");
@@ -1204,205 +1288,6 @@ impl App {
                 self.pal_sel = 0;
             }
         }
-    }
-
-    fn machine_bar(&mut self, _ui: &egui::Ui, p: &Painter, screen: Rect) {
-        let mut out = vec![];
-        let all = Rect::from_min_size(pos2(14.0, 50.0), vec2(60.0, 62.0));
-        out.push(Shape::Rect(RectShape::filled(all, 10, h(6.0))));
-        let c = pos2(44.0, 74.0);
-        for (dx, dy) in [(-3.5, -3.5), (3.5, -3.5), (-3.5, 3.5), (3.5, 3.5)] {
-            out.push(Shape::Rect(RectShape::stroke(Rect::from_center_size(c + vec2(dx, dy), vec2(5.0, 5.0)), 1.2, Stroke::new(1.1, FG), StrokeKind::Middle)));
-        }
-        txt(&mut out, p, pos2(44.0, 91.0), Align2::CENTER_CENTER, "All", f(11.0), FG);
-        out.push(Shape::line_segment([pos2(24.0, 120.0), pos2(64.0, 120.0)], Stroke::new(1.0, LINE)));
-        icon_server(&mut out, pos2(44.0, 141.0), MUTE);
-        out.push(Shape::circle_filled(pos2(62.0, 135.0), 2.5, OK));
-        txt(&mut out, p, pos2(44.0, 158.0), Align2::CENTER_CENTER, "cthulhu", f(11.0), FG);
-        txt(&mut out, p, pos2(44.0, 175.0), Align2::CENTER_CENTER, &format!("{:.0}%", self.vals[0]), mono(10.5), MUTE);
-        let plus = pos2(44.0, screen.bottom() - 34.0);
-        out.push(Shape::line_segment([plus - vec2(5.5, 0.0), plus + vec2(5.5, 0.0)], Stroke::new(1.2, MUTE)));
-        out.push(Shape::line_segment([plus - vec2(0.0, 5.5), plus + vec2(0.0, 5.5)], Stroke::new(1.2, MUTE)));
-        p.extend(out);
-    }
-
-    fn pane_frame(&self, p: &Painter, r: Rect, i: usize, now: f64) -> Painter {
-        let mut pp = p.clone();
-        pp.multiply_opacity(self.focus_op[i].get(now));
-        pp.add(RectShape::new(r, 12, PANE, Stroke::new(1.0, LINE), StrokeKind::Inside));
-        // focus edge, 1.5 px on the outer edge, fades with focus
-        let fo = ((self.focus_op[i].get(now) - 0.5) * 2.0).clamp(0.0, 1.0);
-        if fo > 0.0 {
-            p.add(RectShape::stroke(r, 12, Stroke::new(1.5, alpha(FOCUS, fo)), StrokeKind::Outside));
-        }
-        pp
-    }
-
-    fn panes_view(&mut self, ui: &egui::Ui, p: &Painter, area: Rect, now: f64, live: bool) {
-        let mut out = vec![];
-        // section header
-        let hy = 62.0;
-        icon_server(&mut out, pos2(area.left() + 19.0, hy), FG);
-        let nr = txt(&mut out, p, pos2(area.left() + 36.0, hy), Align2::LEFT_CENTER, "cthulhu", fm(13.0), FG);
-        out.push(Shape::circle_filled(pos2(nr.right() + 9.0, hy), 3.0, OK));
-        let ch = pos2(nr.right() + 24.0, hy);
-        out.push(Shape::line(vec![ch + vec2(-3.0, -1.5), ch + vec2(0.0, 1.5), ch + vec2(3.0, -1.5)], Stroke::new(1.1, MUTE)));
-        txt(&mut out, p, pos2(nr.right() + 42.0, hy), Align2::LEFT_CENTER, &format!("GPU {:.0}%", self.vals[0]), mono(12.0), MUTE);
-        p.extend(out);
-
-        let top = area.top() + 34.0;
-        let hr = Rect::from_min_max(pos2(area.left(), top), pos2(area.left() + 480.0, area.bottom()));
-        let cr = Rect::from_min_max(pos2(hr.right() + 10.0, top), pos2(area.right(), area.bottom()));
-
-        if live {
-            let r = ui.interact(hr, Id::new("health"), Sense::click());
-            if r.clicked() {
-                self.set_focus(0, now);
-            }
-        }
-        let hp = self.pane_frame(p, hr, 0, now);
-        self.health(&hp, hr);
-
-        // chart interaction
-        let plot = Rect::from_min_max(pos2(cr.left() + 56.0, cr.top() + 44.0), pos2(cr.right() - 18.0, cr.bottom() - 34.0));
-        if live {
-            let resp = ui.interact(cr, Id::new("chart"), Sense::click_and_drag());
-            if resp.clicked() || resp.drag_started() {
-                self.set_focus(1, now);
-            }
-            let before = self.cview;
-            if resp.dragged() {
-                let d = resp.drag_delta();
-                if d.x != 0.0 {
-                    self.cview.pan_px(d.x, plot.width());
-                }
-            }
-            if resp.double_clicked() {
-                self.cview = chart::View::full();
-            }
-            // wheel: read raw events so zoom applies in the same frame (no smoothing)
-            if let Some(hp) = ctx_hover(ui)
-                && cr.contains(hp)
-            {
-                let wheel: f32 = ui.ctx().input(|i| {
-                    i.events
-                        .iter()
-                        .map(|e| match e {
-                            Event::MouseWheel { delta, unit, .. } => {
-                                let k = match unit {
-                                    egui::MouseWheelUnit::Line => 40.0,
-                                    egui::MouseWheelUnit::Page => 400.0,
-                                    _ => 1.0,
-                                };
-                                delta.y * k
-                            }
-                            _ => 0.0,
-                        })
-                        .sum()
-                });
-                if wheel != 0.0 {
-                    let frac = ((hp.x - plot.left()) / plot.width()).clamp(0.0, 1.0) as f64;
-                    self.cview.zoom_about((-wheel as f64 * 0.003).exp(), frac);
-                }
-            }
-            if self.cview != before {
-                self.chart_changed = true;
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            if let Some((sh, _)) = &self.bench {
-                sh.targets.lock().unwrap().chart = Some(plot.center());
-            }
-        }
-        let cp = self.pane_frame(p, cr, 1, now);
-        let mut out = vec![];
-        let hy = cr.top() + 15.0;
-        // header: tiny chart icon + title
-        out.push(Shape::line(vec![pos2(cr.left() + 13.0, hy + 4.0), pos2(cr.left() + 17.0, hy - 1.0), pos2(cr.left() + 20.0, hy + 2.0), pos2(cr.left() + 25.0, hy - 4.0)], Stroke::new(1.1, MUTE)));
-        txt(&mut out, &cp, pos2(cr.left() + 33.0, hy), Align2::LEFT_CENTER, "Chart", f(13.0), FG);
-        let span = self.cview.x1 - self.cview.x0;
-        txt(
-            &mut out,
-            &cp,
-            pos2(cr.right() - 14.0, hy),
-            Align2::RIGHT_CENTER,
-            &format!("loss · 10,000,000 points · showing {}", commas(span.min(chart::N as f64))),
-            mono(11.0),
-            MUTE,
-        );
-        cp.extend(out);
-        let style = chart::Style { line: SERIES[0], grid: LINE, text: MUTE, font: mono(10.5) };
-        let ppp = ui.ctx().pixels_per_point();
-        chart::paint(&cp, &self.series, self.cview, plot, ppp, &style, &mut self.scratch);
-    }
-
-    fn health(&self, p: &Painter, r: Rect) {
-        let mut out = vec![];
-        let hy = r.top() + 15.0;
-        // gauge icon
-        let gc = pos2(r.left() + 19.0, hy + 1.5);
-        let pts: Vec<Pos2> = (0..=16).map(|i| {
-            let a = std::f32::consts::PI * (1.0 + i as f32 / 16.0);
-            gc + vec2(a.cos(), a.sin()) * 5.5
-        }).collect();
-        out.push(Shape::line(pts, Stroke::new(1.1, MUTE)));
-        out.push(Shape::line_segment([gc, gc + vec2(3.0, -3.0)], Stroke::new(1.1, MUTE)));
-        txt(&mut out, p, pos2(r.left() + 33.0, hy), Align2::LEFT_CENTER, "Health", f(13.0), FG);
-
-        let rc = pos2(r.left() + 67.0, r.top() + 128.0);
-        ring(&mut out, rc, 45.0, self.vals[0] / 100.0, FOCUS, LINE, 4.0);
-        let num = p.layout_no_wrap(format!("{:.0}", self.vals[0]), fm(28.0), FG);
-        let pct = p.layout_no_wrap("%".into(), fm(13.0), MUTE);
-        let tw = num.size().x + pct.size().x + 1.0;
-        let nx = rc.x - tw / 2.0;
-        let ny = rc.y - 8.0 - num.size().y / 2.0;
-        let nsz = num.size();
-        out.push(Shape::galley(pos2(nx, ny), num, FG));
-        out.push(Shape::galley(pos2(nx + nsz.x + 1.0, ny + nsz.y - pct.size().y - 4.0), pct, MUTE));
-        txt(&mut out, p, pos2(rc.x, rc.y + 15.0), Align2::CENTER_CENTER, "GPU", f(12.0), MUTE);
-
-        let mem = self.vals[1];
-        let rows: [(&str, String, String, &str, f32, usize); 3] = [
-            ("Memory", format!("{:.0} % of 128 GB unified", mem / 128.0 * 100.0), format!("{mem:.0}"), "GB", mem / 128.0, 1),
-            ("Temp", "Peak 74 °C today".into(), format!("{:.0}", self.vals[2]), "°C", self.vals[2] / 100.0, 2),
-            ("Power", format!("{:.0} W under the 100 W cap", 100.0 - self.vals[3]), format!("{:.0}", self.vals[3]), "W", self.vals[3] / 100.0, 3),
-        ];
-        let x0 = r.left() + 138.0;
-        let xr = r.right() - 13.0;
-        for (k, (label, detail, val, unit, frac, hi)) in rows.iter().enumerate() {
-            let y = r.top() + 56.0 + k as f32 * 50.5;
-            txt(&mut out, p, pos2(x0, y), Align2::LEFT_TOP, label, f(13.0), FG);
-            let d = txt_clip(p, detail, f(12.0), MUTE, 140.0, 1, None);
-            out.push(Shape::galley(pos2(x0, y + 16.0), d, MUTE));
-            let sp = Rect::from_min_size(pos2(r.left() + 289.0, y - 2.0), vec2(96.0, 26.0));
-            let v: Vec<f32> = self.hist[*hi].iter().copied().collect();
-            spark_shapes(&mut out, sp, &v, MUTE, 0.10);
-            let u = p.layout_no_wrap(unit.to_string(), f(11.0), MUTE);
-            let uw = u.size().x;
-            out.push(Shape::galley(pos2(xr - uw, y + 6.0), u, MUTE));
-            txt(&mut out, p, pos2(xr - uw - 3.0, y + 12.0), Align2::RIGHT_CENTER, val, mono(15.0), FG);
-            let my = y + 36.0;
-            out.push(Shape::Rect(RectShape::filled(Rect::from_min_max(pos2(x0, my), pos2(xr, my + 2.0)), 1, LINE)));
-            out.push(Shape::Rect(RectShape::filled(Rect::from_min_max(pos2(x0, my), pos2(x0 + (xr - x0) * frac.clamp(0.0, 1.0), my + 2.0)), 1, alpha(RUN, 0.75))));
-        }
-        // top jobs (static, as in the mockup)
-        let ty = r.top() + 220.0;
-        let lr = txt(&mut out, p, pos2(r.left() + 14.0, ty), Align2::LEFT_CENTER, "TOP JOBS · SHARE OF GPU", fm(11.0), MUTE);
-        out.push(Shape::line_segment([pos2(lr.right() + 10.0, ty), pos2(xr, ty)], Stroke::new(1.0, LINE)));
-        for (k, (n, w, s)) in [("carry4x-s3", "train.py", 0.41), ("carry4x-s5", "train.py", 0.37), ("turingd", "Turing daemon", 0.01)].iter().enumerate() {
-            let y = ty + 24.0 + k as f32 * 24.0;
-            out.push(Shape::circle_filled(pos2(r.left() + 18.0, y), 2.8, RUN));
-            txt(&mut out, p, pos2(r.left() + 32.0, y), Align2::LEFT_CENTER, n, mono(12.0), FG);
-            txt(&mut out, p, pos2(r.left() + 196.0, y), Align2::LEFT_CENTER, w, f(12.0), MUTE);
-            let br = Rect::from_min_size(pos2(r.left() + 361.0, y - 1.0), vec2(55.0, 2.0));
-            out.push(Shape::Rect(RectShape::filled(br, 1, LINE)));
-            out.push(Shape::Rect(RectShape::filled(Rect::from_min_size(br.min, vec2(55.0 * (*s as f32), 2.0)), 1, MUTE)));
-            txt(&mut out, p, pos2(xr, y), Align2::RIGHT_CENTER, &format!("{:.0}%", s * 100.0), mono(11.0), MUTE);
-        }
-        let fy = r.bottom() - 16.0;
-        out.push(Shape::circle_filled(pos2(r.left() + 17.0, fy), 2.8, OK));
-        txt(&mut out, p, pos2(r.left() + 28.0, fy), Align2::LEFT_CENTER, "Healthy · 15 runs · up 12 days", f(12.0), MUTE);
-        txt(&mut out, p, pos2(xr, fy), Align2::RIGHT_CENTER, "GPU · RTX Spark", mono(11.0), MUTE);
-        p.extend(out);
     }
 
     fn board_view(&mut self, ui: &egui::Ui, p: &Painter, area: Rect, now: f64, live: bool, mix: f32) {
@@ -1509,7 +1394,7 @@ impl App {
                     bench_targets.2 = Some(xr.center());
                 }
             }
-            let shapes = card_shapes(p, c, rect, &hv, &self.hist[0], xf.shadow);
+            let shapes = card_shapes(p, c, rect, &hv, &self.panes.ms[0].m[0].hist, xf.shadow);
             let center = rect.center();
             if animating && a.kind != AnimKind::Slide {
                 let mut fp = fly.clone();
@@ -1523,7 +1408,7 @@ impl App {
         for g in &self.ghosts {
             let xf = g.xf(now);
             let hv = CardHover { card: false, del: false, approve: false, deny: false };
-            let shapes = card_shapes(p, &g.card, g.rect, &hv, &self.hist[0], 0.0);
+            let shapes = card_shapes(p, &g.card, g.rect, &hv, &self.panes.ms[0].m[0].hist, 0.0);
             let mut fp = ctx.layer_painter(LayerId::new(Order::Foreground, Id::new("ghost")));
             fp.multiply_opacity(xf.opacity * mix);
             emit_xf(&ctx, &fp, shapes, g.rect.center(), &xf);
@@ -1555,13 +1440,14 @@ impl App {
         let screen = ctx.content_rect();
         let mut y = screen.bottom() - 16.0;
         let mut undo_click = false;
+        let mut pane_undo_click = false;
         for n in self.notices.iter().rev() {
             let age = now - n.t0;
             let a_in = ease((age / 0.2) as f32);
             let a_out = (((n.ttl - age) / T_FAST) as f32).clamp(0.0, 1.0);
             let op = a_in.min(1.0).min(a_out);
             let g = p.layout_no_wrap(n.text.clone(), f(12.5), FG);
-            let extra = if n.undo { 62.0 } else { 0.0 } + if n.check { 20.0 } else { 0.0 };
+            let extra = if n.undo || n.pane_undo { 62.0 } else { 0.0 } + if n.check { 20.0 } else { 0.0 };
             let r = Rect::from_min_size(pos2(16.0, y - 40.0 + 4.0 * (1.0 - a_out)), vec2(g.size().x + 24.0 + extra, 40.0));
             let mut pp = p.clone();
             pp.multiply_opacity(op);
@@ -1575,19 +1461,27 @@ impl App {
                 tx += 20.0;
             }
             pp.galley(pos2(tx, r.center().y - g.size().y / 2.0), g.clone(), FG);
-            if n.undo {
+            if n.undo || n.pane_undo {
                 let br = Rect::from_min_size(pos2(r.right() - 62.0, r.center().y - 13.0), vec2(54.0, 26.0));
                 pp.add(RectShape::new(br, 7, Color32::TRANSPARENT, Stroke::new(1.0, LINE), StrokeKind::Inside));
                 pp.text(br.center(), Align2::CENTER_CENTER, "Undo", fm(12.0), FG);
                 let clicked = ctx.input(|i| i.pointer.primary_clicked() && i.pointer.interact_pos().is_some_and(|q| br.contains(q)));
                 if clicked {
-                    undo_click = true;
+                    if n.pane_undo {
+                        pane_undo_click = true;
+                    } else {
+                        undo_click = true;
+                    }
                 }
             }
             y -= 48.0;
         }
         if undo_click {
             self.do_undo(now);
+        }
+        if pane_undo_click {
+            self.panes.undo_close(now);
+            self.notices.retain(|n| !n.pane_undo);
         }
     }
 
@@ -1679,7 +1573,7 @@ impl App {
             format!("fps    {fps:3}  (continuous repaint while open)"),
             format!("input→frame  last {llast:5.1}  p50 {l50:5.1} ms"),
             format!("rss    {:.1} MB", self.rss),
-            format!("chart  10M pts · LOD min/max per px column"),
+            format!("chart  10M pts shown · prefix sums, per-px seed means"),
         ];
         let w = 380.0;
         let r = Rect::from_min_size(pos2(screen.right() - w - 12.0, 52.0), vec2(w, 14.0 + lines.len() as f32 * 16.0));
@@ -1720,16 +1614,4 @@ fn save_png(path: &str, img: &egui::ColorImage) {
 #[allow(dead_code)]
 fn unused() -> CornerRadius {
     CornerRadius::ZERO
-}
-
-fn commas(v: f64) -> String {
-    let s = format!("{:.0}", v.max(0.0));
-    let mut out = String::new();
-    for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
 }

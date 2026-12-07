@@ -1,0 +1,1358 @@
+//! The Panes view: machine bar, machine sections, split trees of panes, and
+//! every pane operation with its animation (split, close, undo close, zoom,
+//! focus, Health⇄btop, machine focus, section machine swap, stagger-in).
+//!
+//! egui is immediate mode and has no layout engine for this, so the split
+//! tree, the flex maths and all animation state live here. Each animated value
+//! is a `Tween` (anim.rs) that can be retargeted mid-flight from the value on
+//! screen. egui's own `animate_bool_with_time` is only used for the 90 ms
+//! hover fade of the pane tools.
+
+use crate::anim::{Tween, ease, lerp};
+use crate::chart::{self, Series};
+use crate::kinds;
+use crate::model::{self, Lcg, Machine};
+use crate::theme::*;
+use egui::emath::TSTransform;
+use egui::epaint::RectShape;
+use egui::{Align2, Color32, CursorIcon, Event, Id, LayerId, Order, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
+use std::collections::HashMap;
+
+pub type Pid = u32;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Health,
+    Runs,
+    Chart,
+    Btop,
+    Term,
+}
+
+pub struct Pane {
+    pub id: Pid,
+    pub kind: Kind,
+    pub machine: usize,
+    /// focus crossfade, linear, 0 = unfocused, 1 = focused
+    pub foc: Tween,
+    /// body opacity for the Health⇄btop morph
+    pub body: Tween,
+    pub morph_to: Option<Kind>,
+    pub enter_t0: Option<f64>,
+    pub closing: Option<f64>,
+    pub stag_t0: Option<f64>,
+    pub lines: Vec<Vec<kinds::Span>>,
+    pub buf: String,
+    pub net: Vec<f32>,
+    pub scroll: f32,
+    pub cview: chart::View,
+}
+
+pub enum Node {
+    Leaf(Pid),
+    Split { row: bool, kids: Vec<Child> },
+}
+
+pub struct Child {
+    pub node: Node,
+    /// flex-grow from resizing
+    pub grow: f32,
+    /// 0..1 multiplier on grow, animated on split/close (the mockup animates flex-grow from .0001)
+    pub size: Tween,
+}
+
+impl Child {
+    fn leaf(p: Pid) -> Self {
+        Child { node: Node::Leaf(p), grow: 1.0, size: Tween::fixed(1.0) }
+    }
+    fn split(row: bool, kids: Vec<Child>) -> Self {
+        Child { node: Node::Split { row, kids }, grow: 1.0, size: Tween::fixed(1.0) }
+    }
+}
+
+pub struct Section {
+    pub machine: usize,
+    pub grow: f32,
+    pub root: Child,
+    /// shown/hidden by the machine bar: flex (spring, `split`) and opacity (linear, `close`)
+    pub vis: Tween,
+    pub op: Tween,
+    /// machine swap: area fades to .25 (`fast`), swaps, fades back
+    pub area: Tween,
+    pub swap_to: Option<usize>,
+    pub zoom: Option<Pid>,
+    /// zoomed pane rect: 0 = in the tree, 1 = whole area (spring, `zoom`)
+    pub zt: Tween,
+    /// other panes fade out (linear, `zoom`)
+    pub zf: Tween,
+}
+
+struct Closed {
+    kind: Kind,
+    machine: usize,
+    row: bool,
+    near: Pid,
+    at: f64,
+    lines: Vec<Vec<kinds::Span>>,
+}
+
+pub enum NoticeReq {
+    Text(String),
+    Closed(String),
+}
+
+#[derive(Default, Clone, Copy, Debug)]
+pub struct Targets {
+    pub health_tool: Option<Pos2>,
+    pub runs_title: Option<Pos2>,
+    pub health_title: Option<Pos2>,
+    pub chart: Option<Pos2>,
+}
+
+struct Div {
+    rect: Rect,
+    row: bool,
+    sec: usize,
+    path: Vec<usize>,
+    i: usize,
+    a_px: f32,
+    b_px: f32,
+}
+
+struct Drag {
+    sec: usize,
+    path: Vec<usize>,
+    i: usize,
+    row: bool,
+    sa: f32,
+    tot: f32,
+    sum: f32,
+    start: f32,
+}
+
+pub struct Panes {
+    pub secs: Vec<Section>,
+    pub panes: HashMap<Pid, Pane>,
+    pub focus: Pid,
+    next: Pid,
+    pub mfocus: usize,
+    mthumb: (Tween, Tween),
+    pending_focus: Option<(f64, usize)>,
+    undo: Vec<Closed>,
+    /// the arm the chart compares with control (1 = carry2x, 2 = carry4x) and the selected seed
+    pub arm: usize,
+    pub seed: usize,
+    pub ms: Vec<Machine>,
+    rng: Lcg,
+    last_drift: f64,
+    menu: Option<(usize, Rect, f64)>,
+    pub rects: HashMap<Pid, Rect>,
+    divs: Vec<Div>,
+    drag: Option<Drag>,
+    pub notices: Vec<NoticeReq>,
+    /// set when an action started an animation this frame (bench: input → first motion)
+    pub anim_started: bool,
+    cols: Vec<chart::Col>,
+    pub targets: Targets,
+    pub chart_changed: bool,
+}
+
+const AREA_TOP: f32 = 34.0; // section header height
+
+impl Panes {
+    pub fn new() -> Self {
+        let mut s = Panes {
+            secs: vec![],
+            panes: HashMap::new(),
+            focus: 0,
+            next: 1,
+            mfocus: 0,
+            mthumb: (Tween::fixed(50.0), Tween::fixed(64.0)),
+            pending_focus: None,
+            undo: vec![],
+            arm: 1,
+            seed: 0,
+            ms: model::machines(),
+            rng: Lcg(7),
+            last_drift: 0.0,
+            menu: None,
+            rects: HashMap::new(),
+            divs: vec![],
+            drag: None,
+            notices: vec![],
+            anim_started: false,
+            cols: vec![],
+            targets: Targets::default(),
+            chart_changed: false,
+        };
+        s.reset();
+        s
+    }
+
+    /// The mockup's initial trees.
+    pub fn reset(&mut self) {
+        self.panes.clear();
+        self.secs.clear();
+        self.undo.clear();
+        self.mfocus = 0;
+        self.mthumb = (Tween::fixed(50.0), Tween::fixed(64.0));
+        let h0 = self.new_pane(Kind::Health, 0);
+        let r0 = self.new_pane(Kind::Runs, 0);
+        let h1 = self.new_pane(Kind::Health, 1);
+        let b1 = self.new_pane(Kind::Btop, 1);
+        let t2 = self.new_pane(Kind::Term, 2);
+        let mk = |machine, grow, root| Section {
+            machine,
+            grow,
+            root,
+            vis: Tween::fixed(1.0),
+            op: Tween::css(1.0),
+            area: Tween::css(1.0),
+            swap_to: None,
+            zoom: None,
+            zt: Tween::fixed(0.0),
+            zf: Tween::lin(0.0),
+        };
+        let mut c0 = Child::split(false, vec![Child::leaf(h0), Child::leaf(r0)]);
+        if let Node::Split { kids, .. } = &mut c0.node {
+            kids[1].grow = 1.25; // the mockup uses s:[1,1.25] (SPEC says 1.1; the reference PNG matches 1.25)
+        }
+        self.secs.push(mk(0, 1.15, c0));
+        self.secs.push(mk(1, 1.0, Child::split(false, vec![Child::leaf(h1), Child::leaf(b1)])));
+        self.secs.push(mk(2, 0.9, Child::leaf(t2)));
+        self.focus = h0;
+        self.panes.get_mut(&h0).unwrap().foc.snap(1.0);
+    }
+
+    fn new_pane(&mut self, kind: Kind, machine: usize) -> Pid {
+        let id = self.next;
+        self.next += 1;
+        let mut p = Pane {
+            id,
+            kind,
+            machine,
+            foc: Tween::lin(0.0),
+            body: Tween::css(1.0),
+            morph_to: None,
+            enter_t0: None,
+            closing: None,
+            stag_t0: None,
+            lines: vec![],
+            buf: String::new(),
+            net: (0..240).map(|i| 4.0 + 3.0 * (i as f32 / 7.0).sin() + ((i * 7919) % 100) as f32 / 50.0).collect(),
+            scroll: 0.0,
+            cview: chart::View::default(),
+        };
+        if kind == Kind::Term {
+            p.lines = kinds::term_boot(self.ms[machine].key);
+        }
+        self.panes.insert(id, p);
+        id
+    }
+
+    pub fn kind_title(&self, p: &Pane) -> String {
+        match p.kind {
+            Kind::Health => "Health".into(),
+            Kind::Runs => "Runs".into(),
+            Kind::Chart => format!("{}-s{}", chart::ARMS[self.arm], self.seed + 1),
+            Kind::Btop => "btop".into(),
+            Kind::Term => "Terminal".into(),
+        }
+    }
+
+    // ---------------- tree helpers ----------------
+    fn sec_of(&self, id: Pid) -> Option<usize> {
+        self.secs.iter().position(|s| contains(&s.root, id))
+    }
+
+    pub fn leaves_in_order(&self) -> Vec<Pid> {
+        let mut v = vec![];
+        for s in &self.secs {
+            leaves(&s.root, &mut v);
+        }
+        v
+    }
+
+    fn visible_sec(&self, i: usize) -> bool {
+        self.mfocus == 0 || self.secs[i].machine + 1 == self.mfocus
+    }
+
+    // ---------------- operations ----------------
+    pub fn set_focus(&mut self, id: Pid, now: f64) {
+        if id == self.focus || !self.panes.contains_key(&id) {
+            return;
+        }
+        if let Some(p) = self.panes.get_mut(&self.focus) {
+            p.foc.set(0.0, now, T_FOCUS);
+        }
+        self.focus = id;
+        self.panes.get_mut(&id).unwrap().foc.set(1.0, now, T_FOCUS);
+        self.anim_started = true;
+    }
+
+    pub fn split(&mut self, target: Pid, row: bool, kind: Kind, now: f64) -> Option<Pid> {
+        let si = self.sec_of(target)?;
+        if self.panes[&target].closing.is_some() {
+            return None;
+        }
+        let machine = self.panes[&target].machine;
+        let np = self.new_pane(kind, machine);
+        self.panes.get_mut(&np).unwrap().enter_t0 = Some(now);
+        let c = find_leaf_mut(&mut self.secs[si].root, target)?;
+        let old = std::mem::replace(&mut c.node, Node::Leaf(0));
+        let mut newc = Child::leaf(np);
+        newc.size.run(0.0, 1.0, now, T_SPLIT);
+        c.node = Node::Split { row, kids: vec![Child { node: old, grow: 1.0, size: Tween::fixed(1.0) }, newc] };
+        // a split while zoomed shows the result in the tree
+        if self.secs[si].zoom.is_some() {
+            self.unzoom_now(si);
+        }
+        self.set_focus(np, now);
+        self.anim_started = true;
+        Some(np)
+    }
+
+    /// Split the focused pane: right makes Runs from Health, else Chart; down makes a Terminal.
+    pub fn split_focused(&mut self, row: bool, now: f64) {
+        let Some(p) = self.panes.get(&self.focus) else { return };
+        let kind = if row {
+            if p.kind == Kind::Health { Kind::Runs } else { Kind::Chart }
+        } else {
+            Kind::Term
+        };
+        self.split(self.focus, row, kind, now);
+    }
+
+    pub fn close(&mut self, id: Pid, now: f64) {
+        let Some(si) = self.sec_of(id) else { return };
+        if self.panes[&id].closing.is_some() {
+            return;
+        }
+        let Some((row, sib)) = parent_info(&self.secs[si].root, id) else {
+            self.notices.push(NoticeReq::Text("This is the last pane here".into()));
+            return;
+        };
+        if self.secs[si].zoom == Some(id) {
+            self.unzoom_now(si);
+        }
+        let p = &self.panes[&id];
+        let title = self.kind_title(p);
+        self.undo.push(Closed { kind: p.kind, machine: p.machine, row, near: sib, at: now, lines: p.lines.clone() });
+        self.panes.get_mut(&id).unwrap().closing = Some(now);
+        if let Some(c) = find_leaf_mut(&mut self.secs[si].root, id) {
+            c.size.set(0.0, now, T_SPLIT);
+        }
+        if self.focus == id {
+            let mut v = vec![];
+            leaves(&self.secs[si].root, &mut v);
+            // the sibling (first pane in it)
+            let to = first_leaf_of_sibling(&self.secs[si].root, id).unwrap_or(sib);
+            let _ = v;
+            self.set_focus(to, now);
+        }
+        self.notices.push(NoticeReq::Closed(title));
+        self.anim_started = true;
+    }
+
+    pub fn close_focused(&mut self, now: f64) {
+        self.close(self.focus, now);
+    }
+
+    pub fn undo_close(&mut self, now: f64) -> bool {
+        let Some(u) = self.undo.pop() else { return false };
+        if now - u.at > 60.0 {
+            return false;
+        }
+        let target = if self.sec_of(u.near).is_some() && self.panes.get(&u.near).is_some_and(|p| p.closing.is_none()) { u.near } else { self.focus };
+        if let Some(np) = self.split(target, u.row, u.kind, now) {
+            let p = self.panes.get_mut(&np).unwrap();
+            p.machine = u.machine;
+            if !u.lines.is_empty() {
+                p.lines = u.lines;
+            }
+            return true;
+        }
+        false
+    }
+
+    pub fn toggle_zoom(&mut self, now: f64) {
+        let Some(si) = self.sec_of(self.focus) else { return };
+        let s = &mut self.secs[si];
+        if s.zoom == Some(self.focus) && s.zt.to > 0.5 {
+            s.zt.set(0.0, now, T_ZOOM);
+            s.zf.set(0.0, now, T_ZOOM);
+        } else {
+            if s.zoom.is_some() && s.zoom != Some(self.focus) {
+                s.zt.snap(0.0);
+                s.zf.snap(0.0);
+            }
+            s.zoom = Some(self.focus);
+            s.zt.set(1.0, now, T_ZOOM);
+            s.zf.set(1.0, now, T_ZOOM);
+        }
+        self.anim_started = true;
+    }
+
+    /// Esc: unzoom whichever section is zoomed. Returns true if something unzoomed.
+    pub fn unzoom(&mut self, now: f64) -> bool {
+        let mut any = false;
+        for s in &mut self.secs {
+            if s.zoom.is_some() && s.zt.to > 0.5 {
+                s.zt.set(0.0, now, T_ZOOM);
+                s.zf.set(0.0, now, T_ZOOM);
+                any = true;
+            }
+        }
+        self.anim_started |= any;
+        any
+    }
+
+    fn unzoom_now(&mut self, si: usize) {
+        let s = &mut self.secs[si];
+        s.zoom = None;
+        s.zt.snap(0.0);
+        s.zf.snap(0.0);
+    }
+
+    /// The mockup's `focusDir`: nearest pane in that direction, scored by distance + 2x off-axis.
+    pub fn focus_dir(&mut self, dx: f32, dy: f32, now: f64) -> bool {
+        let Some(r) = self.rects.get(&self.focus).copied() else { return false };
+        let c = r.center();
+        let mut best = None;
+        let mut bs = f32::MAX;
+        for (&id, q) in &self.rects {
+            if id == self.focus || self.panes.get(&id).is_none_or(|p| p.closing.is_some()) {
+                continue;
+            }
+            if !self.sec_of(id).is_some_and(|si| self.visible_sec(si)) {
+                continue;
+            }
+            let e = q.center() - c;
+            let m = if dx != 0.0 { e.x * dx } else { e.y * dy };
+            if m <= 4.0 {
+                continue;
+            }
+            let sc = m + 2.0 * if dx != 0.0 { e.y.abs() } else { e.x.abs() };
+            if sc < bs {
+                bs = sc;
+                best = Some(id);
+            }
+        }
+        if let Some(b) = best {
+            self.set_focus(b, now);
+            return true;
+        }
+        false
+    }
+
+    /// Health ⇄ btop: body fades out (`fast`), kind swaps, fades back in.
+    pub fn morph(&mut self, id: Pid, now: f64) {
+        let Some(p) = self.panes.get_mut(&id) else { return };
+        let other = match p.kind {
+            Kind::Health => Kind::Btop,
+            Kind::Btop => Kind::Health,
+            _ => return,
+        };
+        match p.morph_to {
+            // mid fade-out and asked again: go back, from the current opacity
+            Some(_) => {
+                p.morph_to = None;
+                p.body.set(1.0, now, T_FAST);
+            }
+            None => {
+                p.morph_to = Some(other);
+                p.body.set(0.0, now, T_FAST);
+            }
+        }
+        self.anim_started = true;
+    }
+
+    /// Machine bar: 0 = All, 1.. = a machine. Other sections shrink to flex 0 and fade.
+    pub fn focus_machine(&mut self, k: usize, now: f64) {
+        if k > self.ms.len() {
+            return;
+        }
+        self.mfocus = k;
+        let (y, hgt) = mbar_item(k);
+        self.mthumb.0.set(y, now, T_FOCUS);
+        self.mthumb.1.set(hgt, now, T_FOCUS);
+        for i in 0..self.secs.len() {
+            let show = self.visible_sec(i);
+            let s = &mut self.secs[i];
+            s.vis.set(if show { 1.0 } else { 0.0 }, now, T_SPLIT);
+            s.op.set(if show { 1.0 } else { 0.0 }, now, T_CLOSE);
+        }
+        if let Some(si) = (0..self.secs.len()).find(|&i| self.visible_sec(i)) {
+            self.pending_focus = Some((now + T_SPLIT, si));
+        }
+        self.anim_started = true;
+    }
+
+    /// Section chevron menu: area fades to 25 %, machine swaps, fades back.
+    pub fn set_machine(&mut self, si: usize, m: usize, now: f64) {
+        let s = &mut self.secs[si];
+        if s.machine == m && s.swap_to.is_none() {
+            return;
+        }
+        s.swap_to = Some(m);
+        s.area.set(0.25, now, T_FAST);
+        self.notices.push(NoticeReq::Text(format!("Section now shows {} · section.set_machine", self.ms[m].key)));
+        self.anim_started = true;
+    }
+
+    /// Entering the Panes view: each pane from opacity 0 and 10 px down, `in` each, `stag` apart.
+    pub fn stagger(&mut self, now: f64) {
+        let order: Vec<Pid> = self
+            .secs
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| self.visible_sec(*i))
+            .flat_map(|(_, s)| {
+                let mut v = vec![];
+                leaves(&s.root, &mut v);
+                v
+            })
+            .collect();
+        for (i, id) in order.iter().enumerate() {
+            if let Some(p) = self.panes.get_mut(id) {
+                p.stag_t0 = Some(now + i as f64 * T_STAG);
+            }
+        }
+        self.anim_started = true;
+    }
+
+    // ---------------- per-frame bookkeeping ----------------
+    pub fn tick(&mut self, now: f64) {
+        if self.last_drift == 0.0 {
+            self.last_drift = now;
+        }
+        while now - self.last_drift >= 1.0 {
+            self.last_drift += 1.0;
+            model::drift(&mut self.ms, &mut self.rng);
+            for p in self.panes.values_mut() {
+                if p.kind == Kind::Btop {
+                    let last = *p.net.last().unwrap();
+                    p.net.push((last + (self.rng.next() - 0.5) * 3.0).max(0.5));
+                    p.net.remove(0);
+                }
+            }
+        }
+        // closes that finished: remove the leaf, the sibling takes the parent's place
+        let done: Vec<Pid> = self.panes.values().filter(|p| p.closing.is_some_and(|t| now - t > T_CLOSE + 0.02)).map(|p| p.id).collect();
+        for id in done {
+            if let Some(si) = self.sec_of(id) {
+                remove_leaf(&mut self.secs[si].root, id);
+            }
+            self.panes.remove(&id);
+        }
+        // morph swaps at the bottom of the fade
+        for p in self.panes.values_mut() {
+            if let Some(k) = p.morph_to
+                && p.body.progress(now) >= 1.0
+            {
+                p.kind = k;
+                p.morph_to = None;
+                p.body.set(1.0, now, T_FAST);
+            }
+            if p.enter_t0.is_some_and(|t| now - t > T_CLOSE) {
+                p.enter_t0 = None;
+            }
+            if p.stag_t0.is_some_and(|t| now - t > T_IN) {
+                p.stag_t0 = None;
+            }
+        }
+        for si in 0..self.secs.len() {
+            let s = &mut self.secs[si];
+            if let Some(m) = s.swap_to
+                && s.area.progress(now) >= 1.0
+            {
+                s.machine = m;
+                s.swap_to = None;
+                s.area.set(1.0, now, T_FAST);
+                let mut v = vec![];
+                leaves(&s.root, &mut v);
+                for id in v {
+                    if let Some(p) = self.panes.get_mut(&id) {
+                        p.machine = m;
+                        if p.kind == Kind::Term {
+                            p.lines = kinds::term_boot(self.ms[m].key);
+                            p.buf.clear();
+                        }
+                    }
+                }
+            }
+            let s = &mut self.secs[si];
+            if s.zoom.is_some() && s.zt.to < 0.5 && !s.zt.active(now) {
+                s.zoom = None;
+            }
+        }
+        if let Some((t, si)) = self.pending_focus
+            && now >= t
+        {
+            self.pending_focus = None;
+            let mut v = vec![];
+            leaves(&self.secs[si].root, &mut v);
+            if let Some(&f) = v.first()
+                && self.sec_of(self.focus) != Some(si)
+            {
+                self.set_focus(f, now);
+            }
+        }
+        self.undo.retain(|u| now - u.at <= 60.0);
+    }
+
+    pub fn animating(&self, now: f64) -> bool {
+        self.panes.values().any(|p| p.foc.active(now) || p.body.active(now) || p.morph_to.is_some() || p.enter_t0.is_some() || p.closing.is_some() || p.stag_t0.is_some())
+            || self.secs.iter().any(|s| {
+                s.vis.active(now) || s.op.active(now) || s.area.active(now) || s.swap_to.is_some() || s.zt.active(now) || s.zf.active(now) || tree_active(&s.root, now)
+            })
+            || self.mthumb.0.active(now)
+            || self.mthumb.1.active(now)
+            || self.pending_focus.is_some()
+            || self.menu.is_some_and(|m| now - m.2 < T_PAL + 0.05)
+    }
+
+    /// Has some started animation visibly moved this frame?
+    pub fn moved(&self, now: f64) -> bool {
+        self.panes.values().any(|p| {
+            p.foc.moved(now)
+                || p.body.moved(now)
+                || p.closing.is_some_and(|t| now > t)
+                || p.enter_t0.is_some_and(|t| now > t)
+                || p.stag_t0.is_some_and(|t| now > t && ease(((now - t) / T_IN) as f32) > 0.002)
+        }) || self.secs.iter().any(|s| s.vis.moved(now) || s.op.moved(now) || s.area.moved(now) || s.zt.moved(now) || s.zf.moved(now) || tree_moved(&s.root, now))
+            || self.mthumb.0.moved(now)
+    }
+
+    // ---------------- input ----------------
+    /// Typing into the focused terminal (and Enter / Backspace).
+    pub fn term_input(&mut self, events: &[Event], now: f64) {
+        let id = self.focus;
+        let Some(p) = self.panes.get(&id) else { return };
+        if p.kind != Kind::Term || p.closing.is_some() {
+            return;
+        }
+        let machine = self.ms[p.machine].key;
+        let mut to_btop = false;
+        let p = self.panes.get_mut(&id).unwrap();
+        for e in events {
+            match e {
+                Event::Text(t) => p.buf.push_str(t),
+                Event::Key { key: egui::Key::Backspace, pressed: true, modifiers, .. } if !modifiers.ctrl && !modifiers.command => {
+                    p.buf.pop();
+                }
+                Event::Key { key: egui::Key::Enter, pressed: true, modifiers, .. } if !modifiers.ctrl && !modifiers.command && !modifiers.shift => {
+                    let c = p.buf.trim().to_string();
+                    let mut l = kinds::prompt(machine);
+                    l.push((p.buf.clone(), FG));
+                    p.lines.push(l);
+                    p.buf.clear();
+                    match c.as_str() {
+                        "" => {}
+                        "clear" => p.lines.clear(),
+                        "ls" => p.lines.push(vec![("configs/".into(), ANSI[4]), ("  ".into(), FG), ("src/".into(), ANSI[4]), ("  pyproject.toml".into(), FG)]),
+                        "btop" => to_btop = true,
+                        "claude" => {
+                            p.lines.push(vec![("✻".into(), ANSI[3]), (" Claude Code ".into(), FG), ("· ~/code/world-models".into(), ANSI[8])]);
+                            p.lines.push(vec![("turing skill loaded · loop mem-carry · 2 items need you".into(), ANSI[8])]);
+                            p.lines.push(vec![("(mockup: Claude Code is not really running here)".into(), ANSI[8])]);
+                            p.lines.push(vec![]);
+                        }
+                        _ => p.lines.push(vec![(format!("zsh: command not found: {c}"), ANSI[1])]),
+                    }
+                }
+                _ => {}
+            }
+        }
+        if to_btop {
+            // like the mockup: `btop` in a terminal turns the pane into btop
+            let p = self.panes.get_mut(&id).unwrap();
+            p.morph_to = Some(Kind::Btop);
+            p.body.set(0.0, now, T_FAST);
+            self.anim_started = true;
+        }
+    }
+
+    /// One line of state for the self-test.
+    pub fn debug_state(&self, agents: bool) -> String {
+        let mut out = format!("view={} mfocus={} focus={} ", if agents { "agents" } else { "panes" }, self.mfocus, self.focus);
+        for s in &self.secs {
+            out.push_str(&format!("[{}:{} z={:?}] ", self.ms[s.machine].key, tree_str(&s.root, &self.panes), s.zoom));
+        }
+        if let Some(p) = self.panes.get(&self.focus)
+            && p.kind == Kind::Term
+        {
+            out.push_str(&format!("term_last={:?}", p.lines.last().map(|l| l.iter().map(|x| x.0.clone()).collect::<String>())));
+        }
+        out
+    }
+
+    pub fn menu_open(&self) -> bool {
+        self.menu.is_some()
+    }
+    pub fn close_menu(&mut self) {
+        self.menu = None;
+    }
+
+    // ---------------- machine bar ----------------
+    pub fn mbar(&mut self, ui: &Ui, p: &Painter, screen: Rect, now: f64, live: bool) {
+        let mut out = vec![];
+        let x = 14.0;
+        let thumb = Rect::from_min_size(pos2(x, self.mthumb.0.get(now)), vec2(60.0, self.mthumb.1.get(now)));
+        out.push(Shape::Rect(RectShape::filled(thumb, 10.0, h(6.0))));
+        let hover = ui.ctx().input(|i| i.pointer.hover_pos());
+        let mut clicked = None;
+        for k in 0..=self.ms.len() {
+            let (y, hh) = mbar_item(k);
+            let r = Rect::from_min_size(pos2(x, y), vec2(60.0, hh));
+            let on = self.mfocus == k;
+            let hov = hover.is_some_and(|q| r.contains(q));
+            let col = if on || hov { FG } else { MUTE };
+            if k == 0 {
+                icon_grid(&mut out, pos2(r.center().x, r.top() + 24.0), col);
+                txt(&mut out, p, pos2(r.center().x, r.top() + 41.0), Align2::CENTER_CENTER, "All", f(10.5), col);
+                out.push(Shape::line_segment([pos2(24.0, r.bottom() + 5.0), pos2(64.0, r.bottom() + 5.0)], Stroke::new(1.0, LINE)));
+            } else {
+                let m = &self.ms[k - 1];
+                icon_machine(&mut out, m.icon, pos2(r.center().x, r.top() + 17.0), col);
+                out.push(Shape::circle_filled(pos2(r.right() - 12.0, r.top() + 11.0), 3.0, OK));
+                let nm = txt_clip(p, m.key, f(10.5), col, 54.0, 1, None);
+                let nw = nm.size().x;
+                out.push(Shape::galley(pos2(r.center().x - nw / 2.0, r.top() + 29.0), nm, col));
+                txt(&mut out, p, pos2(r.center().x, r.top() + 51.0), Align2::CENTER_CENTER, &m.short(), mono(10.5), MUTE);
+            }
+            if live && ui.interact(r, Id::new(("mbar", k)), Sense::click()).clicked() {
+                clicked = Some(k);
+            }
+        }
+        icon_plus(&mut out, pos2(44.0, screen.bottom() - 34.0), MUTE, 5.5);
+        p.extend(out);
+        if let Some(k) = clicked {
+            self.focus_machine(k, now);
+        }
+    }
+
+    // ---------------- the view ----------------
+    pub fn ui(&mut self, ui: &Ui, p: &Painter, area: Rect, now: f64, live: bool, series: &Series) {
+        let ctx = ui.ctx().clone();
+        // sections side by side; hidden ones shrink to flex 0 and give back their 10 px gap
+        let add_w = 36.0;
+        let gaps: f32 = self.secs.iter().map(|s| 10.0 * s.vis.get(now).clamp(0.0, 1.0)).sum();
+        let avail = (area.width() - add_w - gaps).max(0.0);
+        let effs: Vec<f32> = self.secs.iter().map(|s| s.grow * s.vis.get(now).max(1e-4)).collect();
+        let denom = effs.iter().sum::<f32>().max(1.0);
+        let mut x = area.left();
+        let mut sec_rects = vec![];
+        for (i, s) in self.secs.iter().enumerate() {
+            let w = avail * effs[i] / denom;
+            sec_rects.push(Rect::from_min_max(pos2(x, area.top()), pos2(x + w, area.bottom())));
+            x += w + 10.0 * s.vis.get(now).clamp(0.0, 1.0);
+        }
+        // the dashed "add section" column
+        let addr = Rect::from_min_max(pos2(area.right() - add_w, area.top() + AREA_TOP), area.max);
+        dashed_rect(p, addr, alpha(LINE, 1.0));
+        let mut o = vec![];
+        icon_plus(&mut o, addr.center(), MUTE, 5.5);
+        p.extend(o);
+
+        let hover = ctx.input(|i| i.pointer.hover_pos());
+        let pressed = ctx.input(|i| if i.pointer.primary_pressed() { i.pointer.interact_pos() } else { None });
+        self.rects.clear();
+        self.divs.clear();
+        self.targets = Targets::default();
+        let mut actions: Vec<Action> = vec![];
+
+        for si in 0..self.secs.len() {
+            let sr = sec_rects[si];
+            let s_op = self.secs[si].op.get(now).clamp(0.0, 1.0);
+            if s_op < 0.002 || sr.width() < 1.0 {
+                continue;
+            }
+            let sp = p.with_clip_rect(sr.expand2(vec2(2.0, 0.0)).intersect(p.clip_rect()));
+            let mut sp = sp;
+            sp.multiply_opacity(s_op);
+            let slive = live && self.visible_sec(si) && s_op > 0.5;
+            // header
+            let m_idx = self.secs[si].machine;
+            let hy = sr.top() + AREA_TOP / 2.0;
+            let mut out = vec![];
+            let chip_x = sr.left() + 4.0;
+            let m = &self.ms[m_idx];
+            icon_machine(&mut out, m.icon, pos2(chip_x + 16.0, hy), FG);
+            let nr = txt(&mut out, &sp, pos2(chip_x + 32.0, hy), Align2::LEFT_CENTER, m.key, fm(13.0), FG);
+            out.push(Shape::circle_filled(pos2(nr.right() + 11.5, hy), 6.5, alpha(OK, 0.18)));
+            out.push(Shape::circle_filled(pos2(nr.right() + 11.5, hy), 3.5, OK));
+            icon_chev(&mut out, pos2(nr.right() + 29.0, hy), MUTE);
+            let chip = Rect::from_min_max(pos2(chip_x, hy - 14.0), pos2(nr.right() + 39.0, hy + 14.0));
+            if hover.is_some_and(|q| chip.contains(q)) || self.menu.is_some_and(|mm| mm.0 == si) {
+                sp.add(RectShape::filled(chip, 8.0, h(6.0)));
+            }
+            txt(&mut out, &sp, pos2(chip.right() + 8.0, hy), Align2::LEFT_CENTER, &m.head(), mono(12.0), MUTE);
+            sp.extend(out);
+            if slive && ui.interact(chip, Id::new(("chip", si)), Sense::click()).clicked() {
+                self.menu = if self.menu.is_some_and(|mm| mm.0 == si) { None } else { Some((si, chip, now)) };
+            }
+            // tree
+            let ar = Rect::from_min_max(pos2(sr.left(), sr.top() + AREA_TOP), sr.max);
+            let mut prs = vec![];
+            let mut path = vec![];
+            let closing: HashMap<Pid, f64> = self.panes.values().filter_map(|p| p.closing.map(|t| (p.id, t))).collect();
+            layout(&self.secs[si].root, ar, now, &closing, &mut path, si, &mut prs, &mut self.divs);
+            let a_op = self.secs[si].area.get(now);
+            let (zoom, zt, zf) = (self.secs[si].zoom, self.secs[si].zt.get(now), self.secs[si].zf.get(now).clamp(0.0, 1.0));
+            // zoomed pane last so it draws on top
+            prs.sort_by_key(|(id, _)| Some(*id) == zoom);
+            for (id, r) in prs {
+                let r = if Some(id) == zoom { lerp_rect(r, ar, zt) } else { r };
+                self.rects.insert(id, r);
+                let other_fade = if zoom.is_some() && Some(id) != zoom { 1.0 - zf } else { 1.0 };
+                let on_top = zoom.is_none() || Some(id) == zoom;
+                let plive = slive && on_top;
+                self.draw_pane(ui, &sp, id, r, a_op * other_fade, now, plive, hover, pressed, series, &mut actions);
+            }
+        }
+        // dividers: live resize, 2x28 handle on hover
+        let mut dv_shapes = vec![];
+        for (k, d) in self.divs.iter().enumerate() {
+            if !live || d.rect.width() < 1.0 || d.rect.height() < 1.0 || self.secs[d.sec].zoom.is_some() || !self.visible_sec(d.sec) {
+                continue;
+            }
+            let resp = ui.interact(d.rect, Id::new(("div", d.sec, &d.path, d.i)), Sense::drag());
+            let active = self.drag.as_ref().is_some_and(|g| g.sec == d.sec && g.path == d.path && g.i == d.i);
+            if resp.hovered() || active {
+                ctx.set_cursor_icon(if d.row { CursorIcon::ResizeHorizontal } else { CursorIcon::ResizeVertical });
+                let hr = if d.row { Rect::from_center_size(d.rect.center(), vec2(2.0, 28.0)) } else { Rect::from_center_size(d.rect.center(), vec2(28.0, 2.0)) };
+                dv_shapes.push(Shape::Rect(RectShape::filled(hr, 1.0, LINE)));
+            }
+            if resp.drag_started() {
+                let ptr = resp.interact_pointer_pos().unwrap_or(d.rect.center());
+                self.drag = Some(Drag {
+                    sec: d.sec,
+                    path: d.path.clone(),
+                    i: d.i,
+                    row: d.row,
+                    sa: d.a_px,
+                    tot: d.a_px + d.b_px,
+                    sum: 0.0,
+                    start: if d.row { ptr.x } else { ptr.y },
+                });
+                let _ = k;
+            }
+            if resp.drag_stopped() {
+                self.drag = None;
+            }
+        }
+        p.extend(dv_shapes);
+        if let Some(g) = &mut self.drag {
+            if let Some(ptr) = ctx.input(|i| i.pointer.interact_pos()) {
+                let cur = if g.row { ptr.x } else { ptr.y };
+                let fr = ((g.sa + cur - g.start) / g.tot.max(1.0)).clamp(0.12, 0.88);
+                if let Some(Node::Split { kids, .. }) = node_at(&mut self.secs[g.sec].root, &g.path) {
+                    if g.sum == 0.0 {
+                        g.sum = kids[g.i].grow + kids[g.i + 1].grow;
+                    }
+                    kids[g.i].grow = fr * g.sum;
+                    kids[g.i + 1].grow = (1.0 - fr) * g.sum;
+                }
+            }
+            if !ctx.input(|i| i.pointer.primary_down()) {
+                self.drag = None;
+            }
+        }
+        for a in actions {
+            self.run_action(a, now);
+        }
+        self.paint_menu(ui, now);
+    }
+
+    fn run_action(&mut self, a: Action, now: f64) {
+        match a {
+            Action::Focus(id) => self.set_focus(id, now),
+            Action::SplitR(id) => {
+                self.set_focus(id, now);
+                self.split_focused(true, now);
+            }
+            Action::SplitD(id) => {
+                self.set_focus(id, now);
+                self.split_focused(false, now);
+            }
+            Action::Zoom(id) => {
+                self.set_focus(id, now);
+                self.toggle_zoom(now);
+            }
+            Action::Close(id) => self.close(id, now),
+            Action::Morph(id) => {
+                self.set_focus(id, now);
+                self.morph(id, now);
+            }
+            Action::Select(arm, seed) => {
+                if arm != 0 {
+                    self.arm = arm;
+                }
+                self.seed = seed;
+                self.chart_changed = true;
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_pane(
+        &mut self,
+        ui: &Ui,
+        sp: &Painter,
+        id: Pid,
+        r: Rect,
+        extra_op: f32,
+        now: f64,
+        live: bool,
+        hover: Option<Pos2>,
+        pressed: Option<Pos2>,
+        series: &Series,
+        actions: &mut Vec<Action>,
+    ) {
+        let ctx = ui.ctx().clone();
+        let Some(mut pane) = self.panes.remove(&id) else { return };
+        let foc = pane.foc.get(now).clamp(0.0, 1.0);
+        let mut op = extra_op;
+        let mut scale = 1.0;
+        let mut dy = 0.0;
+        if let Some(t) = pane.enter_t0 {
+            op *= (((now - t) / T_CLOSE) as f32).clamp(0.0, 1.0);
+        }
+        if let Some(t) = pane.closing {
+            let k = (((now - t) / T_CLOSE) as f32).clamp(0.0, 1.0);
+            op *= 1.0 - k;
+            scale = 1.0 - 0.03 * ease(k);
+        }
+        if let Some(t) = pane.stag_t0 {
+            let k = ease(((now - t) / T_IN) as f32);
+            op *= k.clamp(0.0, 1.0);
+            dy = 10.0 * (1.0 - k);
+        }
+        let c = r.center();
+        let xf = TSTransform::new(vec2(c.x * (1.0 - scale), c.y * (1.0 - scale) + dy), scale);
+        let emit = |clip: Rect, o: f32, shapes: Vec<Shape>| {
+            if o <= 0.001 {
+                return;
+            }
+            let mut q = sp.with_clip_rect(xf.mul_rect(clip).intersect(sp.clip_rect()));
+            q.multiply_opacity(o);
+            for mut s in shapes {
+                s.transform(xf);
+                q.add(s);
+            }
+        };
+        let live = live && pane.closing.is_none() && op > 0.3;
+        // focus on pointer-down anywhere in the pane (like the mockup)
+        if live && pressed.is_some_and(|q| r.contains(q)) && self.focus != id {
+            actions.push(Action::Focus(id));
+        }
+        let hovered = hover.is_some_and(|q| r.contains(q));
+        let child_op = lerp(0.5, 1.0, foc);
+        // frame
+        let fill = mix(PANE, BG, 0.3 * (1.0 - foc));
+        emit(r.expand(2.0), op, vec![Shape::Rect(RectShape::new(r, 12.0, fill, Stroke::new(1.0, LINE), StrokeKind::Inside))]);
+        // title bar
+        let mut bar = vec![];
+        let bc = pos2(r.left() + 19.0, r.top() + 16.0);
+        let icol = MUTE;
+        match pane.kind {
+            Kind::Health => icon_gauge(&mut bar, bc, icol),
+            Kind::Runs => icon_list(&mut bar, bc, icol),
+            Kind::Chart => icon_chart(&mut bar, bc, icol),
+            Kind::Btop | Kind::Term => icon_term(&mut bar, bc, icol),
+        }
+        let title = self.kind_title(&pane);
+        let tcol = mix(MUTE, FG, foc);
+        let tg = txt_clip(sp, &title, fm(12.0), tcol, (r.width() - 46.0).max(1.0), 1, None);
+        let th = tg.size().y;
+        bar.push(Shape::galley(pos2(r.left() + 34.0, r.top() + 16.0 - th / 2.0), tg, tcol));
+        // tools (fade in on hover, 90 ms linear: egui's built-in animate_bool)
+        let tools_a = ctx.animate_bool_with_time(Id::new(("tools", id)), hovered && live, 0.09);
+        let mut tools: Vec<(Rect, Tool)> = vec![];
+        let mut tx = r.right() - 6.0;
+        let mut list = vec![Tool::Close, Tool::Zoom, Tool::SplitD, Tool::SplitR];
+        match pane.kind {
+            Kind::Health => list.push(Tool::Btop),
+            Kind::Btop => list.push(Tool::Health),
+            _ => {}
+        }
+        for t in list {
+            let tr = Rect::from_min_max(pos2(tx - 24.0, r.top() + 5.0), pos2(tx, r.top() + 27.0));
+            tools.push((tr, t));
+            tx -= 25.0;
+        }
+        if tools_a > 0.0 {
+            let mut ts = vec![];
+            for (tr, t) in &tools {
+                let hov = hover.is_some_and(|q| tr.contains(q));
+                if hov {
+                    ts.push(Shape::Rect(RectShape::filled(*tr, 6.0, h(8.0))));
+                }
+                let col = if hov { FG } else { MUTE };
+                let cc = tr.center();
+                match t {
+                    Tool::Close => icon_x(&mut ts, cc, col, 3.8),
+                    Tool::Zoom => icon_max(&mut ts, cc, col),
+                    Tool::SplitD => icon_rows(&mut ts, cc, col),
+                    Tool::SplitR => icon_cols(&mut ts, cc, col),
+                    Tool::Btop => icon_term(&mut ts, cc, col),
+                    Tool::Health => icon_gauge(&mut ts, cc, col),
+                }
+            }
+            emit(r, op * child_op * tools_a, ts);
+        }
+        emit(r, op * child_op, bar);
+        // body
+        let body = Rect::from_min_max(pos2(r.left(), r.top() + 32.0), r.max);
+        let mut bs: Vec<Shape> = vec![];
+        let m = &self.ms[pane.machine];
+        match pane.kind {
+            Kind::Health => kinds::health(&mut bs, sp, body, m),
+            Kind::Btop => kinds::btop(&mut bs, sp, body, m, &pane.net),
+            Kind::Term => kinds::term(&mut bs, sp, body, &pane.lines, &pane.buf, m.key, foc),
+            Kind::Runs => {
+                let rows = model::machine_runs(m.key, series);
+                let mut hov_row = None;
+                let max_scroll = (rows.len() as f32 * kinds::RUN_ROW + 10.0 - body.height()).max(0.0);
+                if live && hover.is_some_and(|q| body.contains(q)) {
+                    let wheel = ctx.input(|i| i.smooth_scroll_delta.y);
+                    pane.scroll = (pane.scroll - wheel).clamp(0.0, max_scroll);
+                }
+                pane.scroll = pane.scroll.clamp(0.0, max_scroll);
+                for (i, row) in rows.iter().enumerate() {
+                    let rr = kinds::run_row_rect(body, i, pane.scroll).intersect(body);
+                    if rr.height() <= 0.0 || !live {
+                        continue;
+                    }
+                    if hover.is_some_and(|q| rr.contains(q)) {
+                        hov_row = Some(i);
+                    }
+                    if let Some(a) = row.arm
+                        && ui.interact(rr, Id::new(("row", id, i)), Sense::click()).is_pointer_button_down_on()
+                        && (a != self.arm || row.seed != self.seed)
+                        && (a != 0 || row.seed != self.seed)
+                    {
+                        actions.push(Action::Select(a, row.seed));
+                    }
+                }
+                kinds::runs(&mut bs, sp, body, &rows, m.key, (self.arm, self.seed), hov_row, pane.scroll);
+                if self.targets.runs_title.is_none() && m.key == "cthulhu" {
+                    self.targets.runs_title = Some(pos2(r.left() + 60.0, r.top() + 16.0));
+                }
+            }
+            Kind::Chart => {
+                let plot = kinds::plot_rect(body);
+                if live {
+                    let resp = ui.interact(body, Id::new(("chart", id)), Sense::click_and_drag());
+                    let before = pane.cview;
+                    if resp.dragged() {
+                        let d = resp.drag_delta();
+                        if d.x != 0.0 {
+                            pane.cview.pan_px(d.x as f64, plot.width().max(1.0) as f64);
+                        }
+                    }
+                    if resp.double_clicked() {
+                        pane.cview = chart::View::default();
+                    }
+                    if let Some(hp) = hover
+                        && body.contains(hp)
+                    {
+                        let wheel: f32 = ctx.input(|i| {
+                            i.events
+                                .iter()
+                                .map(|e| match e {
+                                    Event::MouseWheel { delta, unit, .. } => {
+                                        let k = match unit {
+                                            egui::MouseWheelUnit::Line => 40.0,
+                                            egui::MouseWheelUnit::Page => 400.0,
+                                            _ => 1.0,
+                                        };
+                                        delta.y * k
+                                    }
+                                    _ => 0.0,
+                                })
+                                .sum()
+                        });
+                        if wheel != 0.0 {
+                            let frac = ((hp.x - plot.left()) / plot.width().max(1.0)).clamp(0.0, 1.0) as f64;
+                            pane.cview.zoom_about((-wheel as f64 * 0.003).exp(), frac);
+                        }
+                    }
+                    if pane.cview != before {
+                        self.chart_changed = true;
+                    }
+                    if self.targets.chart.is_none() {
+                        self.targets.chart = Some(plot.center());
+                    }
+                }
+                let hv = if live { hover } else { None };
+                kinds::chart(&mut bs, sp, body, series, [0, self.arm], pane.cview, &mut self.cols, hv);
+            }
+        }
+        if pane.kind == Kind::Health && m.key == "cthulhu" && self.targets.health_title.is_none() {
+            self.targets.health_title = Some(pos2(r.left() + 60.0, r.top() + 16.0));
+            self.targets.health_tool = tools.iter().find(|t| t.1 == Tool::Btop).map(|t| t.0.center());
+        }
+        if pane.kind == Kind::Btop && m.key == "cthulhu" && self.targets.health_tool.is_none() {
+            self.targets.health_tool = tools.iter().find(|t| t.1 == Tool::Health).map(|t| t.0.center());
+        }
+        emit(body, op * child_op * pane.body.get(now).clamp(0.0, 1.0), bs);
+        // focus edge: 1.5 px, inside the pane edge, crossfades with focus
+        if foc > 0.0 {
+            emit(r.expand(2.0), op, vec![Shape::Rect(RectShape::stroke(r, 12.0, Stroke::new(1.5, alpha(FOCUS, foc)), StrokeKind::Inside))]);
+        }
+        // tool clicks (registered last so they sit above the body)
+        if live && tools_a > 0.05 {
+            for (tr, t) in &tools {
+                if ui.interact(*tr, Id::new(("tool", id, *t as u8)), Sense::click()).clicked() {
+                    actions.push(match t {
+                        Tool::Close => Action::Close(id),
+                        Tool::Zoom => Action::Zoom(id),
+                        Tool::SplitD => Action::SplitD(id),
+                        Tool::SplitR => Action::SplitR(id),
+                        Tool::Btop | Tool::Health => Action::Morph(id),
+                    });
+                }
+            }
+        }
+        self.panes.insert(id, pane);
+    }
+
+    fn paint_menu(&mut self, ui: &Ui, now: f64) {
+        let Some((si, anchor, t0)) = self.menu else { return };
+        let ctx = ui.ctx().clone();
+        let k = (((now - t0) / T_PAL) as f32).clamp(0.0, 1.0);
+        let mut p = ctx.layer_painter(LayerId::new(Order::Foreground, Id::new("menu")));
+        p.multiply_opacity(k);
+        let n = self.ms.len();
+        let r = Rect::from_min_size(pos2(anchor.left(), anchor.bottom() + 6.0 - 4.0 * (1.0 - ease(k))), vec2(250.0, 12.0 + n as f32 * 44.0));
+        p.add(egui::epaint::Shadow { offset: [0, 12], blur: 36, spread: 0, color: Color32::from_black_alpha(90) }.as_shape(r, 12));
+        p.add(RectShape::new(r, 12.0, SIDE, Stroke::new(1.0, LINE), StrokeKind::Inside));
+        let (clicked, ipos, hover) = ctx.input(|i| (i.pointer.primary_pressed(), i.pointer.interact_pos(), i.pointer.hover_pos()));
+        let mut pick = None;
+        for (i, m) in self.ms.iter().enumerate() {
+            let rr = Rect::from_min_size(pos2(r.left() + 6.0, r.top() + 6.0 + i as f32 * 44.0), vec2(r.width() - 12.0, 44.0));
+            if hover.is_some_and(|q| rr.contains(q)) {
+                p.rect_filled(rr, 8.0, h(8.0));
+            }
+            let mut o = vec![];
+            icon_machine(&mut o, m.icon, pos2(rr.left() + 16.0, rr.center().y), FG);
+            p.extend(o);
+            p.text(pos2(rr.left() + 36.0, rr.top() + 14.0), Align2::LEFT_CENTER, m.key, fm(13.0), FG);
+            p.text(pos2(rr.left() + 36.0, rr.top() + 31.0), Align2::LEFT_CENTER, m.sub, f(11.5), MUTE);
+            p.circle_filled(pos2(rr.right() - 14.0, rr.center().y), 3.5, OK);
+            if clicked && ipos.is_some_and(|q| rr.contains(q)) {
+                pick = Some(i);
+            }
+        }
+        if let Some(m) = pick {
+            self.menu = None;
+            self.set_machine(si, m, now);
+        } else if clicked && ipos.is_some_and(|q| !r.contains(q) && !anchor.contains(q)) {
+            self.menu = None;
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Tool {
+    Close,
+    Zoom,
+    SplitD,
+    SplitR,
+    Btop,
+    Health,
+}
+
+enum Action {
+    Focus(Pid),
+    SplitR(Pid),
+    SplitD(Pid),
+    Zoom(Pid),
+    Close(Pid),
+    Morph(Pid),
+    Select(usize, usize),
+}
+
+/// Machine bar item k (0 = All): (top y, height). 60 x 64 items, 2 px gap, a 6 px separator after All.
+pub fn mbar_item(k: usize) -> (f32, f32) {
+    if k == 0 { (50.0, 64.0) } else { (50.0 + 64.0 + 10.0 + (k - 1) as f32 * 66.0, 64.0) }
+}
+
+fn lerp_rect(a: Rect, b: Rect, t: f32) -> Rect {
+    Rect::from_min_max(a.min + (b.min - a.min) * t, a.max + (b.max - a.max) * t)
+}
+
+fn dashed_rect(p: &Painter, r: Rect, col: Color32) {
+    let s = Stroke::new(1.0, col);
+    let r = r.shrink(0.5);
+    let rad = 12.0;
+    let segs = [
+        [pos2(r.left() + rad, r.top()), pos2(r.right() - rad, r.top())],
+        [pos2(r.left() + rad, r.bottom()), pos2(r.right() - rad, r.bottom())],
+        [pos2(r.left(), r.top() + rad), pos2(r.left(), r.bottom() - rad)],
+        [pos2(r.right(), r.top() + rad), pos2(r.right(), r.bottom() - rad)],
+    ];
+    for sg in segs {
+        p.extend(Shape::dashed_line(&sg, s, 3.0, 3.0));
+    }
+    // corners as quarter arcs
+    for (c, a0) in [
+        (pos2(r.left() + rad, r.top() + rad), std::f32::consts::PI),
+        (pos2(r.right() - rad, r.top() + rad), -std::f32::consts::FRAC_PI_2),
+        (pos2(r.right() - rad, r.bottom() - rad), 0.0),
+        (pos2(r.left() + rad, r.bottom() - rad), std::f32::consts::FRAC_PI_2),
+    ] {
+        let pts: Vec<Pos2> = (0..=6).map(|i| c + vec2((a0 + i as f32 / 6.0 * std::f32::consts::FRAC_PI_2).cos(), (a0 + i as f32 / 6.0 * std::f32::consts::FRAC_PI_2).sin()) * rad).collect();
+        p.add(Shape::line(pts, s));
+    }
+}
+
+// ---------------- tree functions ----------------
+fn tree_str(c: &Child, panes: &HashMap<Pid, Pane>) -> String {
+    match &c.node {
+        Node::Leaf(p) => format!("{}{:?}", p, panes.get(p).map(|x| x.kind)),
+        Node::Split { row, kids } => format!("{}({})", if *row { "R" } else { "C" }, kids.iter().map(|k| tree_str(k, panes)).collect::<Vec<_>>().join(",")),
+    }
+}
+
+fn contains(c: &Child, id: Pid) -> bool {
+    match &c.node {
+        Node::Leaf(p) => *p == id,
+        Node::Split { kids, .. } => kids.iter().any(|k| contains(k, id)),
+    }
+}
+
+fn leaves(c: &Child, out: &mut Vec<Pid>) {
+    match &c.node {
+        Node::Leaf(p) => out.push(*p),
+        Node::Split { kids, .. } => kids.iter().for_each(|k| leaves(k, out)),
+    }
+}
+
+fn find_leaf_mut(c: &mut Child, id: Pid) -> Option<&mut Child> {
+    if matches!(c.node, Node::Leaf(p) if p == id) {
+        return Some(c);
+    }
+    if let Node::Split { kids, .. } = &mut c.node {
+        for k in kids {
+            if let Some(x) = find_leaf_mut(k, id) {
+                return Some(x);
+            }
+        }
+    }
+    None
+}
+
+/// (direction of the parent split, first leaf of a sibling) for a leaf that has a parent.
+fn parent_info(c: &Child, id: Pid) -> Option<(bool, Pid)> {
+    if let Node::Split { row, kids } = &c.node {
+        if let Some(i) = kids.iter().position(|k| matches!(k.node, Node::Leaf(p) if p == id)) {
+            let j = if i + 1 < kids.len() { i + 1 } else { i - 1 };
+            let mut v = vec![];
+            leaves(&kids[j], &mut v);
+            return Some((*row, v[0]));
+        }
+        for k in kids {
+            if let Some(x) = parent_info(k, id) {
+                return Some(x);
+            }
+        }
+    }
+    None
+}
+
+fn first_leaf_of_sibling(c: &Child, id: Pid) -> Option<Pid> {
+    parent_info(c, id).map(|x| x.1)
+}
+
+fn remove_leaf(c: &mut Child, id: Pid) -> bool {
+    if let Node::Split { kids, .. } = &mut c.node {
+        if let Some(i) = kids.iter().position(|k| matches!(k.node, Node::Leaf(p) if p == id)) {
+            kids.remove(i);
+            if kids.len() == 1 {
+                let k = kids.pop().unwrap();
+                c.node = k.node; // the sibling takes the parent's flex
+            }
+            return true;
+        }
+        for k in kids.iter_mut() {
+            if remove_leaf(k, id) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn node_at<'a>(c: &'a mut Child, path: &[usize]) -> Option<&'a mut Node> {
+    let mut cur = c;
+    for &i in path {
+        match &mut cur.node {
+            Node::Split { kids, .. } => cur = kids.get_mut(i)?,
+            Node::Leaf(_) => return None,
+        }
+    }
+    Some(&mut cur.node)
+}
+
+fn tree_active(c: &Child, now: f64) -> bool {
+    c.size.active(now)
+        || match &c.node {
+            Node::Split { kids, .. } => kids.iter().any(|k| tree_active(k, now)),
+            _ => false,
+        }
+}
+fn tree_moved(c: &Child, now: f64) -> bool {
+    c.size.moved(now)
+        || match &c.node {
+            Node::Split { kids, .. } => kids.iter().any(|k| tree_moved(k, now)),
+            _ => false,
+        }
+}
+
+/// CSS-flex-like layout: kids share the space by grow x size (if the grows add up to less
+/// than 1 they only get that share, as in CSS); 8 px dividers that shrink with a closing pane.
+#[allow(clippy::too_many_arguments)]
+fn layout(c: &Child, r: Rect, now: f64, closing: &HashMap<Pid, f64>, path: &mut Vec<usize>, sec: usize, out: &mut Vec<(Pid, Rect)>, divs: &mut Vec<Div>) {
+    match &c.node {
+        Node::Leaf(p) => out.push((*p, r)),
+        Node::Split { row, kids } => {
+            let n = kids.len();
+            let dvf = |k: &Child| match k.node {
+                Node::Leaf(p) => closing.get(&p).map_or(1.0, |t| 1.0 - (((now - t) / T_CLOSE) as f32).clamp(0.0, 1.0)),
+                _ => 1.0,
+            };
+            let dw: Vec<f32> = (0..n.saturating_sub(1)).map(|i| 8.0 * dvf(&kids[i]).min(dvf(&kids[i + 1]))).collect();
+            let total = if *row { r.width() } else { r.height() };
+            let avail = (total - dw.iter().sum::<f32>()).max(0.0);
+            let effs: Vec<f32> = kids.iter().map(|k| k.grow * k.size.get(now).max(1e-4)).collect();
+            let denom = effs.iter().sum::<f32>().max(1.0);
+            let mut pos = if *row { r.left() } else { r.top() };
+            let sizes: Vec<f32> = effs.iter().map(|e| avail * e / denom).collect();
+            for (i, k) in kids.iter().enumerate() {
+                let len = sizes[i];
+                let kr = if *row {
+                    Rect::from_min_max(pos2(pos, r.top()), pos2(pos + len, r.bottom()))
+                } else {
+                    Rect::from_min_max(pos2(r.left(), pos), pos2(r.right(), pos + len))
+                };
+                path.push(i);
+                layout(k, kr, now, closing, path, sec, out, divs);
+                path.pop();
+                pos += len;
+                if i + 1 < n {
+                    let d = dw[i];
+                    let dr = if *row {
+                        Rect::from_min_max(pos2(pos, r.top()), pos2(pos + d, r.bottom()))
+                    } else {
+                        Rect::from_min_max(pos2(r.left(), pos), pos2(r.right(), pos + d))
+                    };
+                    divs.push(Div { rect: dr, row: *row, sec, path: path.clone(), i, a_px: sizes[i], b_px: sizes[i + 1] });
+                    pos += d;
+                }
+            }
+        }
+    }
+}

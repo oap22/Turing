@@ -59,19 +59,38 @@ pub fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
+/// Which curve a tween follows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Curve {
+    /// The mockup's "natural" spring (see `ease`).
+    Spring,
+    Linear,
+    /// CSS's default `ease` = cubic-bezier(.25,.1,.25,1) (used where the mockup sets no easing).
+    CssEase,
+}
+
 /// A value that animates from `from` to `to` over `dur` seconds.
+/// Interruptible: `set` starts the new tween from the value shown right now.
+/// (Like a CSS transition being retargeted, it restarts the curve, so the
+/// velocity is not carried over. A physics spring would carry it.)
 #[derive(Clone, Copy, Debug)]
 pub struct Tween {
     pub from: f32,
     pub to: f32,
     pub t0: f64,
     pub dur: f64,
-    pub spring: bool,
+    pub curve: Curve,
 }
 
 impl Tween {
     pub fn fixed(v: f32) -> Self {
-        Self { from: v, to: v, t0: 0.0, dur: 0.0, spring: true }
+        Self { from: v, to: v, t0: 0.0, dur: 0.0, curve: Curve::Spring }
+    }
+    pub fn lin(v: f32) -> Self {
+        Self { curve: Curve::Linear, ..Self::fixed(v) }
+    }
+    pub fn css(v: f32) -> Self {
+        Self { curve: Curve::CssEase, ..Self::fixed(v) }
     }
     pub fn progress(&self, now: f64) -> f32 {
         if self.dur <= 0.0 {
@@ -81,11 +100,20 @@ impl Tween {
     }
     pub fn get(&self, now: f64) -> f32 {
         let p = self.progress(now);
-        let e = if self.spring { ease(p) } else { p };
+        let e = match self.curve {
+            Curve::Spring => ease(p),
+            Curve::Linear => p,
+            Curve::CssEase => cubic_bezier(0.25, 0.1, 0.25, 1.0, p),
+        };
         lerp(self.from, self.to, e)
     }
     pub fn active(&self, now: f64) -> bool {
         self.dur > 0.0 && now - self.t0 < self.dur
+    }
+    /// True once the tween has started and moved off its start value (for the
+    /// input-to-first-motion metric).
+    pub fn moved(&self, now: f64) -> bool {
+        self.active(now) && now > self.t0 && (self.get(now) - self.from).abs() > 1e-4
     }
     /// Retarget, starting from the current value.
     pub fn set(&mut self, to: f32, now: f64, dur: f64) {
@@ -93,6 +121,14 @@ impl Tween {
             return;
         }
         let cur = self.get(now);
-        *self = Self { from: cur, to, t0: now, dur, spring: self.spring };
+        *self = Self { from: cur, to, t0: now, dur, curve: self.curve };
+    }
+    /// Jump to a value with no animation.
+    pub fn snap(&mut self, v: f32) {
+        *self = Self { from: v, to: v, t0: 0.0, dur: 0.0, curve: self.curve };
+    }
+    /// Start from `from` (even if not there now) and animate to `to`.
+    pub fn run(&mut self, from: f32, to: f32, now: f64, dur: f64) {
+        *self = Self { from, to, t0: now, dur, curve: self.curve };
     }
 }

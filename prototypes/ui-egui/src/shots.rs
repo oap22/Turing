@@ -1,0 +1,121 @@
+//! `--offscreen --screenshot out.png [--scene NAME] [--shot-at T]` (build with `--features shots`).
+//!
+//! WSLg's compositor keeps crashing on this box, so screenshots are rendered
+//! offscreen: egui_kittest runs the real `App` (same `ui()` code) with a fixed
+//! 1/60 s step and renders the frame with wgpu. In WSL, wgpu's only Vulkan
+//! device is lavapipe (CPU), which is fine for pixels but says nothing about speed.
+
+use crate::app::{App, Args};
+use egui_kittest::Harness;
+
+pub fn run(mut args: Args) {
+    let out = args.screenshot.take().expect("--screenshot");
+    let t = args.shot_at.unwrap_or(1.5);
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1440.0, 900.0))
+        .with_pixels_per_point(args.ppp)
+        .with_step_dt(1.0 / 60.0)
+        .with_max_steps(100_000)
+        .wgpu()
+        .build_eframe(|cc| App::new(cc, args.clone()));
+    let steps = (t * 60.0).round() as usize;
+    for _ in 0..steps {
+        if let Some(p) = h.state_mut().take_scene_ptr() {
+            h.event(egui::Event::PointerMoved(p));
+        }
+        h.step();
+    }
+    let img = h.render().expect("render");
+    img.save(&out).expect("save png");
+    println!("offscreen screenshot written to {out} ({}x{}) at t={t:.3}s", img.width(), img.height());
+}
+
+/// `--offscreen --selftest`: drives the v2 anim script through egui input
+/// (keys and clicks, simulated time) and prints the pane state after each step.
+pub fn selftest(args: Args) {
+    use egui::{Event, Key, Modifiers, PointerButton};
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1440.0, 900.0))
+        .with_step_dt(1.0 / 60.0)
+        .with_max_steps(100_000)
+        .build_eframe(|cc| App::new(cc, args.clone()));
+    let run = |h: &mut Harness<App>, s: f32| {
+        for _ in 0..(s * 60.0) as usize {
+            h.step();
+        }
+    };
+    let key = |h: &mut Harness<App>, k: Key, m: Modifiers| {
+        h.event(Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: m });
+        h.step();
+        h.event(Event::Key { key: k, physical_key: None, pressed: false, repeat: false, modifiers: m });
+    };
+    let click = |h: &mut Harness<App>, p: egui::Pos2| {
+        h.event(Event::PointerMoved(p));
+        h.step();
+        h.event(Event::PointerButton { pos: p, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+        h.step();
+        h.event(Event::PointerButton { pos: p, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    };
+    let ctrl = Modifiers::COMMAND;
+    let cs = Modifiers { shift: true, ..Modifiers::COMMAND };
+    run(&mut h, 1.0);
+    println!("start      {}", h.state().debug_state());
+    let steps: Vec<(&str, Key, Modifiers)> = vec![
+        ("split R", Key::D, ctrl),
+        ("split D", Key::D, cs),
+        ("focus L", Key::ArrowLeft, ctrl),
+        ("focus R", Key::ArrowRight, ctrl),
+        ("focus D", Key::ArrowDown, ctrl),
+        ("focus U", Key::ArrowUp, ctrl),
+        ("zoom", Key::Enter, cs),
+        ("unzoom", Key::Escape, Modifiers::NONE),
+        ("close", Key::W, ctrl),
+        ("close", Key::W, ctrl),
+        ("undo", Key::T, cs),
+    ];
+    for (name, k, m) in steps {
+        key(&mut h, k, m);
+        run(&mut h, 0.5);
+        println!("{name:10} {}", h.state().debug_state());
+    }
+    let t = h.state().targets();
+    if let Some(p) = t.health_tool {
+        click(&mut h, t.health_title.unwrap());
+        run(&mut h, 0.2);
+        click(&mut h, p);
+        run(&mut h, 0.6);
+        println!("btop       {}", h.state().debug_state());
+        let p = h.state().targets().health_tool.unwrap_or(p);
+        click(&mut h, p);
+        run(&mut h, 0.6);
+        println!("health     {}", h.state().debug_state());
+    }
+    key(&mut h, Key::Num2, Modifiers::ALT);
+    run(&mut h, 0.5);
+    println!("mach cth   {}", h.state().debug_state());
+    key(&mut h, Key::Num1, Modifiers::ALT);
+    run(&mut h, 0.5);
+    println!("all        {}", h.state().debug_state());
+    key(&mut h, Key::Num2, ctrl);
+    run(&mut h, 0.5);
+    key(&mut h, Key::Num1, ctrl);
+    run(&mut h, 0.2);
+    println!("stagger    {}", h.state().debug_state());
+    run(&mut h, 1.2);
+    // terminal typing
+    let order = h.state().debug_term_target();
+    if let Some(p) = order {
+        click(&mut h, p);
+        for c in ["l", "s"] {
+            h.event(Event::Text(c.into()));
+            h.step();
+        }
+        key(&mut h, Key::Enter, Modifiers::NONE);
+        run(&mut h, 0.2);
+        println!("term       {}", h.state().debug_state());
+    }
+    let img = h.render();
+    if let Ok(img) = img {
+        let _ = img.save("selftest-end.png");
+    }
+}

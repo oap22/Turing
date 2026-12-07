@@ -1,253 +1,224 @@
-//! 10M-point loss curve with a min/max LOD pyramid.
+//! Loss curves in the mockup's style. Data model copied from
+//! `prototypes/ui-gpui/src/chart.rs` (commit d0d9478), plus the third arm.
 //!
-//! Each frame we split the visible x range into one bucket per *physical*
-//! pixel column and ask the pyramid for min/max of that bucket. The pyramid
-//! has levels with block sizes 8, 64, 512, ... ; a range query uses whole
-//! blocks of the coarsest level that fits and recurses into finer levels for
-//! the two ragged ends, so a query costs O(8 * levels) no matter how many
-//! points the column covers. Every point counts; no fixed subset.
-//! Columns become one quad each (min..max), in a single mesh.
-//! When zoomed in past ~1 point per column we draw the real polyline.
+//! 3 arms (control, carry2x, carry4x) x 5 seeds x 1M steps = 15,000,000 points.
+//! The chart shows 2 arms at a time (control + the arm Runs selected), so
+//! 10,000,000 points are on screen. Each series is stored as an f64 prefix
+//! sum, so the mean of any step range is O(1). Per pixel column we take each
+//! seed's mean over the column, then draw the band (min..max across seeds) and
+//! the line (mean across seeds), like `drawChart` in the mockup.
+//!
+//! carry4x is still "running" in the mockup (150 of 200 steps), so it only has
+//! data up to 750k steps; columns past that are empty.
 
-use egui::{Color32, Mesh, Pos2, Rect, Shape, Stroke, pos2};
-
-pub const N: usize = 10_000_000;
+pub const ARMS: [&str; 3] = ["control", "carry2x", "carry4x"];
+pub const SEEDS: usize = 5;
+/// Steps per series.
+pub const N: usize = 1_000_000;
+/// Steps that exist per arm (carry4x is 75 % done, like the mockup's len.carry4x = 150/200).
+pub const LEN: [usize; 3] = [N, N, 750_000];
+const EFF: [f64; 3] = [0.0, 0.034, 0.012];
 
 pub struct Series {
-    pub y: Vec<f32>,
-    levels: Vec<Vec<(f32, f32)>>, // levels[k] block size = 8^(k+1)
-    pub ymin: f32,
-    pub ymax: f32,
+    /// pre[arm][seed][i] = sum of y[0..i]
+    pre: Vec<Vec<Vec<f64>>>,
+}
+
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> f64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 11) as f64 / (1u64 << 53) as f64 - 0.5
+    }
 }
 
 impl Series {
-    pub fn generate(n: usize) -> Self {
-        let mut s: u64 = 0x9E37_79B9_7F4A_7C15;
-        let mut y = Vec::with_capacity(n);
-        for i in 0..n {
-            s ^= s << 13;
-            s ^= s >> 7;
-            s ^= s << 17;
-            let u = (s >> 11) as f64 / (1u64 << 53) as f64; // [0,1)
-            let x = i as f64;
-            let noise = (u * 2.0 - 1.0) * 0.05;
-            let v = 2.5 * (-x / 2e6).exp() + 0.3 + noise + 0.03 * (x / 4e5).sin();
-            y.push(v as f32);
-        }
-        let mut levels: Vec<Vec<(f32, f32)>> = Vec::new();
-        // level 0 from raw
-        let l0: Vec<(f32, f32)> = y
-            .chunks_exact(8)
-            .map(|c| c.iter().fold((f32::MAX, f32::MIN), |(a, b), &v| (a.min(v), b.max(v))))
-            .collect();
-        levels.push(l0);
-        loop {
-            let prev = levels.last().unwrap();
-            if prev.len() < 16 {
-                break;
+    pub fn generate() -> Self {
+        let mut r = Rng(0x9E3779B97F4A7C15);
+        let s_off: Vec<f64> = (0..SEEDS).map(|_| r.next() * 0.05).collect();
+        // The mockup has 200 steps; one mockup step = 5000 of ours. Coarse noise is an AR(1) on that
+        // grid (interpolated), fine noise is per step so zooming in still shows texture.
+        const K: usize = 5000;
+        let mut pre = Vec::new();
+        for (a, eff) in EFF.iter().enumerate() {
+            let mut arm = Vec::new();
+            for seed in 0..SEEDS {
+                let o = r.next() * 0.016;
+                let knots = N / K + 2;
+                let mut w = 0.0;
+                let coarse: Vec<f64> = (0..knots)
+                    .map(|_| {
+                        w = w * 0.9 + r.next() * 0.012;
+                        w
+                    })
+                    .collect();
+                let mut fine = 0.0;
+                let n = LEN[a];
+                let mut p = Vec::with_capacity(n + 1);
+                let mut acc = 0.0f64;
+                p.push(0.0);
+                for i in 0..n {
+                    let t = i as f64 / K as f64; // mockup step units, 0..200
+                    let k = i / K;
+                    let f = (i % K) as f64 / K as f64;
+                    fine = fine * 0.97 + r.next() * 0.006;
+                    let v = 0.22
+                        + 0.5 * (1.0 - (-t / 55.0).exp())
+                        + eff * (1.0 - (-t / 70.0).exp())
+                        + s_off[seed] * (1.0 - (-t / 30.0).exp())
+                        + o * t / 200.0
+                        + coarse[k] * (1.0 - f)
+                        + coarse[k + 1] * f
+                        + fine;
+                    acc += v;
+                    p.push(acc);
+                }
+                arm.push(p);
             }
-            let next: Vec<(f32, f32)> = prev
-                .chunks_exact(8)
-                .map(|c| c.iter().fold((f32::MAX, f32::MIN), |(a, b), &(lo, hi)| (a.min(lo), b.max(hi))))
-                .collect();
-            levels.push(next);
+            pre.push(arm);
         }
-        let (ymin, ymax) = y.iter().fold((f32::MAX, f32::MIN), |(a, b), &v| (a.min(v), b.max(v)));
-        Self { y, levels, ymin, ymax }
+        Self { pre }
     }
 
-    fn block(k: usize) -> usize {
-        8usize.pow(k as u32 + 1)
+    /// Mean of arm/seed over steps [a, b). Caller keeps a < LEN[arm].
+    pub fn mean(&self, arm: usize, seed: usize, a: usize, b: usize) -> f32 {
+        let n = LEN[arm];
+        let (a, b) = (a.min(n - 1), b.min(n).max(a.min(n - 1) + 1));
+        let p = &self.pre[arm][seed];
+        ((p[b] - p[a]) / (b - a) as f64) as f32
     }
 
-    fn rec(&self, lvl: isize, a: usize, b: usize, lo: &mut f32, hi: &mut f32) {
-        if a >= b {
-            return;
-        }
-        if lvl < 0 {
-            for &v in &self.y[a..b] {
-                *lo = lo.min(v);
-                *hi = hi.max(v);
-            }
-            return;
-        }
-        let k = lvl as usize;
-        let bs = Self::block(k);
-        let ba = a.div_ceil(bs);
-        let bb = (b / bs).min(self.levels[k].len());
-        if ba >= bb {
-            return self.rec(lvl - 1, a, b, lo, hi);
-        }
-        for &(l, h) in &self.levels[k][ba..bb] {
-            *lo = lo.min(l);
-            *hi = hi.max(h);
-        }
-        self.rec(lvl - 1, a, ba * bs, lo, hi);
-        self.rec(lvl - 1, bb * bs, b, lo, hi);
-    }
-
-    /// min/max over [a, b).
-    pub fn minmax(&self, a: usize, b: usize) -> (f32, f32) {
-        let (mut lo, mut hi) = (f32::MAX, f32::MIN);
-        let span = b.saturating_sub(a);
-        let mut lvl: isize = -1;
-        for k in 0..self.levels.len() {
-            if Self::block(k) <= span {
-                lvl = k as isize;
-            }
-        }
-        self.rec(lvl, a, b, &mut lo, &mut hi);
-        (lo, hi)
+    /// The Runs pane's value for one seed: mean of the last 1 % of its steps.
+    pub fn score(&self, arm: usize, seed: usize) -> f32 {
+        let n = LEN[arm];
+        self.mean(arm, seed, n - n / 100, n)
     }
 }
 
+/// One pixel column: per shown arm (band low, band high, mean line). NaN = no data.
+#[derive(Clone, Copy, Default)]
+pub struct Col {
+    pub arm: [(f32, f32, f32); 2],
+}
+
+/// Visible x range in steps.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct View {
     pub x0: f64,
     pub x1: f64,
 }
 
-impl View {
-    pub fn full() -> Self {
+impl Default for View {
+    fn default() -> Self {
         Self { x0: 0.0, x1: N as f64 }
     }
-    pub fn pan_px(&mut self, dx_px: f32, width_px: f32) {
-        let d = -(dx_px as f64) * (self.x1 - self.x0) / width_px as f64;
-        self.x0 += d;
-        self.x1 += d;
+}
+
+impl View {
+    pub fn span(&self) -> f64 {
+        self.x1 - self.x0
+    }
+    pub fn clamp(&mut self) {
+        let span = self.span().clamp(50.0, N as f64);
+        let mut x0 = self.x0.clamp(0.0, N as f64 - span);
+        if !x0.is_finite() {
+            x0 = 0.0;
+        }
+        self.x0 = x0;
+        self.x1 = x0 + span;
+    }
+    pub fn pan_px(&mut self, dx_px: f64, width_px: f64) {
+        let d = dx_px / width_px * self.span();
+        self.x0 -= d;
+        self.x1 -= d;
+        self.clamp();
     }
     pub fn zoom_about(&mut self, factor: f64, frac: f64) {
-        let span = self.x1 - self.x0;
-        let c = self.x0 + span * frac;
-        let ns = (span * factor).clamp(40.0, N as f64 * 4.0);
-        self.x0 = c - ns * frac;
-        self.x1 = self.x0 + ns;
+        let c = self.x0 + frac * self.span();
+        let span = (self.span() * factor).clamp(50.0, N as f64);
+        self.x0 = c - frac * span;
+        self.x1 = self.x0 + span;
+        self.clamp();
     }
 }
 
-/// Scratch buffers kept between frames.
-#[derive(Default)]
-pub struct Scratch {
-    cols: Vec<(f32, f32)>,
+/// Per-pixel-column band and mean for `arms` (two arm indices). Returns the y range covered.
+pub fn decimate(s: &Series, arms: [usize; 2], v: View, cols: usize, out: &mut Vec<Col>) -> (f32, f32) {
+    out.clear();
+    let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+    let per = v.span() / cols as f64;
+    for c in 0..cols {
+        let a = (v.x0 + c as f64 * per).floor() as usize;
+        let b = ((v.x0 + (c + 1) as f64 * per).floor() as usize).max(a + 1);
+        let mut col = Col::default();
+        for (k, &arm) in arms.iter().enumerate() {
+            if a >= LEN[arm] {
+                col.arm[k] = (f32::NAN, f32::NAN, f32::NAN);
+                continue;
+            }
+            let (mut mn, mut mx, mut sum) = (f32::MAX, f32::MIN, 0.0f32);
+            for seed in 0..SEEDS {
+                let m = s.mean(arm, seed, a, b);
+                mn = mn.min(m);
+                mx = mx.max(m);
+                sum += m;
+            }
+            lo = lo.min(mn);
+            hi = hi.max(mx);
+            col.arm[k] = (mn, mx, sum / SEEDS as f32);
+        }
+        out.push(col);
+    }
+    (lo, hi)
 }
 
-fn nice_step(range: f64, target: usize) -> f64 {
-    let raw = range / target as f64;
+pub fn fmt_count(x: f64) -> String {
+    if x >= 1e6 {
+        let v = x / 1e6;
+        if (v - v.round()).abs() < 1e-9 { format!("{}M", v.round()) } else { format!("{:.1}M", v) }
+    } else if x >= 1e3 {
+        let v = x / 1e3;
+        if (v - v.round()).abs() < 1e-9 { format!("{}k", v.round()) } else { format!("{:.1}k", v) }
+    } else {
+        format!("{}", x.round())
+    }
+}
+
+/// "Nice" tick step for a range so we get about `n` ticks.
+pub fn nice_step(range: f64, n: f64) -> f64 {
+    let raw = range / n;
     let mag = 10f64.powf(raw.log10().floor());
-    let n = raw / mag;
-    let m = if n < 1.5 { 1.0 } else if n < 3.0 { 2.0 } else if n < 7.0 { 5.0 } else { 10.0 };
+    let r = raw / mag;
+    let m = if r < 1.5 {
+        1.0
+    } else if r < 3.5 {
+        2.0
+    } else if r < 7.5 {
+        5.0
+    } else {
+        10.0
+    };
     m * mag
 }
 
-fn fmt_x(v: f64) -> String {
-    if v.abs() >= 1e6 {
-        let s = format!("{:.2}", v / 1e6);
-        format!("{}M", s.trim_end_matches('0').trim_end_matches('.'))
-    } else if v.abs() >= 1e3 {
-        let s = format!("{:.1}", v / 1e3);
-        format!("{}k", s.trim_end_matches('0').trim_end_matches('.'))
-    } else {
-        format!("{v:.0}")
-    }
-}
-
-pub struct Style {
-    pub line: Color32,
-    pub grid: Color32,
-    pub text: Color32,
-    pub font: egui::FontId,
-}
-
-/// Draw the chart into `plot` (the data area) with axes around it.
-pub fn paint(
-    painter: &egui::Painter,
-    s: &Series,
-    view: View,
-    plot: Rect,
-    ppp: f32,
-    style: &Style,
-    scratch: &mut Scratch,
-) {
-    let wpx = (plot.width() * ppp).max(1.0) as usize;
-    let span = view.x1 - view.x0;
-    let per_col = span / wpx as f64;
-    let n = s.y.len() as f64;
-    scratch.cols.clear();
-    let (mut vlo, mut vhi) = (f32::MAX, f32::MIN);
-    let dense = per_col >= 1.0;
-    if dense {
-        for c in 0..wpx {
-            let a = view.x0 + c as f64 * per_col;
-            let b = a + per_col;
-            if b <= 0.0 || a >= n {
-                scratch.cols.push((f32::NAN, f32::NAN));
-                continue;
-            }
-            // include the previous point so neighbouring columns join up
-            let ia = (a.floor().max(0.0) as usize).saturating_sub(1);
-            let ib = (b.ceil().min(n) as usize).max(ia + 1);
-            let (lo, hi) = s.minmax(ia, ib);
-            vlo = vlo.min(lo);
-            vhi = vhi.max(hi);
-            scratch.cols.push((lo, hi));
-        }
-    } else {
-        let ia = view.x0.floor().max(0.0) as usize;
-        let ib = (view.x1.ceil() as usize + 1).min(s.y.len());
-        for &v in s.y.get(ia..ib.max(ia)).unwrap_or(&[]) {
-            vlo = vlo.min(v);
-            vhi = vhi.max(v);
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn mean_matches_brute_force() {
+        let s = Series::generate();
+        for &(a, b) in &[(0, 1), (3, 200), (1000, 999_999), (N - 70, N)] {
+            let p = &s.pre[1][2];
+            let bf: f64 = (a..b).map(|i| p[i + 1] - p[i]).sum::<f64>() / (b - a) as f64;
+            assert!((s.mean(1, 2, a, b) as f64 - bf).abs() < 1e-5, "{a}..{b}");
         }
     }
-    if vlo > vhi {
-        vlo = s.ymin;
-        vhi = s.ymax;
-    }
-    let pad = ((vhi - vlo) * 0.06).max(1e-3);
-    let (y0, y1) = ((vlo - pad) as f64, (vhi + pad) as f64);
-    let to_y = |v: f64| plot.bottom() - ((v - y0) / (y1 - y0)) as f32 * plot.height();
-    let to_x = |x: f64| plot.left() + ((x - view.x0) / span) as f32 * plot.width();
-
-    // grid + labels
-    let ys = nice_step(y1 - y0, 4);
-    let mut t = (y0 / ys).ceil() * ys;
-    while t <= y1 {
-        let y = to_y(t);
-        painter.line_segment([pos2(plot.left(), y), pos2(plot.right(), y)], Stroke::new(1.0, style.grid));
-        painter.text(pos2(plot.left() - 8.0, y), egui::Align2::RIGHT_CENTER, format!("{t:.2}"), style.font.clone(), style.text);
-        t += ys;
-    }
-    let xs = nice_step(span, 6);
-    let mut t = (view.x0 / xs).ceil() * xs;
-    while t <= view.x1 {
-        let x = to_x(t);
-        painter.line_segment([pos2(x, plot.bottom()), pos2(x, plot.bottom() + 4.0)], Stroke::new(1.0, style.grid));
-        painter.text(pos2(x, plot.bottom() + 7.0), egui::Align2::CENTER_TOP, fmt_x(t), style.font.clone(), style.text);
-        t += xs;
-    }
-    painter.line_segment([pos2(plot.left(), plot.bottom()), pos2(plot.right(), plot.bottom())], Stroke::new(1.0, style.grid));
-
-    let clip = painter.with_clip_rect(plot.intersect(painter.clip_rect()));
-    let half = 0.75; // half line thickness in points
-    if dense {
-        let mut mesh = Mesh::default();
-        mesh.reserve_vertices(wpx * 4);
-        mesh.reserve_triangles(wpx * 2);
-        let colw = 1.0 / ppp;
-        for (c, &(lo, hi)) in scratch.cols.iter().enumerate() {
-            if lo.is_nan() {
-                continue;
-            }
-            let x = plot.left() + c as f32 * colw;
-            let top = to_y(hi as f64) - half;
-            let bot = to_y(lo as f64) + half;
-            mesh.add_colored_rect(Rect::from_min_max(pos2(x, top), pos2(x + colw, bot)), style.line);
-        }
-        clip.add(Shape::mesh(mesh));
-    } else {
-        let ia = view.x0.floor().max(0.0) as usize;
-        let ib = (view.x1.ceil() as usize + 1).min(s.y.len());
-        let pts: Vec<Pos2> = (ia..ib.max(ia)).map(|i| pos2(to_x(i as f64), to_y(s.y[i] as f64))).collect();
-        clip.add(Shape::line(pts, Stroke::new(half * 2.0, style.line)));
+    #[test]
+    fn carry2x_ends_above_control() {
+        let s = Series::generate();
+        let m = |arm| (0..SEEDS).map(|k| s.mean(arm, k, N - 50_000, N)).sum::<f32>() / SEEDS as f32;
+        assert!(m(1) > m(0));
     }
 }
