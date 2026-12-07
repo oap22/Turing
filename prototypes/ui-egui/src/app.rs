@@ -908,7 +908,7 @@ impl eframe::App for App {
 
         let screen = ctx.content_rect();
         self.screen = screen;
-        let live = !self.pal_open;
+        let live = !self.pal_open && !self.settings_open() && self.onb.is_none();
         let painter = ui.painter().clone();
         painter.rect_filled(screen, 0, BG());
 
@@ -1097,7 +1097,39 @@ impl App {
                 false
             }
         };
+        if let Some(pg) = sc.strip_prefix("settings-") {
+            if step(self, 0) {
+                let pg: &'static str = Box::leak(pg.to_string().into_boxed_str());
+                self.open_settings(Some(pg), now);
+            }
+            return;
+        }
+        if let Some(rest) = sc.strip_prefix("pal-") {
+            if step(self, 0) {
+                match rest {
+                    "root" => self.open_root("", now),
+                    "new" => self.open_picker(palette::Mode::NewPane(true), now),
+                    "agents" => self.open_root("~", now),
+                    "machines" => self.open_root("@", now),
+                    "add" => self.open_picker(palette::Mode::AddMachine, now),
+                    _ => self.open_root("", now),
+                }
+            }
+            return;
+        }
         match sc.as_str() {
+            "reconnect" => {
+                if step(self, 0) {
+                    self.reconnect_demo(now);
+                }
+            }
+            "menu-chip" => {
+                if step(self, 0) {
+                    let r = Rect::from_min_size(pos2(100.0, 50.0), vec2(120.0, 26.0));
+                    let items = self.machine_items(|m| MAct::SetMachine(0, m), Some(0));
+                    self.open_menu(r, items, Some(0), now);
+                }
+            }
             "zoomed" => {
                 if step(self, 0) {
                     self.panes.toggle_zoom(now);

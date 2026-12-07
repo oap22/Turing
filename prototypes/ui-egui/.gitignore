@@ -5,3 +5,4 @@ dist/
 .winbuild.log
 target-shots/
 .wasmbuild.log
+selftest-end.png

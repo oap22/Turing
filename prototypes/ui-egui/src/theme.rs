@@ -168,6 +168,12 @@ pub fn apply(animate: bool, now: f64) {
         CUR.with(|c| c.set(Some(if dur > 0.0 { cur } else { to })));
     });
 }
+/// `isDark()`: is the dark slot the active one?
+pub fn active_dark() -> bool {
+    let sys = TS.with(|ts| ts.borrow().as_ref().map(|s| s.sys_dark).unwrap_or(true));
+    let ap = crate::settings::get("appearance");
+    ap == "dark" || (ap == "system" && sys)
+}
 /// Report the system's light/dark preference; re-applies when it changes.
 pub fn set_system_dark(dark: bool, now: f64) {
     let changed = TS.with(|ts| {
