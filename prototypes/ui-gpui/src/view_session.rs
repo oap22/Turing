@@ -148,7 +148,7 @@ impl Shell {
         self.ex = Some(ex);
         self.board_off.run(0.0, 1.0, now, T_VIEW, Ease::Linear);
         self.sess_on.run(0.0, 1.0, mid, T_VIEW, Ease::Linear);
-        self.mbar_off.to(1.0, now, T_FAST, Ease::Linear);
+        self.mbar_off.to(1.0, now, T_VIEW, Ease::Linear);
         self.crumb.to(1.0, now, T_FAST, Ease::Spring);
         self.view = ViewKind::Session;
         self.view_op.to(1.0, now, T_VIEW, Ease::Linear);
@@ -169,7 +169,7 @@ impl Shell {
         self.panes.set_scope(None, now);
         self.sess_on.to(0.0, now, T_VIEW, Ease::Linear);
         self.board_off.to(0.0, now, T_VIEW, Ease::Linear);
-        self.mbar_off.to(0.0, now, T_FAST, Ease::Linear);
+        self.mbar_off.to(0.0, now, T_VIEW, Ease::Linear);
         self.crumb.to(0.0, now, T_FAST, Ease::Spring);
         self.panes.busy(now + crate::motion::dur(T_VIEW));
     }

@@ -517,11 +517,12 @@ impl Shell {
         let id = card.id;
         let now = Instant::now();
         let at = self.board.cards.iter().position(|c| c.col == Col::Needs).unwrap_or(0);
-        self.board.cards.insert(at, card);
+        // the others FLIP down to make room
+        self.board.flip(now, None, |b| b.cards.insert(at, card));
         if let Some(r) = self.board.layout().into_iter().find(|(i, _)| self.board.cards[*i].id == id).map(|(_, r)| r) {
             self.board.anims.insert(id, board::Anim { kind: board::AnimKind::Incoming, start: now, from: r });
         }
-        self.notify_text(format!("Needs you · {}", trunc(q, 48)), None, Duration::from_millis(3200), cx);
+        self.notice_full(Some((Icon::Shield, crate::theme::WAIT)), format!("Needs you · {q}"), None, None, Duration::from_millis(3200), cx);
         cx.notify();
     }
 
