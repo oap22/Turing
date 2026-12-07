@@ -114,6 +114,42 @@ pub fn selftest(args: Args) {
         run(&mut h, 0.2);
         println!("term       {}", h.state().debug_state());
     }
+    // v2.1: open a run (click the mem-carry card), tabs, quick look, the State ask, close
+    key(&mut h, Key::Num2, ctrl);
+    run(&mut h, 0.6);
+    if let Some(p) = h.state().debug_open_target() {
+        click(&mut h, p);
+        run(&mut h, 0.25);
+        println!("expanding  {}", h.state().debug_state());
+        run(&mut h, 1.0);
+        println!("session    {}", h.state().debug_state());
+    }
+    for (name, k, m) in [("tab ]", Key::CloseBracket, cs), ("tab ]", Key::CloseBracket, cs), ("tab [", Key::OpenBracket, cs), ("ctrl 1", Key::Num1, ctrl)] {
+        key(&mut h, k, m);
+        run(&mut h, 0.4);
+        println!("{name:10} {}", h.state().debug_state());
+    }
+    key(&mut h, Key::D, ctrl);
+    run(&mut h, 0.4);
+    println!("ws split   {}", h.state().debug_state());
+    key(&mut h, Key::W, ctrl);
+    run(&mut h, 0.4);
+    if let Some(p) = h.state().targets().ask {
+        click(&mut h, p);
+        run(&mut h, 0.3);
+        println!("ask        {}", h.state().debug_state());
+    }
+    key(&mut h, Key::Y, ctrl);
+    run(&mut h, 0.4);
+    println!("ql on      {}", h.state().debug_state());
+    key(&mut h, Key::Escape, Modifiers::NONE);
+    run(&mut h, 0.4);
+    println!("ql esc     {}", h.state().debug_state());
+    key(&mut h, Key::Escape, Modifiers::NONE);
+    run(&mut h, 0.3);
+    println!("closing    {}", h.state().debug_state());
+    run(&mut h, 1.0);
+    println!("closed     {}", h.state().debug_state());
     let img = h.render();
     if let Ok(img) = img {
         let _ = img.save("selftest-end.png");

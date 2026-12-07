@@ -27,6 +27,10 @@ pub enum Kind {
     Chart,
     Btop,
     Term,
+    /// session Overview: headline + the "Batch cap reached" ask
+    State,
+    /// session Batch tab: per-arm CI tracks and verdicts
+    Batch,
 }
 
 pub struct Pane {
@@ -71,6 +75,8 @@ impl Child {
 }
 
 pub struct Section {
+    /// a session workspace tab (Overview / Batch / Runs), not a machine section
+    pub ws: bool,
     pub machine: usize,
     pub grow: f32,
     pub root: Child,
@@ -99,6 +105,8 @@ struct Closed {
 pub enum NoticeReq {
     Text(String),
     Closed(String),
+    /// the State pane's ask was answered (true = Continue)
+    Answered(bool),
 }
 
 #[derive(Default, Clone, Copy, Debug)]
@@ -107,6 +115,7 @@ pub struct Targets {
     pub runs_title: Option<Pos2>,
     pub health_title: Option<Pos2>,
     pub chart: Option<Pos2>,
+    pub ask: Option<Pos2>,
 }
 
 struct Div {
@@ -155,7 +164,27 @@ pub struct Panes {
     cols: Vec<chart::Col>,
     pub targets: Targets,
     pub chart_changed: bool,
+    // ---- v2.1: the session view (open a run) ----
+    /// the session view is showing (its tab section is the visible one)
+    pub sess: bool,
+    /// current workspace tab: 0 Overview, 1 Batch, 2 Runs
+    pub wcur: usize,
+    /// tab switch slide: (old tab, t0, direction)
+    wslide: Option<(usize, f64, f32)>,
+    /// index of the first workspace section in `secs`
+    ws0: usize,
+    /// remembered focus: Panes view, and each workspace tab
+    pfocus: Pid,
+    wfocus: [Pid; 3],
+    /// mem-carry waits on Owen ("Batch cap reached. Continue?")
+    pub ask: bool,
+    /// a floating rect (quick look) that panes underneath must not react to
+    pub block: Option<Rect>,
+    /// the quick-look Chart pane (in `panes`, but in no section)
+    pub ql: Pid,
 }
+
+pub const WTABS: [&str; 3] = ["Overview", "Batch", "Runs"];
 
 const AREA_TOP: f32 = 34.0; // section header height
 
@@ -184,6 +213,15 @@ impl Panes {
             cols: vec![],
             targets: Targets::default(),
             chart_changed: false,
+            sess: false,
+            wcur: 0,
+            wslide: None,
+            ws0: 0,
+            pfocus: 0,
+            wfocus: [0; 3],
+            ask: true,
+            block: None,
+            ql: 0,
         };
         s.reset();
         s
@@ -202,6 +240,7 @@ impl Panes {
         let b1 = self.new_pane(Kind::Btop, 1);
         let t2 = self.new_pane(Kind::Term, 2);
         let mk = |machine, grow, root| Section {
+            ws: false,
             machine,
             grow,
             root,
@@ -221,7 +260,41 @@ impl Panes {
         self.secs.push(mk(1, 1.0, Child::split(false, vec![Child::leaf(h1), Child::leaf(b1)])));
         self.secs.push(mk(2, 0.9, Child::leaf(t2)));
         self.focus = h0;
+        self.pfocus = h0;
         self.panes.get_mut(&h0).unwrap().foc.snap(1.0);
+        // the session workspace tabs (the mockup's WTABS), all on cthulhu
+        self.ws0 = self.secs.len();
+        let lf = |id: Pid, grow: f32| {
+            let mut c = Child::leaf(id);
+            c.grow = grow;
+            c
+        };
+        let sp = |row: bool, grow: f32, kids: Vec<Child>| {
+            let mut c = Child::split(row, kids);
+            c.grow = grow;
+            c
+        };
+        // Overview: column [State .42, row [Chart 1.7, Runs 1]]
+        let (st, c1, r1) = (self.new_pane(Kind::State, 0), self.new_pane(Kind::Chart, 0), self.new_pane(Kind::Runs, 0));
+        let ov = sp(false, 1.0, vec![lf(st, 0.42), sp(true, 1.0, vec![lf(c1, 1.7), lf(r1, 1.0)])]);
+        // Batch: row [Batch 1.25, Chart 1]
+        let (b2, c2) = (self.new_pane(Kind::Batch, 0), self.new_pane(Kind::Chart, 0));
+        let bt = sp(true, 1.0, vec![lf(b2, 1.25), lf(c2, 1.0)]);
+        // Runs: row [Runs 1, column [Chart 1.7, Terminal 1]] (column grow 1.5, as in the mockup)
+        let (r3, c3, t3) = (self.new_pane(Kind::Runs, 0), self.new_pane(Kind::Chart, 0), self.new_pane(Kind::Term, 0));
+        let rn = sp(true, 1.0, vec![lf(r3, 1.0), sp(false, 1.5, vec![lf(c3, 1.7), lf(t3, 1.0)])]);
+        for root in [ov, bt, rn] {
+            let mut sec = mk(0, 1.0, root);
+            sec.ws = true;
+            self.secs.push(sec);
+        }
+        self.wfocus = [st, b2, r3];
+        self.wcur = 0;
+        self.wslide = None;
+        self.sess = false;
+        self.ask = true;
+        self.ql = self.new_pane(Kind::Chart, 0);
+        self.panes.get_mut(&self.ql).unwrap().foc.snap(1.0);
     }
 
     fn new_pane(&mut self, kind: Kind, machine: usize) -> Pid {
@@ -257,6 +330,8 @@ impl Panes {
             Kind::Chart => format!("{}-s{}", chart::ARMS[self.arm], self.seed + 1),
             Kind::Btop => "btop".into(),
             Kind::Term => "Terminal".into(),
+            Kind::State => "State".into(),
+            Kind::Batch => "Batch b03".into(),
         }
     }
 
@@ -265,16 +340,23 @@ impl Panes {
         self.secs.iter().position(|s| contains(&s.root, id))
     }
 
+    /// Panes in the visible sections, in tree order.
     pub fn leaves_in_order(&self) -> Vec<Pid> {
         let mut v = vec![];
-        for s in &self.secs {
-            leaves(&s.root, &mut v);
+        for (i, s) in self.secs.iter().enumerate() {
+            if self.visible_sec(i) {
+                leaves(&s.root, &mut v);
+            }
         }
         v
     }
 
     fn visible_sec(&self, i: usize) -> bool {
-        self.mfocus == 0 || self.secs[i].machine + 1 == self.mfocus
+        if self.secs[i].ws {
+            self.sess && i == self.ws0 + self.wcur
+        } else {
+            !self.sess && (self.mfocus == 0 || self.secs[i].machine + 1 == self.mfocus)
+        }
     }
 
     // ---------------- operations ----------------
@@ -287,6 +369,61 @@ impl Panes {
         }
         self.focus = id;
         self.panes.get_mut(&id).unwrap().foc.set(1.0, now, T_FOCUS);
+        if let Some(si) = self.sec_of(id) {
+            if self.secs[si].ws {
+                self.wfocus[si - self.ws0] = id;
+            } else {
+                self.pfocus = id;
+            }
+        }
+        self.anim_started = true;
+    }
+
+    // ---------------- the session view ----------------
+    /// Show the session workspace (the caller runs the card expand around this).
+    pub fn open_session(&mut self, now: f64) {
+        self.sess = true;
+        self.menu = None;
+        let f = self.tab_focus(self.wcur);
+        self.set_focus(f, now);
+    }
+
+    /// Back to the Panes/Agents views: unzoom the workspace, restore the Panes focus.
+    pub fn close_session(&mut self, now: f64) {
+        if !self.sess {
+            return;
+        }
+        for i in self.ws0..self.secs.len() {
+            self.unzoom_now(i);
+        }
+        self.sess = false;
+        self.wslide = None;
+        let f = if self.panes.contains_key(&self.pfocus) && self.sec_of(self.pfocus).is_some() { self.pfocus } else { self.leaves_in_order().first().copied().unwrap_or(self.focus) };
+        self.set_focus(f, now);
+    }
+
+    fn tab_focus(&self, i: usize) -> Pid {
+        let si = self.ws0 + i;
+        let f = self.wfocus[i];
+        if self.panes.get(&f).is_some_and(|p| p.closing.is_none()) && contains(&self.secs[si].root, f) {
+            return f;
+        }
+        let mut v = vec![];
+        leaves(&self.secs[si].root, &mut v);
+        v.first().copied().unwrap_or(self.focus)
+    }
+
+    /// The mockup's `goW`: the old area slides 20 px out and fades, the new one slides in (`tab`).
+    pub fn go_tab(&mut self, i: usize, now: f64) {
+        if !self.sess || i == self.wcur || i >= WTABS.len() {
+            return;
+        }
+        let d = if i > self.wcur { 1.0 } else { -1.0 };
+        self.unzoom_now(self.ws0 + self.wcur);
+        self.wslide = Some((self.wcur, now, d));
+        self.wcur = i;
+        let f = self.tab_focus(i);
+        self.set_focus(f, now);
         self.anim_started = true;
     }
 
@@ -477,12 +614,15 @@ impl Panes {
         self.mthumb.0.set(y, now, T_FOCUS);
         self.mthumb.1.set(hgt, now, T_FOCUS);
         for i in 0..self.secs.len() {
-            let show = self.visible_sec(i);
+            if self.secs[i].ws {
+                continue;
+            }
+            let show = self.mfocus == 0 || self.secs[i].machine + 1 == self.mfocus;
             let s = &mut self.secs[i];
             s.vis.set(if show { 1.0 } else { 0.0 }, now, T_SPLIT);
             s.op.set(if show { 1.0 } else { 0.0 }, now, T_CLOSE);
         }
-        if let Some(si) = (0..self.secs.len()).find(|&i| self.visible_sec(i)) {
+        if let Some(si) = (0..self.ws0).find(|&i| self.visible_sec(i)) {
             self.pending_focus = Some((now + T_SPLIT, si));
         }
         self.anim_started = true;
@@ -586,6 +726,9 @@ impl Panes {
                 s.zoom = None;
             }
         }
+        if self.wslide.is_some_and(|w| now - w.1 > T_TAB) {
+            self.wslide = None;
+        }
         if let Some((t, si)) = self.pending_focus
             && now >= t
         {
@@ -593,6 +736,7 @@ impl Panes {
             let mut v = vec![];
             leaves(&self.secs[si].root, &mut v);
             if let Some(&f) = v.first()
+                && !self.sess
                 && self.sec_of(self.focus) != Some(si)
             {
                 self.set_focus(f, now);
@@ -609,6 +753,7 @@ impl Panes {
             || self.mthumb.0.active(now)
             || self.mthumb.1.active(now)
             || self.pending_focus.is_some()
+            || self.wslide.is_some()
             || self.menu.is_some_and(|m| now - m.2 < T_PAL + 0.05)
     }
 
@@ -622,6 +767,7 @@ impl Panes {
                 || p.stag_t0.is_some_and(|t| now > t && ease(((now - t) / T_IN) as f32) > 0.002)
         }) || self.secs.iter().any(|s| s.vis.moved(now) || s.op.moved(now) || s.area.moved(now) || s.zt.moved(now) || s.zf.moved(now) || tree_moved(&s.root, now))
             || self.mthumb.0.moved(now)
+            || self.wslide.is_some_and(|w| now > w.1)
     }
 
     // ---------------- input ----------------
@@ -676,8 +822,11 @@ impl Panes {
     /// One line of state for the self-test.
     pub fn debug_state(&self, agents: bool) -> String {
         let mut out = format!("view={} mfocus={} focus={} ", if agents { "agents" } else { "panes" }, self.mfocus, self.focus);
-        for s in &self.secs {
-            out.push_str(&format!("[{}:{} z={:?}] ", self.ms[s.machine].key, tree_str(&s.root, &self.panes), s.zoom));
+        for (i, s) in self.secs.iter().enumerate() {
+            if self.visible_sec(i) || (!self.sess && !s.ws) {
+                let name = if s.ws { WTABS[i - self.ws0] } else { self.ms[s.machine].key };
+                out.push_str(&format!("[{}:{} z={:?}] ", name, tree_str(&s.root, &self.panes), s.zoom));
+            }
         }
         if let Some(p) = self.panes.get(&self.focus)
             && p.kind == Kind::Term
@@ -733,17 +882,33 @@ impl Panes {
     }
 
     // ---------------- the view ----------------
+    /// Once per frame, before `ui` / `ui_session`.
+    pub fn begin_frame(&mut self) {
+        self.rects.clear();
+        self.divs.clear();
+        self.targets = Targets::default();
+    }
+
+    /// Pointer hover and press position, minus anything under a floating rect (quick look).
+    fn pointer(&self, ui: &Ui) -> (Option<Pos2>, Option<Pos2>) {
+        let ctx = ui.ctx();
+        let hover = ctx.input(|i| i.pointer.hover_pos());
+        let pressed = ctx.input(|i| if i.pointer.primary_pressed() { i.pointer.interact_pos() } else { None });
+        let ok = |q: Option<Pos2>| q.filter(|q| !self.block.is_some_and(|b| b.contains(*q)));
+        (ok(hover), ok(pressed))
+    }
+
     pub fn ui(&mut self, ui: &Ui, p: &Painter, area: Rect, now: f64, live: bool, series: &Series) {
-        let ctx = ui.ctx().clone();
         // sections side by side; hidden ones shrink to flex 0 and give back their 10 px gap
         let add_w = 36.0;
-        let gaps: f32 = self.secs.iter().map(|s| 10.0 * s.vis.get(now).clamp(0.0, 1.0)).sum();
+        let ns = self.ws0;
+        let gaps: f32 = self.secs[..ns].iter().map(|s| 10.0 * s.vis.get(now).clamp(0.0, 1.0)).sum();
         let avail = (area.width() - add_w - gaps).max(0.0);
-        let effs: Vec<f32> = self.secs.iter().map(|s| s.grow * s.vis.get(now).max(1e-4)).collect();
+        let effs: Vec<f32> = self.secs[..ns].iter().map(|s| s.grow * s.vis.get(now).max(1e-4)).collect();
         let denom = effs.iter().sum::<f32>().max(1.0);
         let mut x = area.left();
         let mut sec_rects = vec![];
-        for (i, s) in self.secs.iter().enumerate() {
+        for (i, s) in self.secs[..ns].iter().enumerate() {
             let w = avail * effs[i] / denom;
             sec_rects.push(Rect::from_min_max(pos2(x, area.top()), pos2(x + w, area.bottom())));
             x += w + 10.0 * s.vis.get(now).clamp(0.0, 1.0);
@@ -755,14 +920,10 @@ impl Panes {
         icon_plus(&mut o, addr.center(), MUTE, 5.5);
         p.extend(o);
 
-        let hover = ctx.input(|i| i.pointer.hover_pos());
-        let pressed = ctx.input(|i| if i.pointer.primary_pressed() { i.pointer.interact_pos() } else { None });
-        self.rects.clear();
-        self.divs.clear();
-        self.targets = Targets::default();
+        let (hover, pressed) = self.pointer(ui);
         let mut actions: Vec<Action> = vec![];
 
-        for si in 0..self.secs.len() {
+        for si in 0..ns {
             let sr = sec_rects[si];
             let s_op = self.secs[si].op.get(now).clamp(0.0, 1.0);
             if s_op < 0.002 || sr.width() < 1.0 {
@@ -794,6 +955,87 @@ impl Panes {
             }
             // tree
             let ar = Rect::from_min_max(pos2(sr.left(), sr.top() + AREA_TOP), sr.max);
+            self.draw_tree(ui, &sp, si, ar, now, slive, hover, pressed, series, &mut actions);
+        }
+        self.finish(ui, p, now, live, actions);
+    }
+
+    /// The session view (`#vSession`): the `.wbar` tabs bar and the current tab's split tree.
+    /// `view` is the whole view box; the tree area is inset 38 / 10 / 10 / 10 like `.wstage`.
+    pub fn ui_session(&mut self, ui: &Ui, p: &Painter, view: Rect, now: f64, live: bool, series: &Series) -> bool {
+        let (hover, pressed) = self.pointer(ui);
+        let mut actions: Vec<Action> = vec![];
+        // wbar: back button, then the tabs
+        let mut out = vec![];
+        let y = view.top() + 19.0;
+        let back = Rect::from_center_size(pos2(view.left() + 12.0 + 14.0, y), vec2(28.0, 28.0));
+        let hb = hover.is_some_and(|q| back.contains(q));
+        if hb {
+            out.push(Shape::Rect(RectShape::filled(back, 8.0, h(8.0))));
+        }
+        icon_chev_left(&mut out, back.center(), if hb { FG } else { MUTE });
+        let mut x = back.right() + 4.0;
+        let mut tab_rects = vec![];
+        for (i, name) in WTABS.iter().enumerate() {
+            let g = p.layout_no_wrap(name.to_string(), fm(13.0), FG);
+            let w = 11.0 + 14.0 + 7.0 + g.size().x + 11.0;
+            let r = Rect::from_min_size(pos2(x, y - 14.0), vec2(w, 28.0));
+            let on = i == self.wcur;
+            let hv = hover.is_some_and(|q| r.contains(q));
+            if on {
+                out.push(Shape::Rect(RectShape::filled(r, 8.0, h(11.0))));
+            } else if hv {
+                out.push(Shape::Rect(RectShape::filled(r, 8.0, h(8.0))));
+            }
+            let col = if on || hv { FG } else { MUTE };
+            let ic = pos2(r.left() + 11.0 + 7.0, y);
+            match i {
+                0 => icon_pulse(&mut out, ic, col),
+                1 => icon_grid_s(&mut out, ic, col),
+                _ => icon_list(&mut out, ic, col),
+            }
+            let g = p.layout_no_wrap(name.to_string(), fm(13.0), col);
+            let gh = g.size().y;
+            out.push(Shape::galley(pos2(r.left() + 32.0, y - gh / 2.0), g, col));
+            tab_rects.push(r);
+            x = r.right() + 4.0;
+        }
+        p.extend(out);
+        let mut back_clicked = false;
+        if live {
+            back_clicked = ui.interact(back, Id::new("wback"), Sense::click()).is_pointer_button_down_on() && pressed.is_some();
+            for (i, r) in tab_rects.iter().enumerate() {
+                if ui.interact(*r, Id::new(("wtab", i)), Sense::click()).is_pointer_button_down_on() && pressed.is_some() {
+                    self.go_tab(i, now);
+                }
+            }
+        }
+        let stage = Rect::from_min_max(pos2(view.left() + 10.0, view.top() + 38.0), pos2(view.right() - 10.0, view.bottom() - 10.0));
+        // tab slide: old area out by -20 px * dir and fading, new one in from +20 px (`tab` 140)
+        let (k, e, d) = match self.wslide {
+            Some((_, t0, d)) => {
+                let k = (((now - t0) / T_TAB) as f32).clamp(0.0, 1.0);
+                (k, ease(k), d)
+            }
+            None => (1.0, 1.0, 0.0),
+        };
+        if let Some((old, _, _)) = self.wslide {
+            let mut sp = p.with_clip_rect(stage.expand(4.0).intersect(p.clip_rect()));
+            sp.multiply_opacity(1.0 - k);
+            let ar = stage.translate(vec2(-20.0 * d * e, 0.0));
+            self.draw_tree(ui, &sp, self.ws0 + old, ar, now, false, None, None, series, &mut actions);
+        }
+        let mut sp = p.with_clip_rect(stage.expand(4.0).intersect(p.clip_rect()));
+        sp.multiply_opacity(k);
+        let ar = stage.translate(vec2(20.0 * d * (1.0 - e), 0.0));
+        self.draw_tree(ui, &sp, self.ws0 + self.wcur, ar, now, live, hover, pressed, series, &mut actions);
+        self.finish(ui, p, now, live, actions);
+        back_clicked
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_tree(&mut self, ui: &Ui, sp: &Painter, si: usize, ar: Rect, now: f64, slive: bool, hover: Option<Pos2>, pressed: Option<Pos2>, series: &Series, actions: &mut Vec<Action>) {
+        {
             let mut prs = vec![];
             let mut path = vec![];
             let closing: HashMap<Pid, f64> = self.panes.values().filter_map(|p| p.closing.map(|t| (p.id, t))).collect();
@@ -808,9 +1050,27 @@ impl Panes {
                 let other_fade = if zoom.is_some() && Some(id) != zoom { 1.0 - zf } else { 1.0 };
                 let on_top = zoom.is_none() || Some(id) == zoom;
                 let plive = slive && on_top;
-                self.draw_pane(ui, &sp, id, r, a_op * other_fade, now, plive, hover, pressed, series, &mut actions);
+                self.draw_pane(ui, sp, id, r, a_op * other_fade, now, plive, hover, pressed, series, actions);
             }
         }
+    }
+
+    /// The quick-look Chart (Ctrl+Y): one free-floating pane, drawn by the caller's painter.
+    pub fn ui_float(&mut self, ui: &Ui, p: &Painter, r: Rect, now: f64, live: bool, series: &Series) {
+        let ctx = ui.ctx();
+        let hover = ctx.input(|i| i.pointer.hover_pos());
+        let mut actions = vec![];
+        let id = self.ql;
+        self.draw_pane(ui, p, id, r, 1.0, now, live, hover, None, series, &mut actions);
+        for a in actions {
+            if let Action::Select(..) = a {
+                self.run_action(a, now);
+            }
+        }
+    }
+
+    fn finish(&mut self, ui: &Ui, p: &Painter, now: f64, live: bool, actions: Vec<Action>) {
+        let ctx = ui.ctx().clone();
         // dividers: live resize, 2x28 handle on hover
         let mut dv_shapes = vec![];
         for (k, d) in self.divs.iter().enumerate() {
@@ -885,6 +1145,12 @@ impl Panes {
                 self.set_focus(id, now);
                 self.morph(id, now);
             }
+            Action::Answer(yes) => {
+                if self.ask {
+                    self.ask = false;
+                    self.notices.push(NoticeReq::Answered(yes));
+                }
+            }
             Action::Select(arm, seed) => {
                 if arm != 0 {
                     self.arm = arm;
@@ -944,7 +1210,7 @@ impl Panes {
         };
         let live = live && pane.closing.is_none() && op > 0.3;
         // focus on pointer-down anywhere in the pane (like the mockup)
-        if live && pressed.is_some_and(|q| r.contains(q)) && self.focus != id {
+        if live && pressed.is_some_and(|q| r.contains(q)) && self.focus != id && id != self.ql {
             actions.push(Action::Focus(id));
         }
         let hovered = hover.is_some_and(|q| r.contains(q));
@@ -961,6 +1227,8 @@ impl Panes {
             Kind::Runs => icon_list(&mut bar, bc, icol),
             Kind::Chart => icon_chart(&mut bar, bc, icol),
             Kind::Btop | Kind::Term => icon_term(&mut bar, bc, icol),
+            Kind::State => icon_pulse(&mut bar, bc, icol),
+            Kind::Batch => icon_grid_s(&mut bar, bc, icol),
         }
         let title = self.kind_title(&pane);
         let tcol = mix(MUTE, FG, foc);
@@ -1011,6 +1279,24 @@ impl Panes {
             Kind::Health => kinds::health(&mut bs, sp, body, m),
             Kind::Btop => kinds::btop(&mut bs, sp, body, m, &pane.net),
             Kind::Term => kinds::term(&mut bs, sp, body, &pane.lines, &pane.buf, m.key, foc),
+            Kind::Batch => kinds::batch(&mut bs, sp, body, series),
+            Kind::State => {
+                let hv = if live { hover } else { None };
+                if let Some((cb, sb)) = kinds::state(&mut bs, sp, body, series, self.ask, hv)
+                    && live
+                {
+                    // pointer-down, like the mockup's buttons
+                    if ui.interact(cb, Id::new(("ask-c", id)), Sense::click()).is_pointer_button_down_on() && pressed.is_some_and(|q| cb.contains(q)) {
+                        actions.push(Action::Answer(true));
+                    }
+                    if ui.interact(sb, Id::new(("ask-s", id)), Sense::click()).is_pointer_button_down_on() && pressed.is_some_and(|q| sb.contains(q)) {
+                        actions.push(Action::Answer(false));
+                    }
+                    if self.targets.ask.is_none() {
+                        self.targets.ask = Some(cb.center());
+                    }
+                }
+            }
             Kind::Runs => {
                 let rows = model::machine_runs(m.key, series);
                 let mut hov_row = None;
@@ -1173,6 +1459,7 @@ enum Action {
     Close(Pid),
     Morph(Pid),
     Select(usize, usize),
+    Answer(bool),
 }
 
 /// Machine bar item k (0 = All): (top y, height). 60 x 64 items, 2 px gap, a 6 px separator after All.

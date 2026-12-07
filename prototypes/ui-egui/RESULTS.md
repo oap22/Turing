@@ -343,3 +343,56 @@ pixel. frame_ms is CPU work only.
   - wasm: about 35 s
   - a clean Windows cross-build: about 1 min
 - wasm size: 6.2 MB.
+
+## v2.1: open a run (SPEC-v2 §6)
+
+Clicking an Agents card (or picking it from the palette: every card is listed, and
+`~` filters to cards) opens the session view. A copy of the card grows from its slot to
+the session area on the spring (`expand` 480 ms), and its contents fade (`fast`). At
+55 % the session view fades in and its panes stagger in. Then the copy fades (`fast`).
+The card's slot stays empty while the copy is in flight. Esc or the `‹` button plays
+the reverse into the card's current rect. The `.wbar` has Overview / Batch / Runs.
+Clicking a tab, Ctrl+Shift+[ / ], or Ctrl+1..3 slides the old area 20 px out and
+fades it, and slides the new one in (`tab` 140). The three layouts are real split
+trees in the same `Panes` code, so split, close, zoom, focus and resize all work
+inside them. New pane kinds:
+- **State**: the headline, the sub-line, and the "Batch cap reached" box. Continue or
+  Stop here clears the ask, changes the mem-carry card's state line, and shows a notice.
+- **Batch**: CI tracks, seed dots, mean tick, dashed MDE line, verdicts, axis and
+  caption, using the mockup's `stats()`.
+
+Ctrl+Y opens a floating quick-look Chart at inset 10 % / 12 %. It scales from 0.96
+and fades (`float` 130). It works in every view, and Esc closes it first.
+
+- **Missing or faked**:
+  - The board has no card dragging in this prototype, so "click without a drag" is
+    simply a click.
+  - The expander has no glass blur.
+  - The card's live sparkline is drawn from the GPU history.
+  - Answering the ask rewrites the card's state text. The mockup re-renders the card
+    without a visible change.
+  - The workspace data is static, so carry4x stays at 75 % and "Running". In the
+    mockup it advances every 0.7 s.
+  - On the web, whether the browser takes Ctrl+Shift+[ / ] or Ctrl+Y first is
+    untested.
+- **Hard parts**:
+  - Three views with their own crossfades replaced the single two-view tween.
+  - The expander copy needs the card's shapes re-drawn into a clipped, growing rect.
+  - Panes under the floating quick look must ignore the pointer. egui hit-tests by
+    registration order, not paint layer, so the quick look registers last, and a
+    `block` rect filters hover and press for the panes below.
+  - Each workspace tab is a hidden section of the same tree code, and focus is
+    remembered per tab.
+- **Bench** (headless again; load average about 25): the anim script adds, per pass:
+  open a run, Ctrl+Shift+] twice, Ctrl+Shift+[ once, Ctrl+Y on and off, and close.
+  - anim: 772 frames, frame_ms p50 1.50 / p99 4.45, 4 dropped
+  - input to first motion: p50 26.2 / p99 38.0 ms (n = 47)
+- **Screenshots** in `results/v2/`:
+  - `session-overview.png`
+  - `session-batch.png`
+  - `session-open-mid.png`: 240 ms in. The spring has the box nearly full size and
+    the copy already faded.
+  - `session-open-early.png`: 80 ms in, with the card copy visible.
+  - `quicklook.png`
+- **Lines**: `loc` 5858, so v2.1 added 847 (`loc_added_v2` is now 3474).
+- **Builds**: Windows 27 s and wasm 49 s, incremental.

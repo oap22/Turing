@@ -97,6 +97,53 @@ impl Series {
     }
 }
 
+/// Smallest gain worth having (the mockup's MDE).
+pub const MDE: f32 = 0.02;
+
+/// The verdict on one arm against control (the mockup's `stats()`).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Verdict {
+    Running,
+    Better,
+    NoGain,
+    NotSure,
+}
+
+pub struct Stats {
+    /// per-seed difference from control
+    pub d: [f32; SEEDS],
+    pub m: f32,
+    pub lo: f32,
+    pub hi: f32,
+    pub out: Verdict,
+}
+
+/// Per seed: arm score minus control score; mean; 95 % t interval (t = 2.776, 4 df).
+pub fn stats(s: &Series, arm: usize) -> Stats {
+    let mut d = [0f32; SEEDS];
+    for (i, x) in d.iter_mut().enumerate() {
+        *x = s.score(arm, i) - s.score(0, i);
+    }
+    let m = d.iter().sum::<f32>() / SEEDS as f32;
+    let sd = (d.iter().map(|x| (x - m).powi(2)).sum::<f32>() / (SEEDS - 1) as f32).sqrt();
+    let h = 2.776 * sd / (SEEDS as f32).sqrt();
+    let out = if LEN[arm] < N {
+        Verdict::Running
+    } else if m - h > 0.0 {
+        Verdict::Better
+    } else if m + h < MDE {
+        Verdict::NoGain
+    } else {
+        Verdict::NotSure
+    };
+    Stats { d, m, lo: m - h, hi: m + h, out }
+}
+
+/// `+0.034` / `−0.012`, like the mockup's f3.
+pub fn f3(v: f32) -> String {
+    format!("{}{:.3}", if v >= 0.0 { "+" } else { "\u{2212}" }, v.abs())
+}
+
 /// One pixel column: per shown arm (band low, band high, mean line). NaN = no data.
 #[derive(Clone, Copy, Default)]
 pub struct Col {

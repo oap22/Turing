@@ -22,6 +22,7 @@ pub struct Targets {
     pub runs_title: Option<Pos2>,
     pub health_title: Option<Pos2>,
     pub health_tool: Option<Pos2>,
+    pub open_card: Option<Pos2>,
 }
 
 #[derive(Default)]
@@ -198,6 +199,19 @@ impl Script {
         self.key_m(Key::Num1, alt, 0.6); // All
         self.key_m(Key::Num2, ctrl, 0.5); // Panes -> Agents
         self.key_m(Key::Num1, ctrl, 1.4); // -> Panes, with the stagger
+        // v2.1 (SPEC-v2 §6): open a run, switch tabs, quick look, close the run
+        self.key_m(Key::Num2, ctrl, 0.6); // -> Agents
+        if let Some(p) = self.targets().open_card {
+            self.click(p); // card expand
+            self.wait(1.3);
+        }
+        self.key_m(Key::CloseBracket, cs, 0.5); // -> Batch
+        self.key_m(Key::CloseBracket, cs, 0.5); // -> Runs
+        self.key_m(Key::OpenBracket, cs, 0.5); // -> Batch
+        self.key_m(Key::Y, ctrl, 0.5); // quick look on
+        self.key_m(Key::Y, ctrl, 0.5); // quick look off
+        self.key_m(Key::Escape, Modifiers::NONE, 1.0); // close the run (reverse expand)
+        self.key_m(Key::Num1, ctrl, 1.4); // -> Panes for the next pass
     }
 
     fn run_full(&self) {

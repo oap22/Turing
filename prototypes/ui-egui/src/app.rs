@@ -234,6 +234,37 @@ impl Ghost {
     }
 }
 
+/// The three views: the mockup's #vPanes, #vBoard and #vSession.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum V {
+    Panes = 0,
+    Agents = 1,
+    Session = 2,
+}
+
+/// The mockup's `#expander`: a copy of the card that grows from the card's rect to the
+/// session area (open), or shrinks from the session area into the card (close).
+struct Expand {
+    card: Card,
+    from: Rect,
+    to: Rect,
+    t0: f64,
+    open: bool,
+    /// open: the session view has been turned on (at 55 %)
+    switched: bool,
+}
+
+impl Expand {
+    /// Copy, then fade (`fast`) after the move ends.
+    fn done(&self, now: f64) -> bool {
+        now - self.t0 > T_EXPAND + T_FAST
+    }
+    /// The card's own slot stays empty while the copy is in flight.
+    fn hides_card(&self, now: f64) -> bool {
+        if self.open { !self.done(now) } else { now - self.t0 < T_EXPAND }
+    }
+}
+
 struct Notice {
     text: String,
     t0: f64,
@@ -263,6 +294,10 @@ enum Cmd {
     Btop,
     Machine(usize),
     ResetPanes,
+    /// v2.1: open a run's session view from the palette (the mockup's `~` items)
+    Open(&'static str),
+    QuickLook,
+    Tab(usize),
 }
 const CMDS: &[(&str, &str, &str, Cmd)] = &[
     ("Switch to Panes", "view.panes", "Ctrl 1", Cmd::Panes),
@@ -284,6 +319,10 @@ const CMDS: &[(&str, &str, &str, Cmd)] = &[
     ("Focus rosie", "machines.focus rosie", "Alt 3", Cmd::Machine(2)),
     ("Focus nyarlathotep", "machines.focus nyarlathotep", "Alt 4", Cmd::Machine(3)),
     ("Reset panes", "panes.reset", "", Cmd::ResetPanes),
+    ("Quick look: chart", "chart.quicklook", "Ctrl Y", Cmd::QuickLook),
+    ("Session tab: Overview", "session.tab overview", "Ctrl 1", Cmd::Tab(0)),
+    ("Session tab: Batch", "session.tab batch", "Ctrl 2", Cmd::Tab(1)),
+    ("Session tab: Runs", "session.tab runs", "Ctrl 3", Cmd::Tab(2)),
 ];
 
 fn fuzzy(q: &str, s: &str) -> Option<i32> {
@@ -305,9 +344,21 @@ fn fuzzy(q: &str, s: &str) -> Option<i32> {
 // ---------- app ----------
 pub struct App {
     args: Args,
-    agents: bool,
-    view_mix: Tween,
+    view: V,
+    /// per view: opacity (linear, `view`) and scale progress .985 -> 1 (spring, `view`)
+    vop: [Tween; 3],
+    vsc: [Tween; 3],
     seg: (Tween, Tween),
+    // v2.1: open a run
+    expand: Option<Expand>,
+    open_card: Option<&'static str>,
+    card_rects: HashMap<&'static str, Rect>,
+    pending_open: Option<&'static str>,
+    crumb: Tween,
+    /// quick look: opacity (linear, `float`) and scale .96 -> 1 (spring, `float`)
+    ql: Tween,
+    ql_sc: Tween,
+    screen: Rect,
     rng: u64,
     // panes view (sections, split trees, pane kinds)
     panes: Panes,
@@ -390,12 +441,22 @@ impl App {
         let load_ms = t.elapsed().as_secs_f64() * 1000.0;
         println!("generated {} points (3 arms x 5 seeds x 1M, prefix sums) in {:.0} ms", 3 * chart::SEEDS * chart::N, load_ms);
         let rng = 0x1234_5678_9abc_def1u64;
-        let agents = args.agents;
+        let view = if args.agents { V::Agents } else { V::Panes };
         let overlay = args.overlay;
+        let on = |i: usize| if view as usize == i { 1.0 } else { 0.0 };
         let mut app = Self {
-            agents,
-            view_mix: Tween::lin(if agents { 1.0 } else { 0.0 }),
+            view,
+            vop: [Tween::lin(on(0)), Tween::lin(on(1)), Tween::lin(on(2))],
+            vsc: [Tween::fixed(on(0)), Tween::fixed(on(1)), Tween::fixed(on(2))],
             seg: (Tween::fixed(0.0), Tween::fixed(0.0)),
+            expand: None,
+            open_card: None,
+            card_rects: HashMap::new(),
+            pending_open: None,
+            crumb: Tween::css(0.0),
+            ql: Tween::lin(0.0),
+            ql_sc: Tween::fixed(0.0),
+            screen: Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0)),
             rng,
             panes: Panes::new(),
             series,
@@ -450,17 +511,97 @@ impl App {
         ctx.input(|i| i.time)
     }
 
+    /// Ctrl+1 / Ctrl+2 and the segmented control: Panes or Agents. From the session view,
+    /// Agents is the reverse card expand and Panes leaves without it (the mockup's `closeSession(true)`).
     fn set_view(&mut self, agents: bool, now: f64) {
-        if self.agents == agents {
+        if self.expand.is_some() {
             return;
         }
-        self.agents = agents;
-        self.view_mix.set(if agents { 1.0 } else { 0.0 }, now, T_VIEW);
+        if self.view == V::Session {
+            self.close_session(now, agents);
+            return;
+        }
+        self.switch_view(if agents { V::Agents } else { V::Panes }, now);
+    }
+
+    /// Crossfade to view `v` (each view: opacity linear and scale .985 <-> 1, `view`).
+    fn switch_view(&mut self, v: V, now: f64) {
+        if self.view == v {
+            return;
+        }
+        self.view = v;
+        for i in 0..3 {
+            let on = if i == v as usize { 1.0 } else { 0.0 };
+            self.vop[i].set(on, now, T_VIEW);
+            self.vsc[i].set(on, now, T_VIEW);
+        }
+        self.crumb.set(if v == V::Session { 1.0 } else { 0.0 }, now, T_FAST);
         self.panes.close_menu();
-        if !agents {
+        if v != V::Session && self.panes.sess {
+            self.panes.close_session(now);
+        }
+        if v == V::Panes {
             self.panes.stagger(now);
         }
         self.panes.anim_started = true;
+    }
+
+    /// The mockup's `openSession`: a copy of the card grows to the session area (`expand`,
+    /// spring) while its contents fade (`fast`); at 55 % the session view turns on and its
+    /// panes stagger in; then the copy fades (`fast`).
+    fn open_session(&mut self, id: &'static str, card: Rect, now: f64) {
+        if self.expand.is_some() || self.view == V::Session {
+            return;
+        }
+        let Some(c) = self.cards.iter().find(|c| c.id == id).cloned() else { return };
+        self.open_card = Some(id);
+        // the board turns off right away
+        self.vop[1].set(0.0, now, T_VIEW);
+        self.vsc[1].set(0.0, now, T_VIEW);
+        self.expand = Some(Expand { card: c, from: card, to: self.session_target(), t0: now, open: true, switched: false });
+        self.panes.anim_started = true;
+    }
+
+    /// The mockup's `closeSession`: to the board, the session rect shrinks into the card's
+    /// current rect, then the card reappears. `to_board = false` just leaves (no animation).
+    fn close_session(&mut self, now: f64, to_board: bool) {
+        if self.view != V::Session || self.expand.is_some() {
+            return;
+        }
+        let id = self.open_card.take();
+        if !to_board {
+            self.switch_view(V::Panes, now);
+            return;
+        }
+        self.switch_view(V::Agents, now);
+        let Some(id) = id else { return };
+        let (Some(c), Some(r)) = (self.cards.iter().find(|c| c.id == id).cloned(), self.card_rects.get(id).copied()) else { return };
+        self.expand = Some(Expand { card: c, from: self.session_target(), to: r, t0: now, open: false, switched: true });
+    }
+
+    /// Where the expander lands: the session view box, inset like the mockup (left/right 10, bottom 10).
+    fn session_target(&self) -> Rect {
+        Rect::from_min_max(pos2(10.0, 46.0), pos2(self.screen.right() - 10.0, self.screen.bottom() - 10.0))
+    }
+
+    fn toggle_ql(&mut self, now: f64) {
+        let on = self.ql.to < 0.5;
+        self.ql.set(if on { 1.0 } else { 0.0 }, now, T_FLOAT);
+        self.ql_sc.set(if on { 1.0 } else { 0.0 }, now, T_FLOAT);
+        self.panes.anim_started = true;
+    }
+
+    fn expand_tick(&mut self, now: f64) {
+        let Some(e) = &mut self.expand else { return };
+        if e.open && !e.switched && now - e.t0 >= T_EXPAND * 0.55 {
+            e.switched = true;
+            self.switch_view(V::Session, now);
+            self.panes.open_session(now);
+            self.panes.stagger(now);
+        }
+        if self.expand.as_ref().is_some_and(|e| e.done(now)) {
+            self.expand = None;
+        }
     }
 
     fn reset_board(&mut self) {
@@ -506,7 +647,26 @@ impl App {
                 self.panes.morph(f, now);
             }
             Cmd::Machine(k) => self.panes.focus_machine(k, now),
-            Cmd::ResetPanes => self.panes.reset(),
+            Cmd::ResetPanes => {
+                if self.view == V::Session {
+                    self.close_session(now, false);
+                }
+                self.panes.reset();
+            }
+            Cmd::Open(id) => {
+                // like the mockup: show the board, then open the card once it is laid out
+                if self.view == V::Session {
+                    if self.open_card == Some(id) {
+                        return;
+                    }
+                    self.close_session(now, true);
+                } else {
+                    self.set_view(true, now);
+                }
+                self.pending_open = Some(id);
+            }
+            Cmd::QuickLook => self.toggle_ql(now),
+            Cmd::Tab(i) => self.panes.go_tab(i, now),
             Cmd::PanBench => {
                 #[cfg(not(target_arch = "wasm32"))]
                 if self.bench.is_none() {
@@ -592,6 +752,13 @@ impl App {
         for r in std::mem::take(&mut self.panes.notices) {
             match r {
                 NoticeReq::Text(t) => self.notices.push(Notice { text: t, t0: now, ttl: 3.0, undo: false, pane_undo: false, check: false }),
+                NoticeReq::Answered(yes) => {
+                    if let Some(c) = self.cards.iter_mut().find(|c| c.id == "mem") {
+                        c.state = if yes { "b04 queued · you said continue".into() } else { "Stopped after b03 · you said stop".into() };
+                    }
+                    let b = if yes { "Continue" } else { "Stop here" };
+                    self.notices.push(Notice { text: format!("{b} · loop.escalation.answer"), t0: now, ttl: 3.0, undo: false, pane_undo: false, check: true });
+                }
                 NoticeReq::Closed(t) => {
                     self.notices.retain(|n| !n.pane_undo);
                     self.notices.push(Notice { text: format!("Closed {t}"), t0: now, ttl: 5.0, undo: false, pane_undo: true, check: false });
@@ -624,8 +791,30 @@ impl App {
                             }
                         }
                         Key::F12 => self.overlay = !self.overlay,
+                        // in the session view Ctrl+1..3 pick the workspace tab (the mockup's keys)
+                        Key::Num1 | Key::Num2 | Key::Num3 if cmd && !modifiers.alt && self.view == V::Session => {
+                            self.panes.go_tab(
+                                match key {
+                                    Key::Num1 => 0,
+                                    Key::Num2 => 1,
+                                    _ => 2,
+                                },
+                                now,
+                            );
+                        }
                         Key::Num1 if cmd && !modifiers.alt => self.set_view(false, now),
                         Key::Num2 if cmd && !modifiers.alt => self.set_view(true, now),
+                        Key::OpenBracket | Key::OpenCurlyBracket if cmd && modifiers.shift && !self.pal_open && self.view == V::Session => {
+                            let i = self.panes.wcur;
+                            if i > 0 {
+                                self.panes.go_tab(i - 1, now);
+                            }
+                        }
+                        Key::CloseBracket | Key::CloseCurlyBracket if cmd && modifiers.shift && !self.pal_open && self.view == V::Session => {
+                            let i = self.panes.wcur;
+                            self.panes.go_tab(i + 1, now);
+                        }
+                        Key::Y if cmd && !self.pal_open => self.toggle_ql(now),
                         // machine bar: Alt+1..4 (Ctrl+1/2 already switch views; see RESULTS.md)
                         Key::Num1 | Key::Num2 | Key::Num3 | Key::Num4 if modifiers.alt && !cmd && !self.pal_open => {
                             let k = match key {
@@ -637,11 +826,11 @@ impl App {
                             self.panes.focus_machine(k, now);
                         }
                         Key::Z if cmd => self.do_undo(now),
-                        Key::D if cmd && !self.pal_open && !self.agents => self.panes.split_focused(!modifiers.shift, now),
-                        Key::W if cmd && !self.pal_open && !self.agents => self.panes.close_focused(now),
-                        Key::T if cmd && modifiers.shift && !self.pal_open && !self.agents => self.run_cmd(Cmd::UndoClose, ctx, now),
-                        Key::Enter if cmd && modifiers.shift && !self.pal_open && !self.agents => self.panes.toggle_zoom(now),
-                        Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown if cmd && !self.pal_open && !self.agents => {
+                        Key::D if cmd && !self.pal_open && self.view != V::Agents => self.panes.split_focused(!modifiers.shift, now),
+                        Key::W if cmd && !self.pal_open && self.view != V::Agents => self.panes.close_focused(now),
+                        Key::T if cmd && modifiers.shift && !self.pal_open && self.view != V::Agents => self.run_cmd(Cmd::UndoClose, ctx, now),
+                        Key::Enter if cmd && modifiers.shift && !self.pal_open && self.view != V::Agents => self.panes.toggle_zoom(now),
+                        Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown if cmd && !self.pal_open && self.view != V::Agents => {
                             let (dx, dy) = match key {
                                 Key::ArrowLeft => (-1.0, 0.0),
                                 Key::ArrowRight => (1.0, 0.0),
@@ -652,8 +841,11 @@ impl App {
                         }
                         Key::Escape if self.pal_open => self.pal_open = false,
                         Key::Escape if self.panes.menu_open() => self.panes.close_menu(),
-                        Key::Escape if !self.agents => {
-                            self.panes.unzoom(now);
+                        Key::Escape if self.ql.to > 0.5 => self.toggle_ql(now),
+                        Key::Escape if self.view != V::Agents => {
+                            if !self.panes.unzoom(now) && self.view == V::Session {
+                                self.close_session(now, true);
+                            }
                         }
                         Key::ArrowDown if self.pal_open => self.pal_sel += 1,
                         Key::ArrowUp if self.pal_open => self.pal_sel = self.pal_sel.saturating_sub(1),
@@ -687,9 +879,16 @@ impl App {
     }
 
     fn pal_list(&self) -> Vec<(&'static str, &'static str, &'static str, Cmd)> {
-        let mut v: Vec<(i32, usize)> = CMDS.iter().enumerate().filter_map(|(i, c)| fuzzy(&self.pal_q, c.0).map(|s| (s, i))).collect();
+        let (agents_only, q) = match self.pal_q.strip_prefix('~') {
+            Some(r) => (true, r.trim_start()),
+            None => (false, self.pal_q.as_str()),
+        };
+        let mut all: Vec<(&'static str, &'static str, &'static str, Cmd)> = if agents_only { vec![] } else { CMDS.to_vec() };
+        // the mockup's `~` items: each open run, by its question
+        all.extend(self.cards.iter().map(|c| (c.q, c.lp, "~", Cmd::Open(c.id))));
+        let mut v: Vec<(i32, usize)> = all.iter().enumerate().filter_map(|(i, c)| fuzzy(q, c.0).or_else(|| fuzzy(q, c.1).filter(|_| matches!(c.3, Cmd::Open(_)))).map(|s| (s, i))).collect();
         v.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-        v.into_iter().map(|(_, i)| CMDS[i]).collect()
+        v.into_iter().map(|(_, i)| all[i]).collect()
     }
 }
 
@@ -917,8 +1116,9 @@ impl eframe::App for App {
         self.panes.anim_started = false;
         self.panes.tick(now);
         self.process_timers(now);
+        self.expand_tick(now);
         self.scene_tick(now);
-        let term_ok = !self.pal_open && !self.agents && !self.panes.menu_open();
+        let term_ok = !self.pal_open && self.view != V::Agents && !self.panes.menu_open() && self.ql.to < 0.5;
         self.handle_keys(&ctx, now);
         if term_ok && !self.pal_open {
             let ev = ctx.input(|i| i.events.clone());
@@ -926,21 +1126,34 @@ impl eframe::App for App {
         }
 
         let screen = ctx.content_rect();
+        self.screen = screen;
         let live = !self.pal_open;
         let painter = ui.painter().clone();
         painter.rect_filled(screen, 0, BG);
 
         self.top_bar(ui, &painter, screen, now, live);
-        self.panes.mbar(ui, &painter, screen, now, live);
+        {
+            // the machine bar fades out in the session view (`#views.insess .mbar`)
+            let mut mp = painter.clone();
+            mp.multiply_opacity(1.0 - self.vop[2].get(now).clamp(0.0, 1.0));
+            self.panes.mbar(ui, &mp, screen, now, live && self.view != V::Session && self.expand.is_none());
+        }
 
         // views: opacity crossfades linearly, scale .985 <-> 1 on the spring (the mockup's .view)
-        let mix = self.view_mix.get(now);
-        let em = lerp(self.view_mix.from, self.view_mix.to, ease(self.view_mix.progress(now)));
         let area = Rect::from_min_max(pos2(88.0, 46.0), pos2(screen.right() - 10.0, screen.bottom() - 10.0));
-        let scale_about = |s: f32| {
-            let c = area.center();
+        let sess_view = Rect::from_min_max(pos2(0.0, 46.0), screen.max);
+        let scale_about = |r: Rect, s: f32| {
+            let c = r.center();
             TSTransform::new(vec2(c.x * (1.0 - s), c.y * (1.0 - s)), s)
         };
+        // quick look: a floating Chart at inset 10 % / 12 %
+        let ql_rect = Rect::from_min_max(
+            pos2(screen.left() + screen.width() * 0.12, screen.top() + screen.height() * 0.10),
+            pos2(screen.right() - screen.width() * 0.12, screen.bottom() - screen.height() * 0.10),
+        );
+        let ql_op = self.ql.get(now).clamp(0.0, 1.0);
+        self.panes.block = if self.ql.to > 0.5 { Some(ql_rect) } else { None };
+        self.panes.begin_frame();
         #[cfg(not(target_arch = "wasm32"))]
         if let Some((sh, _)) = &self.bench {
             let t = self.panes.targets;
@@ -956,19 +1169,43 @@ impl eframe::App for App {
                 bt.health_tool = t.health_tool;
             }
         }
-        if mix < 0.999 {
+        let idle = self.expand.is_none();
+        let ops: [f32; 3] = std::array::from_fn(|i| self.vop[i].get(now).clamp(0.0, 1.0));
+        let scs: [f32; 3] = std::array::from_fn(|i| lerp(0.985, 1.0, self.vsc[i].get(now)));
+        let op = |i: usize| ops[i];
+        let sc = |i: usize| scs[i];
+        if op(0) > 0.001 {
             let layer = LayerId::new(Order::Middle, Id::new("panes-view"));
-            ctx.set_transform_layer(layer, scale_about(lerp(1.0, 0.985, em)));
+            ctx.set_transform_layer(layer, scale_about(area, sc(0)));
             let mut p = ctx.layer_painter(layer);
-            p.multiply_opacity(1.0 - mix);
-            self.panes.ui(ui, &p, area, now, live && !self.agents, &self.series);
+            p.multiply_opacity(op(0));
+            self.panes.ui(ui, &p, area, now, live && idle && self.view == V::Panes, &self.series);
         }
-        if mix > 0.001 {
+        if op(1) > 0.001 || self.pending_open.is_some() || self.expand.as_ref().is_some_and(|e| !e.open) {
             let layer = LayerId::new(Order::Middle, Id::new("board-view"));
-            ctx.set_transform_layer(layer, scale_about(lerp(0.985, 1.0, em)));
+            ctx.set_transform_layer(layer, scale_about(area, sc(1)));
             let mut p = ctx.layer_painter(layer);
-            p.multiply_opacity(mix);
-            self.board_view(ui, &p, area, now, live && self.agents, mix);
+            p.multiply_opacity(op(1));
+            let o = op(1);
+            self.board_view(ui, &p, area, now, live && idle && self.view == V::Agents, o);
+        }
+        if op(2) > 0.001 {
+            let layer = LayerId::new(Order::Middle, Id::new("session-view"));
+            ctx.set_transform_layer(layer, scale_about(sess_view, sc(2)));
+            let mut p = ctx.layer_painter(layer);
+            p.multiply_opacity(op(2));
+            let back = self.panes.ui_session(ui, &p, sess_view, now, live && idle && self.view == V::Session, &self.series);
+            if back {
+                self.close_session(now, true);
+            }
+        }
+        self.paint_expander(&ctx, now);
+        if ql_op > 0.001 {
+            let layer = LayerId::new(Order::Foreground, Id::new("quick-look"));
+            ctx.set_transform_layer(layer, scale_about(ql_rect, lerp(0.96, 1.0, self.ql_sc.get(now))));
+            let mut p = ctx.layer_painter(layer);
+            p.multiply_opacity(ql_op);
+            self.panes.ui_float(ui, &p, ql_rect, now, live && self.ql.to > 0.5, &self.series);
         }
         if self.panes.chart_changed {
             self.chart_changed = true;
@@ -995,7 +1232,8 @@ impl eframe::App for App {
         }
 
         // anim bench: which frames animate, and input -> first visible motion
-        let pane_anim = self.panes.animating(now) || self.view_mix.active(now);
+        let view_anim = self.vop.iter().chain(self.vsc.iter()).any(|t| t.active(now)) || self.expand.is_some() || self.ql.active(now) || self.ql_sc.active(now) || self.crumb.active(now);
+        let pane_anim = self.panes.animating(now) || view_anim;
         if let Some(fr) = self.frames.last_mut() {
             fr.anim = pane_anim;
         }
@@ -1006,7 +1244,8 @@ impl eframe::App for App {
         } else {
             self.frame_inputs.clear(); // input that started nothing (not counted)
         }
-        if !self.motion_wait.is_empty() && (self.panes.moved(now) || self.view_mix.moved(now)) {
+        let view_moved = self.vop.iter().any(|t| t.moved(now)) || self.expand.as_ref().is_some_and(|e| now > e.t0) || self.ql.moved(now);
+        if !self.motion_wait.is_empty() && (self.panes.moved(now) || view_moved) {
             let fno = self.frame_no;
             let fr = self.frames.last_mut().unwrap();
             self.motion_wait.retain(|(t, f)| {
@@ -1023,7 +1262,7 @@ impl eframe::App for App {
         self.screenshot_tick(&ctx);
 
         // repaint policy: on demand, continuous while anything moves
-        let animating = self.view_mix.active(now)
+        let animating = view_anim
             || self.seg.0.active(now)
             || pane_anim
             || self.anims.values().any(|a| a.active(now))
@@ -1110,6 +1349,26 @@ impl App {
                     self.set_view(true, now);
                 }
             }
+            // v2.1: the board at t = 1.0, the mem-carry card opens at 1.6 (expand 480 ms)
+            "session-overview" | "session-batch" | "session-open-mid" | "session-quicklook" => {
+                if step(self, 0) {
+                    self.set_view(true, now);
+                }
+                if step(self, 1) {
+                    self.pending_open = Some("mem");
+                }
+                if sc == "session-batch" && step(self, 2) {
+                    self.panes.go_tab(1, now);
+                }
+                if sc == "session-quicklook" && step(self, 2) {
+                    self.toggle_ql(now);
+                }
+            }
+            "quicklook" => {
+                if step(self, 0) {
+                    self.toggle_ql(now);
+                }
+            }
             _ => {}
         }
     }
@@ -1120,7 +1379,13 @@ impl App {
     }
     #[allow(dead_code)]
     pub fn debug_state(&self) -> String {
-        self.panes.debug_state(self.agents)
+        let mut s = self.panes.debug_state(self.view == V::Agents);
+        if self.view == V::Session {
+            s = format!("SESSION tab={} ql={} ask={} | {s}", crate::panes::WTABS[self.panes.wcur], self.ql.to > 0.5, self.panes.ask);
+        } else if self.ql.to > 0.5 {
+            s = format!("ql=true | {s}");
+        }
+        s
     }
     #[allow(dead_code)]
     pub fn targets(&self) -> crate::panes::Targets {
@@ -1130,6 +1395,10 @@ impl App {
     pub fn debug_term_target(&self) -> Option<Pos2> {
         let id = self.panes.leaves_in_order().into_iter().find(|p| self.panes.panes[p].kind == crate::panes::Kind::Term)?;
         self.panes.rects.get(&id).map(|r| r.center())
+    }
+    #[allow(dead_code)]
+    pub fn debug_open_target(&self) -> Option<Pos2> {
+        self.card_rects.get("mem").map(|r| pos2(r.left() + 120.0, r.top() + 44.0))
     }
     #[allow(dead_code)]
     pub fn take_scene_ptr(&mut self) -> Option<Pos2> {
@@ -1268,7 +1537,8 @@ impl App {
         out.push(Shape::Rect(RectShape::filled(seg, 9, h(6.0))));
         let b1 = Rect::from_min_size(seg.min + vec2(2.0, 2.0), vec2(64.0, 26.0));
         let b2 = Rect::from_min_max(pos2(b1.right() + 2.0, b1.top()), pos2(seg.right() - 2.0, b1.bottom()));
-        let (tx, tw) = if self.agents { (b2.left(), b2.width()) } else { (b1.left(), b1.width()) };
+        let agents = self.view != V::Panes; // the session view keeps "Agents" lit, like the mockup
+        let (tx, tw) = if agents { (b2.left(), b2.width()) } else { (b1.left(), b1.width()) };
         if self.seg.0.dur == 0.0 && self.seg.0.to == 0.0 {
             self.seg = (Tween::fixed(tx), Tween::fixed(tw));
         }
@@ -1276,12 +1546,25 @@ impl App {
         self.seg.1.set(tw, now, T_FAST);
         let thumb = Rect::from_min_size(pos2(self.seg.0.get(now), b1.top()), vec2(self.seg.1.get(now), 26.0));
         out.push(Shape::Rect(RectShape::new(thumb, 7, PANE, Stroke::new(1.0, LINE), StrokeKind::Inside)));
-        txt(&mut out, p, b1.center(), Align2::CENTER_CENTER, "Panes", fm(13.0), if self.agents { MUTE } else { FG });
-        let ar = txt(&mut out, p, pos2(b2.left() + 12.0, b2.center().y), Align2::LEFT_CENTER, "Agents", fm(13.0), if self.agents { FG } else { MUTE });
+        txt(&mut out, p, b1.center(), Align2::CENTER_CENTER, "Panes", fm(13.0), if agents { MUTE } else { FG });
+        let ar = txt(&mut out, p, pos2(b2.left() + 12.0, b2.center().y), Align2::LEFT_CENTER, "Agents", fm(13.0), if agents { FG } else { MUTE });
         let needs = self.cards.iter().filter(|c| c.col == Col::Needs).count();
         let bc = pos2(ar.right() + 13.0, b2.center().y);
         out.push(Shape::circle_filled(bc, 8.0, MUTE));
         txt(&mut out, p, bc, Align2::CENTER_CENTER, &needs.to_string(), mono(10.5), BG);
+        // crumb: "› loop" in the session view (opacity `fast`, 6 px slide)
+        let ck = self.crumb.get(now).clamp(0.0, 1.0);
+        if ck > 0.001
+            && let Some(c) = self.open_card.or(self.expand.as_ref().map(|e| e.card.id)).and_then(|id| self.cards.iter().find(|c| c.id == id))
+        {
+            let mut cp = vec![];
+            let x = seg.right() + 12.0 - 6.0 * (1.0 - ck);
+            icon_chev_right(&mut cp, pos2(x + 4.0, seg.center().y), MUTE);
+            txt(&mut cp, p, pos2(x + 14.0, seg.center().y), Align2::LEFT_CENTER, c.lp, fm(13.0), FG);
+            let mut q = p.clone();
+            q.multiply_opacity(ck);
+            q.extend(cp);
+        }
         // search pill + settings
         let pill = Rect::from_min_size(pos2(screen.right() - 108.0, 9.0), vec2(56.0, 28.0));
         out.push(Shape::Rect(RectShape::filled(pill, 8, h(6.0))));
@@ -1334,6 +1617,14 @@ impl App {
             }
         }
         for &(i, target) in &placed {
+            self.card_rects.insert(self.cards[i].id, target);
+        }
+        if let Some(id) = self.pending_open.take() {
+            if let Some(&r) = self.card_rects.get(id) {
+                self.open_session(id, r, now);
+            }
+        }
+        for &(i, target) in &placed {
             let id = self.cards[i].id;
             match self.anims.get_mut(id) {
                 None => {
@@ -1373,19 +1664,29 @@ impl App {
         let hover_pos = ctx_hover(ui);
         let screen_h = ctx.content_rect().height();
         let mut actions: Vec<(u8, &'static str, Rect)> = vec![];
-        let mut bench_targets = (None, None, None);
+        let mut bench_targets = (None, None, None, None);
         for &(i, _) in &placed {
             let c = &self.cards[i];
             if self.ghosts.iter().any(|g| g.card.id == c.id) {
                 continue; // the ghost is flying; keep the slot until it's removed
+            }
+            if self.expand.as_ref().is_some_and(|e| e.card.id == c.id && e.hides_card(now)) {
+                continue; // the expander copy is in flight
             }
             let a = self.anims[c.id];
             let (rect, xf) = a.current(now);
             let animating = a.active(now);
             let mut hv = CardHover { card: false, del: false, approve: false, deny: false };
             if live && !animating {
-                let resp = ui.interact(rect, Id::new(("card", c.id)), Sense::hover());
+                // a click on the card (not on its buttons, which sit above it) opens the run
+                let resp = ui.interact(rect, Id::new(("card", c.id)), Sense::click());
                 hv.card = resp.hovered() || hover_pos.is_some_and(|hp| rect.contains(hp));
+                if resp.clicked() {
+                    actions.push((2, c.id, rect));
+                }
+                if c.id == "mem" {
+                    bench_targets.3 = Some(pos2(rect.left() + 120.0, rect.top() + 44.0));
+                }
                 let g = card_geom(p, c, rect.left(), rect.top(), rect.width());
                 let xr = Rect::from_center_size(pos2(rect.right() - 18.0, rect.top() + 20.0), vec2(20.0, 20.0));
                 if hv.card {
@@ -1441,14 +1742,44 @@ impl App {
                 t.del_card = bench_targets.1;
                 t.del_x = bench_targets.2;
             }
+            if bench_targets.3.is_some() {
+                t.open_card = bench_targets.3;
+            }
         }
         let _ = &bench_targets;
         for (kind, id, rect) in actions {
-            if kind == 0 {
-                self.approve(id, now);
-            } else {
-                self.delete(id, rect, now, screen_h);
+            match kind {
+                0 => self.approve(id, now),
+                1 => self.delete(id, rect, now, screen_h),
+                _ => self.open_session(id, rect, now),
             }
+        }
+    }
+
+    /// The mockup's `#expander`: pane-coloured box (12 px radius, 1 px line, soft shadow) whose
+    /// rect moves on the spring (`expand`). It holds a copy of the card at the card's width;
+    /// opening, the copy fades out (`fast`); closing, it fades in from 45 %. After the move the
+    /// whole box fades (`fast`).
+    fn paint_expander(&self, ctx: &egui::Context, now: f64) {
+        let Some(e) = &self.expand else { return };
+        let age = now - e.t0;
+        let k = ease(((age / T_EXPAND) as f32).clamp(0.0, 1.0));
+        let r = Rect::from_min_max(e.from.min + (e.to.min - e.from.min) * k, e.from.max + (e.to.max - e.from.max) * k);
+        let op = if age < T_EXPAND { 1.0 } else { (1.0 - (age - T_EXPAND) / T_FAST) as f32 }.clamp(0.0, 1.0);
+        let clone_op = if e.open { 1.0 - (age / T_FAST) as f32 } else { ((age - T_EXPAND * 0.45) / T_FAST) as f32 }.clamp(0.0, 1.0);
+        let mut p = ctx.layer_painter(LayerId::new(Order::Foreground, Id::new("expander")));
+        p.multiply_opacity(op);
+        p.add(Shadow { offset: [0, 20], blur: 60, spread: 0, color: Color32::from_black_alpha(64) }.as_shape(r, 12));
+        p.add(RectShape::new(r, 12, PANE, Stroke::new(1.0, LINE), StrokeKind::Inside));
+        if clone_op > 0.001 {
+            let card_r = if e.open { e.from } else { e.to };
+            let hv = CardHover { card: false, del: false, approve: false, deny: false };
+            let mut q = p.with_clip_rect(r.shrink(1.0));
+            q.multiply_opacity(clone_op);
+            // the copy has no background or border of its own (`#expander .card`)
+            let mut shapes = card_shapes(&q, &e.card, Rect::from_min_size(r.min, card_r.size()), &hv, &self.panes.ms[0].m[0].hist, 0.0);
+            let _ = shapes.remove(0);
+            q.extend(shapes);
         }
     }
 
@@ -1549,7 +1880,8 @@ impl App {
             let ic = pos2(rr.left() + 18.0, rr.center().y);
             p.circle_stroke(ic, 5.0, Stroke::new(1.1, MUTE));
             p.text(pos2(rr.left() + 36.0, rr.top() + 15.0), Align2::LEFT_CENTER, title, f(13.0), FG);
-            p.text(pos2(rr.left() + 36.0, rr.top() + 33.0), Align2::LEFT_CENTER, id, mono(11.0), MUTE);
+            let sub = if matches!(list[i].3, Cmd::Open(_)) { format!("agent · {id}") } else { id.to_string() };
+            p.text(pos2(rr.left() + 36.0, rr.top() + 33.0), Align2::LEFT_CENTER, sub, mono(11.0), MUTE);
             if !sc.is_empty() {
                 p.text(pos2(rr.right() - 10.0, rr.center().y), Align2::RIGHT_CENTER, sc, mono(11.0), MUTE);
             }

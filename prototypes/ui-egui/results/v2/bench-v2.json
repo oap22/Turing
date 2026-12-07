@@ -1,15 +1,15 @@
 {
   "adapter": "none",
   "anim": {
-    "dropped": 1,
-    "frame_ms_p50": 1.252,
-    "frame_ms_p99": 3.565,
-    "frames": 432,
-    "input_to_first_motion_ms_p50": 26.814,
-    "input_to_first_motion_ms_p99": 36.373,
-    "input_to_first_motion_n": 34,
+    "dropped": 4,
+    "frame_ms_p50": 1.499,
+    "frame_ms_p99": 4.448,
+    "frames": 772,
+    "input_to_first_motion_ms_p50": 26.188,
+    "input_to_first_motion_ms_p99": 37.999,
+    "input_to_first_motion_n": 47,
     "passes": 2,
-    "refresh_ms_est": 16.625
+    "refresh_ms_est": 16.661
   },
   "backend": "none (headless: ui + tessellation, no GPU)",
   "board_after": {
@@ -25,29 +25,29 @@
     ]
   },
   "chart_view": [
-    1.1641532182693481e-10,
-    999999.9999999999
+    0.0,
+    1000000.0
   ],
-  "data_gen_ms": 244.312,
+  "data_gen_ms": 340.546,
   "frame_ms": {
-    "all_p50": 2.29,
-    "all_p99": 5.622,
-    "pan_p50": 3.031,
-    "pan_p99": 6.238
+    "all_p50": 0.719,
+    "all_p99": 3.38,
+    "pan_p50": 0.702,
+    "pan_p99": 1.79
   },
-  "frames": 904,
-  "idle_rss_mb": 118.027,
+  "frames": 902,
+  "idle_rss_mb": 116.914,
   "input_to_frame_ms": {
-    "n": 1295,
-    "p50": 2484.289,
-    "p99": 5020.289
+    "n": 26,
+    "p50": 8.61,
+    "p99": 27.216
   },
   "interval_ms": {
-    "pan_p50": 16.625,
-    "pan_p99": 20.713
+    "pan_p50": 16.661,
+    "pan_p99": 18.685
   },
-  "loc": 5011,
-  "loc_added_v2": 2627,
+  "loc": 5858,
+  "loc_added_v2": 3474,
   "palette_query": "res",
   "palette_top": "Reset board",
   "platform": "linux-headless (no window, no GPU: egui CPU work only)",

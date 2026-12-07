@@ -1,4 +1,4 @@
-//! Pane bodies: Health, Runs, Chart, btop, Terminal. Each paints into a
+//! Pane bodies: Health, Runs, Chart, btop, Terminal, State, Batch. Each paints into a
 //! `Vec<Shape>` inside the body rect; the caller clips, fades and transforms.
 
 use crate::chart::{self, Series};
@@ -6,7 +6,7 @@ use crate::model::{Machine, RunRow};
 use crate::theme::*;
 use egui::epaint::RectShape;
 use egui::text::{CCursor, LayoutJob};
-use egui::{Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Shape, Stroke, TextFormat, pos2, vec2};
+use egui::{Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, TextFormat, pos2, vec2};
 
 // ---------------- Health ----------------
 pub fn health(out: &mut Vec<Shape>, p: &Painter, body: Rect, m: &Machine) {
@@ -589,4 +589,117 @@ pub fn term(out: &mut Vec<Shape>, p: &Painter, body: Rect, lines: &[Vec<Span>], 
     if foc < 1.0 {
         out.push(Shape::Rect(RectShape::stroke(cr, 0.0, Stroke::new(1.0, alpha(FOCUS, 1.0 - foc)), egui::StrokeKind::Inside)));
     }
+}
+
+// ---------------- State (session Overview) ----------------
+/// The mockup's `drawState`: headline, sub-line, and (if the run waits on Owen) the
+/// "Batch cap reached" box. Returns the Continue / Stop here button rects when shown.
+pub fn state(out: &mut Vec<Shape>, p: &Painter, body: Rect, s: &Series, ask: bool, hover: Option<Pos2>) -> Option<(Rect, Rect)> {
+    let c = Rect::from_min_max(body.min + vec2(16.0, 6.0), body.max - vec2(16.0, 14.0));
+    if c.width() < 40.0 || c.height() < 20.0 {
+        return None;
+    }
+    let need_w = if ask { 300f32.min(c.width() * 0.4) } else { 0.0 };
+    let text_w = (c.width() - if ask { need_w + 18.0 } else { 0.0 }).max(40.0);
+    let s2 = chart::stats(s, 1);
+    let mut job = LayoutJob::default();
+    let hl = |col| TextFormat { font_id: fm(19.0), color: col, line_height: Some(19.0 * 1.3), ..Default::default() };
+    job.append("carry2x is ahead of control by ", 0.0, hl(FG));
+    job.append(&chart::f3(s2.m), 0.0, hl(OK));
+    job.append(".", 0.0, hl(FG));
+    job.wrap.max_width = text_w.min(46.0 * 9.6); // max-width 46ch
+    let g = p.layout_job(job);
+    let left = chart::LEN[2] < chart::N;
+    let pct = (chart::LEN[2] as f32 / chart::N as f32 * 100.0).round();
+    let mins = ((chart::N - chart::LEN[2]) as f32 / chart::N as f32 * 200.0 * 0.7).round();
+    let sub_s = if left { format!("carry4x is {pct}% done, about {mins} min left.") } else { "All arms finished. The verdict is ready to review.".into() };
+    let sub = txt_clip(p, &sub_s, f(13.0), MUTE, text_w, 2, None);
+    let th = g.size().y + 5.0 + sub.size().y;
+    let ty = c.center().y - th / 2.0;
+    out.push(Shape::galley(pos2(c.left(), ty), g.clone(), FG));
+    out.push(Shape::galley(pos2(c.left(), ty + g.size().y + 5.0), sub, MUTE));
+    if !ask {
+        return None;
+    }
+    // the "need" box
+    let bh = 10.0 + 18.0 + 9.0 + 26.0 + 10.0;
+    let nb = Rect::from_min_size(pos2(c.right() - need_w, c.center().y - bh / 2.0), vec2(need_w, bh));
+    out.push(Shape::Rect(RectShape::stroke(nb, 12.0, Stroke::new(1.0, mix(LINE, WAIT, 0.45)), StrokeKind::Inside)));
+    let qy = nb.top() + 10.0 + 9.0;
+    icon_msg(out, pos2(nb.left() + 12.0 + 7.0, qy), WAIT);
+    let q = txt_clip(p, "Batch cap reached. Continue?", fm(13.0), FG, (need_w - 24.0 - 22.0).max(10.0), 1, None);
+    let qh = q.size().y;
+    out.push(Shape::galley(pos2(nb.left() + 12.0 + 22.0, qy - qh / 2.0), q, FG));
+    let by = qy + 9.0 + 9.0;
+    let cw = p.layout_no_wrap("Continue".into(), fm(12.0), BG).size().x + 20.0;
+    let sw = p.layout_no_wrap("Stop here".into(), fm(12.0), FG).size().x + 20.0;
+    let cb = Rect::from_min_size(pos2(nb.left() + 12.0, by), vec2(cw, 26.0));
+    let sb = Rect::from_min_size(pos2(cb.right() + 6.0, by), vec2(sw, 26.0));
+    let hc = hover.is_some_and(|q| cb.contains(q));
+    let hs = hover.is_some_and(|q| sb.contains(q));
+    out.push(Shape::Rect(RectShape::filled(cb, 7.0, if hc { mix(WAIT, FG, 0.25) } else { WAIT })));
+    txt(out, p, cb.center(), Align2::CENTER_CENTER, "Continue", fm(12.0), BG);
+    out.push(Shape::Rect(RectShape::new(sb, 7.0, if hs { h(8.0) } else { Color32::TRANSPARENT }, Stroke::new(1.0, LINE), StrokeKind::Inside)));
+    txt(out, p, sb.center(), Align2::CENTER_CENTER, "Stop here", fm(12.0), FG);
+    Some((cb, sb))
+}
+
+fn icon_msg(out: &mut Vec<Shape>, c: Pos2, col: Color32) {
+    let s = Stroke::new(1.2, col);
+    let r = Rect::from_center_size(c - vec2(0.0, 1.0), vec2(12.0, 9.0));
+    out.push(Shape::Rect(RectShape::stroke(r, 2.5, s, StrokeKind::Middle)));
+    out.push(Shape::line(vec![pos2(r.left() + 3.0, r.bottom()), pos2(r.left() + 2.0, r.bottom() + 3.0), pos2(r.left() + 6.0, r.bottom())], s));
+}
+
+// ---------------- Batch (session Batch tab) ----------------
+/// The mockup's `drawBatch`: per arm, a track from -0.04 to +0.08 with the zero line,
+/// the dashed MDE line, the CI bar, one dot per seed, the mean tick and a verdict.
+pub fn batch(out: &mut Vec<Shape>, p: &Painter, body: Rect, s: &Series) {
+    let c = Rect::from_min_max(body.min + vec2(16.0, 8.0), body.max - vec2(16.0, 12.0));
+    let x0 = c.left() + 72.0 + 14.0;
+    let x1 = c.right() - 96.0 - 14.0;
+    if x1 - x0 < 40.0 {
+        return;
+    }
+    let (lo, hi) = (-0.04f32, 0.08f32);
+    let x = |v: f32| x0 + (v - lo) / (hi - lo) * (x1 - x0);
+    let cap = txt_clip(p, "Difference from control, each dot one seed. Dashed line: smallest gain worth having.", f(11.0), MUTE, x1 - x0, 3, Some(11.0 * 1.45));
+    let total = 14.0 + 16.0 + 30.0 + 16.0 + 30.0 + 16.0 + cap.size().y;
+    let mut y = (c.center().y - total / 2.0).max(c.top());
+    // axis
+    for (i, v) in [-0.04f32, 0.0, 0.04, 0.08].iter().enumerate() {
+        let l = if *v > 0.0 { format!("+{v:.2}") } else { format!("{v:.2}") };
+        let a = match i {
+            0 => Align2::LEFT_CENTER,
+            3 => Align2::RIGHT_CENTER,
+            _ => Align2::CENTER_CENTER,
+        };
+        txt(out, p, pos2(x(*v), y + 7.0), a, &l, mono(11.0), MUTE);
+    }
+    y += 14.0 + 16.0;
+    let c2 = ARM_COL[1];
+    for arm in 1..3 {
+        let st = chart::stats(s, arm);
+        let cy = y + 15.0;
+        txt(out, p, pos2(c.left(), cy), Align2::LEFT_CENTER, chart::ARMS[arm], fm(13.0), FG);
+        // zero line
+        out.push(Shape::line_segment([pos2(x(0.0), y), pos2(x(0.0), y + 30.0)], Stroke::new(1.0, LINE)));
+        // dashed MDE line
+        out.extend(Shape::dashed_line(&[pos2(x(chart::MDE), y), pos2(x(chart::MDE), y + 30.0)], Stroke::new(1.0, c2), 3.0, 3.0));
+        // CI bar
+        out.push(Shape::Rect(RectShape::filled(Rect::from_min_max(pos2(x(st.lo), cy - 3.0), pos2(x(st.hi), cy + 3.0)), 3.0, alpha(FG, 0.16))));
+        for d in st.d {
+            out.push(Shape::circle_filled(pos2(x(d), cy), 3.5, alpha(c2, 0.85)));
+        }
+        out.push(Shape::Rect(RectShape::filled(Rect::from_center_size(pos2(x(st.m), cy), vec2(3.0, 16.0)), 2.0, FG)));
+        let (vt, vc) = match st.out {
+            chart::Verdict::Running => ("Running", RUN),
+            chart::Verdict::Better => ("Better", OK),
+            chart::Verdict::NoGain => ("No real gain", MUTE),
+            chart::Verdict::NotSure => ("Not sure yet", MUTE),
+        };
+        txt(out, p, pos2(c.right(), cy), Align2::RIGHT_CENTER, vt, fm(12.0), vc);
+        y += 30.0 + 16.0;
+    }
+    out.push(Shape::galley(pos2(x0, y), cap, MUTE));
 }

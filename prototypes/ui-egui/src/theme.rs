@@ -55,6 +55,8 @@ pub const T_VIEW: f64 = 0.220;
 pub const T_EXPAND: f64 = 0.480;
 pub const T_IN: f64 = 0.520;
 pub const T_STAG: f64 = 0.055;
+pub const T_TAB: f64 = 0.140;
+pub const T_FLOAT: f64 = 0.130;
 
 /// Kanagawa Dragon ANSI 0..15 (from the mockup's theme table).
 pub const ANSI: [Color32; 16] = [
@@ -256,3 +258,19 @@ pub fn ring(out: &mut Vec<Shape>, c: Pos2, r: f32, frac: f32, col: Color32, trac
     out.push(Shape::line(pts, Stroke::new(w, col)));
 }
 
+pub fn icon_pulse(out: &mut Vec<Shape>, c: Pos2, col: Color32) {
+    let p = |x: f32, y: f32| c + vec2(x, y);
+    out.push(Shape::line(vec![p(-6.0, 0.0), p(-3.0, 0.0), p(-1.5, -4.5), p(1.5, 4.5), p(3.0, 0.0), p(6.0, 0.0)], Stroke::new(1.2, col)));
+}
+pub fn icon_chev_left(out: &mut Vec<Shape>, c: Pos2, col: Color32) {
+    out.push(Shape::line(vec![c + vec2(2.0, -4.5), c + vec2(-2.5, 0.0), c + vec2(2.0, 4.5)], Stroke::new(1.3, col)));
+}
+pub fn icon_chev_right(out: &mut Vec<Shape>, c: Pos2, col: Color32) {
+    out.push(Shape::line(vec![c + vec2(-1.5, -3.5), c + vec2(2.0, 0.0), c + vec2(-1.5, 3.5)], Stroke::new(1.2, col)));
+}
+/// A 14 px grid icon (the session's Batch tab and the Batch pane title).
+pub fn icon_grid_s(out: &mut Vec<Shape>, c: Pos2, col: Color32) {
+    for (dx, dy) in [(-2.8, -2.8), (2.8, -2.8), (-2.8, 2.8), (2.8, 2.8)] {
+        out.push(Shape::Rect(RectShape::stroke(Rect::from_center_size(c + vec2(dx, dy), vec2(4.0, 4.0)), 1.0, Stroke::new(1.1, col), StrokeKind::Middle)));
+    }
+}
