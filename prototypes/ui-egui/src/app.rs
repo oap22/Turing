@@ -267,6 +267,8 @@ pub struct App {
     onb: Option<onboarding::Onb>,
     onb_app: Tween,
     ghost: Option<f64>,
+    screen_scroll: Vec2,
+    ptr_down: bool,
     ghost_noted: bool,
     win_focus: Tween,
     // perf
@@ -401,6 +403,8 @@ impl App {
             onb: None,
             onb_app: Tween::css(1.0),
             ghost: None,
+            screen_scroll: Vec2::ZERO,
+            ptr_down: false,
             ghost_noted: false,
             win_focus: Tween::lin(1.0),
             overlay,
@@ -428,6 +432,9 @@ impl App {
         }
         if app.args.palette {
             app.pal_open = true;
+        }
+        if !crate::settings::flag("onboarded") {
+            app.start_onb(0.0);
         }
         app
     }
@@ -869,6 +876,8 @@ impl eframe::App for App {
         self.expand_tick(now);
         crate::keys::set_mac(ctx.os() == egui::os::OperatingSystem::Mac);
         let win_focused = ctx.input(|i| i.focused);
+        self.screen_scroll = ctx.input(|i| i.smooth_scroll_delta);
+        self.ptr_down = ctx.input(|i| i.pointer.primary_down());
         if let Some(r) = self.panes.menu_req.take() {
             match r {
                 crate::panes::MenuReq::Chip(si, rect) => {
@@ -1071,6 +1080,10 @@ impl eframe::App for App {
             || (self.pal_open && now - self.pal_t0 < T_PAL() + 0.05)
             || self.overlay
             || theming
+            || self.onb.is_some()
+            || self.sheet_animating(now)
+            || self.ghost.is_some()
+            || self.onb_app.active(now)
             || self.bench_active()
             || self.args.screenshot.is_some();
         if animating {
@@ -1101,6 +1114,18 @@ impl App {
             if step(self, 0) {
                 let pg: &'static str = Box::leak(pg.to_string().into_boxed_str());
                 self.open_settings(Some(pg), now);
+            }
+            return;
+        }
+        if let Some(n) = sc.strip_prefix("onb-").and_then(|x| x.parse::<u32>().ok()) {
+            if self.onb.is_none() && self.scene_step == 0 {
+                self.start_onb(now);
+                self.scene_step = 100;
+            }
+            let k = self.scene_step.saturating_sub(100);
+            if k < n && now >= 1.0 + k as f64 * 0.9 {
+                self.scene_step += 1;
+                self.onb_next(now);
             }
             return;
         }
