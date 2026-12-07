@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Fake scp: copy the local file into the fake remote home ($RHOME). One-time agent install.
+src=""; dst=""
+for x in "$@"; do case "$x" in -*) ;; *:*) dst="${x#*:}";; *) src="$x";; esac; done
+echo "scp $*" >> "${RSH_LOG:-/dev/null}"
+src=$(readlink -f "$src"); cd "$RHOME" && cp "$src" "$dst"
