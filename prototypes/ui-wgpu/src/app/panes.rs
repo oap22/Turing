@@ -104,10 +104,22 @@ impl App {
         self.sh.dividers.clear();
         // ---- sections, side by side (flex with animated grows; hidden ones also lose their gap)
         let n = self.sh.sections.len();
-        let grows: Vec<f32> = self.sh.sections.iter().map(|s| s.grow.get(now).max(0.0)).collect();
+        // phone width: only the focused pane's section is shown (no animation)
+        let narrow_sec = if self.narrow { self.sh.try_pane(self.sh.focus).map(|p| p.sec) } else { None };
+        let grows: Vec<f32> = self
+            .sh
+            .sections
+            .iter()
+            .enumerate()
+            .map(|(i, s)| match narrow_sec {
+                Some(ns) => if i == ns { s.base } else { 0.0 },
+                None => s.grow.get(now).max(0.0),
+            })
+            .collect();
         let gapf: Vec<f32> = self.sh.sections.iter().zip(&grows).map(|(s, g)| (g / s.base).clamp(0.0, 1.0)).collect();
         let gaps: f32 = gapf.iter().map(|g| g * GAP).sum();
-        let free = (area.w - ADD_W - gaps).max(0.0);
+        let add_w = if self.narrow { -GAP } else { ADD_W };
+        let free = (area.w - add_w - gaps).max(0.0);
         let sum: f32 = grows.iter().sum::<f32>().max(1e-6);
         let mut x = area.x;
         for i in 0..n {
@@ -119,13 +131,9 @@ impl App {
         }
         // add-section column
         let add = Rect::new(area.r() - ADD_W, area.y + HEAD, ADD_W, area.h - HEAD);
-        let hov = self.hover == Some(Hit::AddSec);
-        if hov {
-            p.rect(add, 12.0, H6);
+        if !self.narrow {
+            self.draw_add_column(p, add);
         }
-        dashed(p, add, 12.0, LINE);
-        icons::plus(p, add.cx(), add.cy(), 16.0, if hov { FG } else { MUTE });
-        self.hits.push((add, Hit::AddSec));
 
         let zoomed = self.sh.zoom;
         let zt = self.sh.zoom_t.get(now);
@@ -179,6 +187,16 @@ impl App {
             self.draw_pane_animated(p, z, r, 1.0, true);
             p.restore();
         }
+    }
+
+    fn draw_add_column(&mut self, p: &mut Painter, add: Rect) {
+        let hov = self.hover == Some(Hit::AddSec);
+        if hov {
+            p.rect(add, 12.0, H6);
+        }
+        dashed(p, add, 12.0, LINE);
+        icons::plus(p, add.cx(), add.cy(), 16.0, if hov { FG } else { MUTE });
+        self.hits.push((add, Hit::AddSec));
     }
 
     fn drag_divider(&self) -> Option<(usize, usize)> {

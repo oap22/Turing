@@ -883,10 +883,18 @@ impl App {
         self.draw_top_bar(p, w);
         let area = Rect::new(mbar_w + if self.narrow { 10.0 } else { 0.0 }, 46.0, w - mbar_w - if self.narrow { 20.0 } else { 10.0 }, h - 46.0 - 10.0);
         // pane hover (tools fade in, 90 ms)
-        let hover_pane = self.sh.panes.iter().filter(|p| p.rect.contains(self.mouse) && p.closing.is_none()).map(|p| p.id).last();
-        let zoomed = self.sh.zoom;
+        let hover_pane = {
+            let sh = &self.sh;
+            let m = self.mouse;
+            let zoom_on = sh.zoom.filter(|_| sh.zoom_t.to > 0.5);
+            match zoom_on {
+                Some(z) if sh.sections[sh.pane(z).sec].area.contains(m) => Some(z),
+                _ => sh.panes.iter().filter(|p| p.rect.contains(m) && p.closing.is_none() && sh.section_visible(p.sec)).map(|p| p.id).last(),
+            }
+        };
+        let in_panes = self.view == ViewKind::Panes;
         for pn in self.sh.panes.iter_mut() {
-            let on = if zoomed.is_some() && self.sh.zoom_t.to > 0.5 { zoomed == Some(pn.id) && self.view == ViewKind::Panes } else { hover_pane == Some(pn.id) && self.view == ViewKind::Panes };
+            let on = in_panes && hover_pane == Some(pn.id);
             pn.hover_f.set(if on { 1.0 } else { 0.0 }, now, 0.09);
         }
         // Panes <-> Agents: crossfade with a small slide (view 220)
