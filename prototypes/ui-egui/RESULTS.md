@@ -310,7 +310,7 @@ pixel. frame_ms is CPU work only.
 
 - **No layout engine.** egui lays out widgets in a row or column, once per
   frame. A split tree with flex grow, animated sizes, and 8 px dividers that
-  shrink away is all hand-written (`panes.rs` `layout`, about 150 lines). So
+  shrink away is all hand-written (`panes.rs` `layout` plus the tree helpers). So
   is every hit rect.
 - **All animation state is mine.** egui has only `animate_bool` and
   `animate_value`, which are linear or eased and keyed by id. I use
