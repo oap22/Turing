@@ -1,0 +1,653 @@
+//! Machine sections, split trees and pane operations (split, close, undo close,
+//! zoom, focus moves, Health⇄btop, machine focus, section machine swap).
+//!
+//! Layout itself is GPUI's flexbox (taffy): every tree node is a flex item whose
+//! `flex-grow` we animate, like the mockup animates CSS `flex-grow`. GPUI has no
+//! layout animation, so each animated number is an [`Anim`] that the view reads
+//! every frame while something moves. Time-based steps (remove a closed pane after
+//! its fade, swap a pane's kind halfway through a morph) run in [`Panes::tick`]
+//! at the start of each frame instead of timers.
+
+use crate::data::NAMES;
+use crate::motion::{Anim, Ease, T_CLOSE, T_FAST, T_FOCUS, T_IN, T_SPLIT, T_STAG, T_ZOOM};
+use crate::theme::{ANSI, FG};
+use std::collections::BTreeMap;
+use std::time::Duration;
+use web_time::Instant;
+
+pub type PaneId = u32;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Health,
+    Runs,
+    Chart,
+    Btop,
+    Term,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Dir {
+    Row,
+    Col,
+}
+
+/// A run of coloured text (terminal and btop lines).
+#[derive(Clone, Debug)]
+pub struct Seg {
+    pub text: String,
+    pub col: u32,
+    pub bg: Option<u32>,
+}
+pub fn seg(text: impl Into<String>, col: u32) -> Seg {
+    Seg { text: text.into(), col, bg: None }
+}
+pub type Line = Vec<Seg>;
+
+#[derive(Clone, Default)]
+pub struct Term {
+    pub lines: Vec<Line>,
+    pub buf: String,
+}
+
+pub fn prompt(machine: usize) -> Line {
+    vec![
+        seg(format!("owen@{}", NAMES[machine]), ANSI[2]),
+        seg(" ", FG),
+        seg("~/code/world-models", ANSI[4]),
+        seg(" ", FG),
+        seg("❯", ANSI[5]),
+        seg(" ", FG),
+    ]
+}
+
+impl Term {
+    /// The mockup's `termBoot`.
+    pub fn boot(machine: usize) -> Self {
+        let mut first = prompt(machine);
+        first.push(seg("turing status", FG));
+        Self {
+            lines: vec![
+                first,
+                vec![seg("mem-carry", ANSI[5]), seg("  b03 ", FG), seg("running", ANSI[3]), seg(" · carry2x ahead", FG)],
+                vec![seg("gh-fine-tune", ANSI[5]), seg("  b04 ", FG), seg("waiting on you", ANSI[4])],
+                vec![],
+            ],
+            buf: String::new(),
+        }
+    }
+}
+
+pub struct Pane {
+    pub id: PaneId,
+    pub kind: Kind,
+    pub machine: usize,
+    /// whole-pane opacity: 0 -> 1 when split in, -> 0 when closing
+    pub fade: Anim,
+    /// 1 -> 0.97 when closing (faked with margins: GPUI has no scale on divs)
+    pub scale: Anim,
+    pub closing: Option<Instant>,
+    /// body opacity for Health⇄btop
+    pub body: Anim,
+    pub morph: Option<(Kind, Instant)>,
+    /// 0 = unfocused, 1 = focused (edge + dimming crossfade)
+    pub focus: Anim,
+    /// stagger-in progress when entering the Panes view
+    pub stag: Anim,
+    pub term: Term,
+}
+
+pub struct Node {
+    pub id: u32,
+    pub grow: Anim,
+    pub t: NodeT,
+}
+pub enum NodeT {
+    Leaf(PaneId),
+    /// Always two kids with one divider between them (like the mockup's `split()`).
+    Split { dir: Dir, kids: Vec<Node>, dv: Anim },
+}
+
+pub struct Section {
+    pub id: u32,
+    pub machine: usize,
+    pub root: Node,
+    pub grow: f32,
+    /// 0 = shown, 1 = hidden by the machine bar
+    pub hide: Anim,
+    pub area_op: Anim,
+    pub swap: Option<(usize, Instant)>,
+}
+
+pub struct Zoom {
+    pub pane: PaneId,
+    /// pane rect: slot (0) -> whole area (1), spring
+    pub rect: Anim,
+    /// the other panes' opacity, linear
+    pub others: Anim,
+}
+
+pub struct UndoClose {
+    pub kind: Kind,
+    pub machine: usize,
+    pub term: Term,
+    pub dir: Dir,
+    pub near: PaneId,
+    pub at: Instant,
+}
+
+pub struct Panes {
+    pub sections: Vec<Section>,
+    pub panes: BTreeMap<PaneId, Pane>,
+    pub focus: PaneId,
+    next: u32,
+    pub zoom: Option<Zoom>,
+    pub undo: Vec<UndoClose>,
+    /// machine bar: 0 = All, 1.. = NAMES[i-1]
+    pub mfocus: usize,
+    pub thumb: Anim,
+    /// (arm, seed index) picked in Runs; the Chart compares control with this arm
+    pub sel: (usize, usize),
+    /// something is animating until this instant
+    pub busy_until: Instant,
+}
+
+const DV: f32 = 8.0;
+
+enum Spec {
+    P(Kind),
+    S(Dir, Box<Spec>, f32, Box<Spec>, f32),
+}
+
+impl Panes {
+    pub fn new() -> Self {
+        let now = Instant::now();
+        let mut p = Self {
+            sections: vec![],
+            panes: BTreeMap::new(),
+            focus: 0,
+            next: 1,
+            zoom: None,
+            undo: vec![],
+            mfocus: 0,
+            thumb: Anim::new(0.0),
+            sel: (1, 0),
+            busy_until: now,
+        };
+        use Spec::*;
+        let col = |a, ga, b, gb| S(Dir::Col, Box::new(P(a)), ga, Box::new(P(b)), gb);
+        p.add_section(0, col(Kind::Health, 1.0, Kind::Runs, 1.1), 1.15);
+        p.add_section(1, col(Kind::Health, 1.0, Kind::Btop, 1.0), 1.0);
+        p.add_section(2, P(Kind::Term), 0.9);
+        p.focus = p.first_pane(0).unwrap_or(0);
+        if let Some(f) = p.panes.get_mut(&p.focus) {
+            f.focus.set(1.0);
+        }
+        p
+    }
+
+    fn id(&mut self) -> u32 {
+        self.next += 1;
+        self.next
+    }
+
+    fn new_pane(&mut self, kind: Kind, machine: usize) -> PaneId {
+        let id = self.id();
+        self.panes.insert(
+            id,
+            Pane {
+                id,
+                kind,
+                machine,
+                fade: Anim::new(1.0),
+                scale: Anim::new(1.0),
+                closing: None,
+                body: Anim::new(1.0),
+                morph: None,
+                focus: Anim::new(0.0),
+                stag: Anim::new(1.0),
+                term: Term::boot(machine),
+            },
+        );
+        id
+    }
+
+    fn build(&mut self, s: Spec, machine: usize, grow: f32) -> Node {
+        let id = self.id();
+        match s {
+            Spec::P(k) => {
+                let p = self.new_pane(k, machine);
+                Node { id, grow: Anim::new(grow), t: NodeT::Leaf(p) }
+            }
+            Spec::S(dir, a, ga, b, gb) => {
+                let a = self.build(*a, machine, ga);
+                let b = self.build(*b, machine, gb);
+                Node { id, grow: Anim::new(grow), t: NodeT::Split { dir, kids: vec![a, b], dv: Anim::new(DV) } }
+            }
+        }
+    }
+
+    fn add_section(&mut self, machine: usize, spec: Spec, grow: f32) -> usize {
+        let root = self.build(spec, machine, 1.0);
+        let id = self.id();
+        self.sections.push(Section { id, machine, root, grow, hide: Anim::new(0.0), area_op: Anim::new(1.0), swap: None });
+        self.sections.len() - 1
+    }
+
+    pub fn busy(&mut self, until: Instant) {
+        if until > self.busy_until {
+            self.busy_until = until;
+        }
+    }
+
+    // ---------- queries ----------
+
+    pub fn leaves(node: &Node, out: &mut Vec<PaneId>) {
+        match &node.t {
+            NodeT::Leaf(p) => out.push(*p),
+            NodeT::Split { kids, .. } => kids.iter().for_each(|k| Self::leaves(k, out)),
+        }
+    }
+    pub fn first_pane(&self, sec: usize) -> Option<PaneId> {
+        let mut v = vec![];
+        Self::leaves(&self.sections.get(sec)?.root, &mut v);
+        v.into_iter().find(|p| self.panes.get(p).is_some_and(|p| p.closing.is_none()))
+    }
+    pub fn section_of(&self, pane: PaneId) -> Option<usize> {
+        self.sections.iter().position(|s| {
+            let mut v = vec![];
+            Self::leaves(&s.root, &mut v);
+            v.contains(&pane)
+        })
+    }
+    pub fn section_shown(&self, sec: usize) -> bool {
+        self.mfocus == 0 || self.sections[sec].machine + 1 == self.mfocus
+    }
+    /// Panes a user can see and focus, in tree order.
+    pub fn visible(&self) -> Vec<PaneId> {
+        let mut out = vec![];
+        for (i, s) in self.sections.iter().enumerate() {
+            if !self.section_shown(i) {
+                continue;
+            }
+            let mut v = vec![];
+            Self::leaves(&s.root, &mut v);
+            for p in v {
+                if self.panes.get(&p).is_some_and(|x| x.closing.is_none()) {
+                    if let Some(z) = &self.zoom {
+                        if z.rect.target() > 0.5 && self.section_of(z.pane) == Some(i) && z.pane != p {
+                            continue;
+                        }
+                    }
+                    out.push(p);
+                }
+            }
+        }
+        out
+    }
+
+    fn find_leaf(node: &mut Node, pane: PaneId) -> Option<&mut Node> {
+        if matches!(node.t, NodeT::Leaf(p) if p == pane) {
+            return Some(node);
+        }
+        if let NodeT::Split { kids, .. } = &mut node.t {
+            for k in kids {
+                if let Some(n) = Self::find_leaf(k, pane) {
+                    return Some(n);
+                }
+            }
+        }
+        None
+    }
+    /// The split whose direct kid is `pane`'s leaf.
+    fn find_parent(node: &mut Node, pane: PaneId) -> Option<&mut Node> {
+        let hit = match &node.t {
+            NodeT::Split { kids, .. } => kids.iter().any(|k| matches!(k.t, NodeT::Leaf(p) if p == pane)),
+            _ => false,
+        };
+        if hit {
+            return Some(node);
+        }
+        if let NodeT::Split { kids, .. } = &mut node.t {
+            for k in kids {
+                if let Some(n) = Self::find_parent(k, pane) {
+                    return Some(n);
+                }
+            }
+        }
+        None
+    }
+
+    // ---------- operations ----------
+
+    pub fn set_focus(&mut self, id: PaneId, now: Instant) {
+        if id == self.focus || !self.panes.contains_key(&id) {
+            return;
+        }
+        if let Some(p) = self.panes.get_mut(&self.focus) {
+            p.focus.to(0.0, now, T_FOCUS, Ease::Linear);
+        }
+        if let Some(p) = self.panes.get_mut(&id) {
+            p.focus.to(1.0, now, T_FOCUS, Ease::Linear);
+        }
+        self.focus = id;
+        self.busy(now + T_FOCUS);
+    }
+
+    /// The mockup's `split()`: the new pane grows from flex 0 to 1 and fades in.
+    pub fn split(&mut self, pane: PaneId, dir: Dir, kind: Kind, now: Instant) -> Option<PaneId> {
+        self.unzoom_now();
+        let sec = self.section_of(pane)?;
+        let machine = self.panes.get(&pane)?.machine;
+        let np = self.new_pane(kind, machine);
+        let (nid, lid) = (self.id(), self.id());
+        {
+            let p = self.panes.get_mut(&np).unwrap();
+            p.fade.run(0.0, 1.0, now, T_CLOSE, Ease::Linear);
+        }
+        let leaf = Self::find_leaf(&mut self.sections[sec].root, pane)?;
+        let placeholder = Node { id: 0, grow: Anim::new(1.0), t: NodeT::Leaf(0) };
+        let mut old = std::mem::replace(leaf, placeholder);
+        let grow = old.grow;
+        old.grow = Anim::new(1.0);
+        let mut g = Anim::new(0.0001);
+        g.to(1.0, now, T_SPLIT, Ease::Spring);
+        let new_leaf = Node { id: lid, grow: g, t: NodeT::Leaf(np) };
+        *leaf = Node { id: nid, grow, t: NodeT::Split { dir, kids: vec![old, new_leaf], dv: Anim::new(DV) } };
+        self.set_focus(np, now);
+        self.busy(now + T_SPLIT);
+        Some(np)
+    }
+
+    /// The mockup's `closePane()`. Returns the closed pane's title, or the notice text.
+    pub fn close(&mut self, pane: PaneId, now: Instant) -> Result<Kind, &'static str> {
+        let sec = self.section_of(pane).ok_or("No pane")?;
+        // If the sibling is itself still closing, finish that first.
+        let sib_closing = {
+            let parent = Self::find_parent(&mut self.sections[sec].root, pane).ok_or("This is the last pane here")?;
+            let NodeT::Split { kids, .. } = &parent.t else { unreachable!() };
+            match kids.iter().find(|k| !matches!(k.t, NodeT::Leaf(p) if p == pane)).map(|k| &k.t) {
+                Some(NodeT::Leaf(s)) if self.panes.get(s).is_some_and(|p| p.closing.is_some()) => Some(*s),
+                _ => None,
+            }
+        };
+        if let Some(s) = sib_closing {
+            self.finalize_close(s);
+            if Self::find_parent(&mut self.sections[sec].root, pane).is_none() {
+                return Err("This is the last pane here");
+            }
+        }
+        if self.zoom.as_ref().is_some_and(|z| z.pane == pane) {
+            self.unzoom_now();
+        }
+        let parent = Self::find_parent(&mut self.sections[sec].root, pane).unwrap();
+        let NodeT::Split { dir, kids, dv } = &mut parent.t else { unreachable!() };
+        let dir = *dir;
+        dv.to(0.0, now, T_CLOSE, Ease::Spring);
+        let mut near = vec![];
+        for k in kids.iter_mut() {
+            if matches!(k.t, NodeT::Leaf(p) if p == pane) {
+                k.grow.to(0.0001, now, T_SPLIT, Ease::Spring);
+            } else {
+                Self::leaves(k, &mut near);
+            }
+        }
+        let p = self.panes.get_mut(&pane).unwrap();
+        p.fade.to(0.0, now, T_CLOSE, Ease::Linear);
+        p.scale.to(0.97, now, T_CLOSE, Ease::Spring);
+        p.closing = Some(now + T_CLOSE + Duration::from_millis(20));
+        let kind = p.kind;
+        self.undo.push(UndoClose { kind, machine: p.machine, term: p.term.clone(), dir, near: near[0], at: now });
+        if self.focus == pane {
+            let f = near[0];
+            self.focus = 0;
+            self.set_focus(f, now);
+        }
+        self.busy(now + T_SPLIT + Duration::from_millis(30));
+        Ok(kind)
+    }
+
+    fn finalize_close(&mut self, pane: PaneId) {
+        let Some(sec) = self.section_of(pane) else { return };
+        if let Some(parent) = Self::find_parent(&mut self.sections[sec].root, pane) {
+            let NodeT::Split { kids, .. } = &mut parent.t else { return };
+            let i = kids.iter().position(|k| matches!(k.t, NodeT::Leaf(p) if p == pane)).unwrap();
+            kids.remove(i);
+            let mut sib = kids.pop().unwrap();
+            sib.grow = parent.grow;
+            *parent = sib;
+        }
+        self.panes.remove(&pane);
+    }
+
+    pub fn undo_close(&mut self, now: Instant) -> bool {
+        let Some(u) = self.undo.pop() else { return false };
+        if now.saturating_duration_since(u.at) > Duration::from_secs(60) {
+            return false;
+        }
+        let near_ok = self.panes.get(&u.near).is_some_and(|p| p.closing.is_none()) && self.visible().contains(&u.near);
+        let target = if near_ok { u.near } else { self.focus };
+        if let Some(np) = self.split(target, u.dir, u.kind, now) {
+            let p = self.panes.get_mut(&np).unwrap();
+            p.machine = u.machine;
+            p.term = u.term;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn toggle_zoom(&mut self, now: Instant) {
+        let state = self.zoom.as_ref().map(|z| z.rect.target() > 0.5);
+        match state {
+            Some(true) => self.unzoom(now),
+            Some(false) => {
+                let z = self.zoom.as_mut().unwrap();
+                z.rect.to(1.0, now, T_ZOOM, Ease::Spring);
+                z.others.to(0.0, now, T_ZOOM, Ease::Linear);
+                self.busy(now + T_ZOOM);
+            }
+            None => {
+                let pane = self.focus;
+                if !self.visible().contains(&pane) {
+                    return;
+                }
+                let mut rect = Anim::new(0.0);
+                rect.to(1.0, now, T_ZOOM, Ease::Spring);
+                let mut others = Anim::new(1.0);
+                others.to(0.0, now, T_ZOOM, Ease::Linear);
+                self.zoom = Some(Zoom { pane, rect, others });
+                self.busy(now + T_ZOOM);
+            }
+        }
+    }
+    pub fn unzoom(&mut self, now: Instant) {
+        if let Some(z) = &mut self.zoom {
+            z.rect.to(0.0, now, T_ZOOM, Ease::Spring);
+            z.others.to(1.0, now, T_ZOOM, Ease::Linear);
+            self.busy(now + T_ZOOM + Duration::from_millis(20));
+        }
+    }
+    pub fn zoomed(&self) -> bool {
+        self.zoom.as_ref().is_some_and(|z| z.rect.target() > 0.5)
+    }
+    fn unzoom_now(&mut self) {
+        self.zoom = None;
+    }
+
+    /// The mockup's `morphPane()`: body fades out (fast 160), kind swaps, fades back in.
+    pub fn morph(&mut self, pane: PaneId, kind: Kind, now: Instant) {
+        if let Some(p) = self.panes.get_mut(&pane) {
+            p.body.to(0.0, now, T_FAST, Ease::Linear);
+            p.morph = Some((kind, now + T_FAST));
+            self.busy(now + T_FAST * 2);
+        }
+    }
+
+    /// The mockup's `focusMachine()`.
+    pub fn focus_machine(&mut self, k: usize, now: Instant) {
+        self.mfocus = k;
+        self.thumb.to(k as f32, now, T_FOCUS, Ease::Spring);
+        if k > 0 && !self.sections.iter().any(|s| s.machine == k - 1) {
+            let i = self.add_section(k - 1, Spec::S(Dir::Col, Box::new(Spec::P(Kind::Health)), 1.0, Box::new(Spec::P(Kind::Btop)), 1.0), 1.0);
+            self.sections[i].hide.set(1.0);
+        }
+        for i in 0..self.sections.len() {
+            let target = if self.section_shown(i) { 0.0 } else { 1.0 };
+            self.sections[i].hide.to(target, now, T_SPLIT, Ease::Spring);
+        }
+        if let Some(i) = (0..self.sections.len()).find(|&i| self.section_shown(i)) {
+            let keep = self.section_of(self.focus).is_some_and(|s| self.section_shown(s));
+            if !keep {
+                if let Some(f) = self.first_pane(i) {
+                    self.set_focus(f, now);
+                }
+            }
+        }
+        self.busy(now + T_SPLIT + Duration::from_millis(20));
+    }
+
+    /// The mockup's `setMachine()`: area fades to 25 %, data swaps, fades back.
+    pub fn set_section_machine(&mut self, sec: usize, m: usize, now: Instant) -> bool {
+        let Some(s) = self.sections.get_mut(sec) else { return false };
+        if s.machine == m {
+            return false;
+        }
+        s.area_op.to(0.25, now, T_FAST, Ease::Linear);
+        s.swap = Some((m, now + T_FAST));
+        self.busy(now + T_FAST * 2);
+        true
+    }
+
+    /// Stagger-in on entering the Panes view: each pane from opacity 0 and 10 px down, `in` 520, 55 ms apart.
+    pub fn stagger(&mut self, now: Instant) {
+        let v = self.visible();
+        for (i, id) in v.iter().enumerate() {
+            if let Some(p) = self.panes.get_mut(id) {
+                p.stag.run(0.0, 1.0, now + T_STAG * i as u32, T_IN, Ease::Spring);
+            }
+        }
+        self.busy(now + T_STAG * v.len() as u32 + T_IN);
+    }
+
+    /// Run due steps. Returns true while anything is animating.
+    pub fn tick(&mut self, now: Instant) -> bool {
+        let due: Vec<PaneId> = self.panes.values().filter(|p| p.closing.is_some_and(|t| t <= now)).map(|p| p.id).collect();
+        for id in due {
+            self.finalize_close(id);
+        }
+        let mut busy = vec![];
+        for p in self.panes.values_mut() {
+            if let Some((k, t)) = p.morph {
+                if t <= now {
+                    p.kind = k;
+                    p.morph = None;
+                    p.body.to(1.0, now, T_FAST, Ease::Linear);
+                    busy.push(now + T_FAST);
+                }
+            }
+        }
+        for i in 0..self.sections.len() {
+            if let Some((m, t)) = self.sections[i].swap {
+                if t <= now {
+                    let s = &mut self.sections[i];
+                    s.machine = m;
+                    s.swap = None;
+                    s.area_op.to(1.0, now, T_FAST, Ease::Linear);
+                    let mut v = vec![];
+                    Self::leaves(&s.root, &mut v);
+                    for id in v {
+                        if let Some(p) = self.panes.get_mut(&id) {
+                            p.machine = m;
+                            if p.kind == Kind::Term {
+                                p.term = Term::boot(m);
+                            }
+                        }
+                    }
+                    busy.push(now + T_FAST);
+                }
+            }
+        }
+        if self.zoom.as_ref().is_some_and(|z| z.rect.target() < 0.5 && !z.rect.active(now)) {
+            self.zoom = None;
+        }
+        for b in busy {
+            self.busy(b);
+        }
+        now < self.busy_until
+    }
+
+    /// The mockup's `focusDir()`, on the rects drawn last frame.
+    pub fn focus_dir(&mut self, dx: f32, dy: f32, rect: &dyn Fn(PaneId) -> Option<(f32, f32, f32, f32)>, now: Instant) -> bool {
+        let Some((x, y, w, h)) = rect(self.focus) else { return false };
+        let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+        let mut best = None;
+        let mut bs = f32::MAX;
+        for p in self.visible() {
+            if p == self.focus {
+                continue;
+            }
+            let Some((qx, qy, qw, qh)) = rect(p) else { continue };
+            let (ex, ey) = (qx + qw / 2.0 - cx, qy + qh / 2.0 - cy);
+            let m = if dx != 0.0 { ex * dx } else { ey * dy };
+            if m <= 4.0 {
+                continue;
+            }
+            let s = m + 2.0 * if dx != 0.0 { ey.abs() } else { ex.abs() };
+            if s < bs {
+                bs = s;
+                best = Some(p);
+            }
+        }
+        if let Some(b) = best {
+            self.set_focus(b, now);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Typing into a focused terminal (the mockup's `termKey`). Returns Some(Btop) if the command asks for it.
+    pub fn term_key(&mut self, pane: PaneId, key: &str, ch: Option<&str>) -> Option<Kind> {
+        let p = self.panes.get_mut(&pane)?;
+        let m = p.machine;
+        let t = &mut p.term;
+        match key {
+            "enter" => {
+                let cmd = t.buf.trim().to_string();
+                let mut l = prompt(m);
+                l.push(seg(std::mem::take(&mut t.buf), FG));
+                t.lines.push(l);
+                match cmd.as_str() {
+                    "" => {}
+                    "clear" => t.lines.clear(),
+                    "btop" => return Some(Kind::Btop),
+                    "ls" => t.lines.push(vec![seg("configs/", ANSI[4]), seg("  ", FG), seg("src/", ANSI[4]), seg("  pyproject.toml", FG)]),
+                    c => t.lines.push(vec![seg(format!("zsh: command not found: {c}"), ANSI[1])]),
+                }
+            }
+            "backspace" => {
+                t.buf.pop();
+            }
+            _ => {
+                let ch = ch?;
+                if ch.chars().any(|c| c.is_control()) {
+                    return None;
+                }
+                t.buf.push_str(ch);
+            }
+        }
+        None
+    }
+}
+
+/// Pane title (the mockup's `KIND[kind][1]`).
+pub fn title(kind: Kind, sel: (usize, usize)) -> String {
+    match kind {
+        Kind::Health => "Health".into(),
+        Kind::Runs => "Runs".into(),
+        Kind::Chart => format!("{}-s{}", crate::chart::ARMS[sel.0], sel.1 + 1),
+        Kind::Btop => "btop".into(),
+        Kind::Term => "Terminal".into(),
+    }
+}

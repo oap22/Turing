@@ -1,64 +1,27 @@
-//! The window: top bar, machine bar, Panes view (Health + Chart), Agents board,
-//! ⌘K palette, notices and the F12 perf overlay.
+//! The window: top bar, machine bar, the Panes and Agents views, ⌘K palette,
+//! notices, the section machine menu, and the F12 perf overlay.
+//! Pane rendering lives in `view_panes.rs` / `kinds.rs` / `view_chart.rs`,
+//! the board in `view_board.rs`.
 
-use crate::board::{self, Board, Col, Ghost, Rect};
+pub use crate::theme::*;
+
+use crate::board::{self, Board, Col};
 use crate::chart::{self, Series};
+use crate::data::{self, Machine, NAMES, RunRow, Rnd};
 use crate::metrics::{self, SharedMetrics};
-use crate::motion::{T_FAST, T_FOCUS, T_PAL, ease, lerp, progress};
+use crate::motion::{Anim, Ease, T_FAST, T_PAL, T_VIEW, ease, lerp, progress};
+use crate::panes::{Dir, Kind, PaneId, Panes};
+use crate::widgets::{BoundsMap, rec};
 use gpui::{
-    AnyElement, App, Bounds, BoxShadow, Context, FocusHandle, FontFeatures, FontWeight, Hsla, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, ScrollEvent, SharedString, Window, canvas, div,
-    fill, point, prelude::*, px, rgb, size,
+    AnyElement, Bounds, BoxShadow, Context, FocusHandle, FontWeight, KeyDownEvent, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels,
+    SharedString, Window, div, point, prelude::*, px,
 };
-use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 use web_time::Instant;
-
-// ---- Kanagawa Dragon tokens (SPEC.md) ----
-pub const BG: u32 = 0x0e0d0d;
-pub const SIDE: u32 = 0x110f0f;
-pub const PANE: u32 = 0x1e1c1c;
-pub const LINE: u32 = 0x2f2d2d;
-pub const FG: u32 = 0xc5c9c5;
-pub const MUTE: u32 = 0x838683;
-pub const FOCUS: u32 = 0xc8c093;
-pub const OK: u32 = 0x8a9a7b;
-pub const RUN: u32 = 0xc4b28a;
-pub const BAD: u32 = 0xc4746e;
-pub const WAIT: u32 = 0x8ba4b0;
-pub const SERIES: [u32; 6] = [0x8ba4b0, 0xc4b28a, 0xa292a3, 0x8ea4a2, 0x8a9a7b, 0xc4746e];
-
-/// Chart arm colours: control, carry2x. Brighter than the mockup's greys so the lines pop.
-pub const ARM_COL: [u32; 2] = [0x7fb4ca, 0xe6c384];
-
-/// What the chart canvas learned this frame, for next frame's text labels.
-#[derive(Clone, Copy, Default)]
-pub struct ChartMarks {
-    pub end_y: [f32; 2],
-    pub end_v: [f32; 2],
-    pub hover: Option<(f64, [f32; 2])>,
-}
-
-pub fn c(hex: u32) -> Hsla {
-    rgb(hex).into()
-}
-pub fn ca(hex: u32, a: f32) -> Hsla {
-    let mut h: Hsla = rgb(hex).into();
-    h.a = a;
-    h
-}
-fn tnum() -> FontFeatures {
-    FontFeatures(Arc::new(vec![("tnum".into(), 1)]))
-}
-const MONO: &str = "JetBrains Mono";
-
-#[cfg(target_os = "macos")]
-const MOD: &str = "⌘";
-#[cfg(not(target_os = "macos"))]
-const MOD: &str = "Ctrl ";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ViewKind {
@@ -66,38 +29,19 @@ pub enum ViewKind {
     Agents,
 }
 
-// ---- live fake health data ----
-pub struct Health {
-    pub gpu: f32,
-    pub mem: f32,
-    pub temp: f32,
-    pub power: f32,
-    pub hist: [VecDeque<f32>; 4],
-    seed: u64,
-}
-
-impl Health {
-    fn new() -> Self {
-        let mut h = Self { gpu: 77.0, mem: 60.0, temp: 68.0, power: 86.0, hist: Default::default(), seed: 0x1234_5678_9abc_def1 };
-        for _ in 0..120 {
-            h.step();
-        }
-        h
-    }
-    pub fn step(&mut self) {
-        let mut r = || board::rand01(&mut self.seed) * 2.0 - 1.0;
-        self.gpu = (self.gpu + r() * 3.0 + (77.0 - self.gpu) * 0.05).clamp(5.0, 100.0);
-        self.mem = (self.mem + r() * 0.6 + (60.0 - self.mem) * 0.05).clamp(10.0, 120.0);
-        self.temp = (self.temp + r() * 0.5 + (68.0 - self.temp) * 0.05).clamp(30.0, 95.0);
-        self.power = (self.power + r() * 2.0 + (86.0 - self.power) * 0.05).clamp(20.0, 100.0);
-        for (i, v) in [self.gpu, self.mem, self.temp, self.power].into_iter().enumerate() {
-            let q = &mut self.hist[i];
-            q.push_back(v);
-            if q.len() > 120 {
-                q.pop_front();
-            }
-        }
-    }
+/// Keys for bounds recorded during prepaint (read next frame and by input handlers).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum BKey {
+    /// a pane's slot in its split tree
+    Slot(PaneId),
+    /// a pane's body (below the title bar)
+    Body(PaneId),
+    /// a split-tree node
+    Node(u32),
+    /// a section's pane area
+    Area(u32),
+    /// a section's machine chip
+    Chip(u32),
 }
 
 // ---- palette ----
@@ -110,20 +54,40 @@ pub enum Act {
     ResetChart,
     FocusNext,
     PanBench,
+    SplitRight,
+    SplitDown,
+    ClosePane,
+    UndoClose,
+    Zoom,
+    Btop,
+    Machine(usize),
+    ResetPanes,
+    AnimBench,
 }
 pub fn actions() -> Vec<(Act, &'static str, &'static str, String)> {
     vec![
-        (Act::Panes, "Switch to Panes", "view.panes", format!("{MOD}1")),
-        (Act::Agents, "Switch to Agents", "view.agents", format!("{MOD}2")),
+        (Act::Panes, "Switch to Panes", "view.panes", format!("{VMOD}1")),
+        (Act::Agents, "Switch to Agents", "view.agents", format!("{VMOD}2")),
+        (Act::SplitRight, "Split right", "pane.split_right", format!("{MOD}D")),
+        (Act::SplitDown, "Split down", "pane.split_down", format!("{MOD}Shift D")),
+        (Act::ClosePane, "Close pane", "pane.close", format!("{MOD}W")),
+        (Act::UndoClose, "Reopen closed pane", "pane.undo_close", format!("{MOD}Shift T")),
+        (Act::Zoom, "Zoom pane", "pane.zoom", format!("{MOD}Shift ↵")),
+        (Act::Btop, "Health ⇄ btop", "pane.morph", String::new()),
+        (Act::FocusNext, "Focus next pane", "pane.focus_next", format!("{MOD}→")),
+        (Act::Machine(0), "Show all machines", "machine.all", "Ctrl 1".into()),
+        (Act::Machine(1), "Show cthulhu", "machine.cthulhu", "Ctrl 2".into()),
+        (Act::Machine(2), "Show rosie", "machine.rosie", "Ctrl 3".into()),
+        (Act::Machine(3), "Show nyarlathotep", "machine.nyarlathotep", "Ctrl 4".into()),
         (Act::Overlay, "Toggle perf overlay", "debug.perf_overlay", "F12".into()),
         (Act::ResetBoard, "Reset board", "board.reset", String::new()),
+        (Act::ResetPanes, "Reset panes", "panes.reset", String::new()),
         (Act::ResetChart, "Reset chart view", "chart.reset", "dbl-click".into()),
-        (Act::FocusNext, "Focus next pane", "pane.focus_next", format!("{MOD}Alt →")),
         (Act::PanBench, "Run chart pan benchmark", "bench.pan", String::new()),
+        (Act::AnimBench, "Run animation benchmark", "bench.anim", String::new()),
     ]
 }
 fn matches(q: &str, s: &str) -> bool {
-    // substring, else fuzzy subsequence
     let q = q.to_lowercase();
     let s = s.to_lowercase();
     if s.contains(&q) {
@@ -139,29 +103,66 @@ pub struct Palette {
     pub opened: Instant,
 }
 
+pub enum Undo {
+    Card(board::Card, usize),
+    Pane,
+}
+
 pub struct Notice {
     pub text: String,
-    pub undo: Option<(board::Card, usize)>,
+    pub undo: Option<Undo>,
     pub start: Instant,
+    #[allow(dead_code)]
     pub dur: Duration,
+}
+
+/// Per chart pane: what the canvas learned this frame, for next frame's labels and input.
+#[derive(Default)]
+pub struct ChartCache {
+    pub plot: Bounds<Pixels>,
+    pub cols: Vec<chart::Col>,
+    pub y_range: (f32, f32),
+    pub end_y: [Option<f32>; 2],
+    pub end_v: [f32; 2],
+    pub hover: Option<(f64, [Option<f32>; 2])>,
+}
+
+pub struct ChartState {
+    pub view: chart::View,
+    pub hover: Option<(PaneId, f32)>,
+    pub drag: Option<(PaneId, f32, chart::View)>,
+}
+
+pub struct DvDrag {
+    pub sec: usize,
+    pub node: u32,
+    pub row: bool,
+    pub start: f32,
+    pub sa: f32,
+    pub tot: f32,
+    pub sum: f32,
 }
 
 pub struct Shell {
     pub focus: FocusHandle,
     pub view: ViewKind,
-    pub view_changed: Instant,
-    pub pane_focus: usize,
-    pub focus_changed: Instant,
-    pub health: Health,
+    /// 0 = Panes shown, 1 = Agents shown: opacity (linear) and slide (spring)
+    pub view_op: Anim,
+    pub view_slide: Anim,
+    pub seg_t: Anim,
+    pub machines: Vec<Machine>,
+    pub net: Vec<Vec<f32>>,
+    rnd: Rnd,
+    pub runs: Vec<Vec<RunRow>>,
     pub series: Arc<Series>,
-    pub chart_view: chart::View,
-    pub chart_bounds: Rc<Cell<Bounds<Pixels>>>,
-    pub drag: Option<(f32, chart::View)>,
-    cols: Rc<RefCell<Vec<chart::Col>>>,
-    chart_marks: Rc<Cell<ChartMarks>>,
-    pub chart_hover: Option<f32>,
+    pub chart: ChartState,
+    pub cache: Rc<RefCell<HashMap<PaneId, ChartCache>>>,
+    pub panes: Panes,
+    pub bounds: BoundsMap<BKey>,
+    pub dv_drag: Option<DvDrag>,
+    pub menu: Option<usize>,
     pub board: Board,
-    rng: u64,
+    pub rng: u64,
     pub palette: Option<Palette>,
     pub overlay: bool,
     pub notice: Option<Notice>,
@@ -169,12 +170,10 @@ pub struct Shell {
     pub adapter: String,
     pub rss: f64,
     pub hover_x: Option<&'static str>,
-    pub bench_running: bool,
     /// cards removed from view while their ghost falls (slot kept until 24 %)
     pub hidden: Vec<&'static str>,
-    pub y_range: Rc<Cell<(f32, f32)>>,
     /// on-screen bounds of some buttons, for the bench to click through the real input path
-    pub hits: Rc<RefCell<std::collections::HashMap<String, Bounds<Pixels>>>>,
+    pub hits: BoundsMap<String>,
     pub backend: String,
 }
 
@@ -187,19 +186,19 @@ impl Shell {
             .map(|g| format!("{} ({}{})", g.device_name, g.driver_name, if g.is_software_emulated { ", software" } else { "" }))
             .unwrap_or_else(|| "unknown".into());
         eprintln!("window open; gpu: {adapter}; backend: {}", crate::backend_name());
-        // 10 Hz live data.
+        // The mockup's 1 s drift.
         cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(Duration::from_millis(100)).await;
+                cx.background_executor().timer(Duration::from_secs(1)).await;
                 let ok = this
                     .update(cx, |s, cx| {
-                        s.health.step();
-                        s.rss = metrics::rss_mb();
-                        if let Some(n) = &s.notice {
-                            if n.start.elapsed() > n.dur {
-                                s.notice = None;
-                            }
+                        data::drift(&mut s.machines, &mut s.rnd);
+                        for n in &mut s.net {
+                            let last = *n.last().unwrap();
+                            n.push((last + (s.rnd.next() - 0.5) * 3.0).max(0.5));
+                            n.remove(0);
                         }
+                        s.rss = metrics::rss_mb();
                         cx.notify();
                     })
                     .is_ok();
@@ -209,20 +208,33 @@ impl Shell {
             }
         })
         .detach();
+        let mut rnd = Rnd(7);
+        let net = (0..NAMES.len())
+            .map(|_| (0..240).map(|i| 4.0 + 3.0 * (i as f32 / 7.0).sin() + rnd.next() * 2.0).collect())
+            .collect();
+        let runs = (0..NAMES.len()).map(|m| data::machine_runs(m, &series)).collect();
+        // Start as if the app had been open for half a minute, so the sparklines have shape.
+        let mut machines = data::machines();
+        for _ in 0..data::HIST {
+            data::drift(&mut machines, &mut rnd);
+        }
         Self {
             focus,
             view: ViewKind::Panes,
-            view_changed: Instant::now().checked_sub(Duration::from_secs(1)).unwrap_or_else(Instant::now),
-            pane_focus: 0,
-            focus_changed: Instant::now().checked_sub(Duration::from_secs(1)).unwrap_or_else(Instant::now),
-            health: Health::new(),
+            view_op: Anim::new(0.0),
+            view_slide: Anim::new(0.0),
+            seg_t: Anim::new(0.0),
+            machines,
+            net,
+            rnd,
+            runs,
             series,
-            chart_view: chart::View::default(),
-            chart_bounds: Rc::new(Cell::new(Bounds::default())),
-            drag: None,
-            cols: Rc::new(RefCell::new(Vec::new())),
-            chart_marks: Rc::new(Cell::new(ChartMarks::default())),
-            chart_hover: None,
+            chart: ChartState { view: chart::View::default(), hover: None, drag: None },
+            cache: Default::default(),
+            panes: Panes::new(),
+            bounds: Default::default(),
+            dv_drag: None,
+            menu: None,
             board: Board::new(),
             rng: 0xA5A5_1234_5555_7777,
             palette: None,
@@ -232,33 +244,117 @@ impl Shell {
             adapter,
             rss: metrics::rss_mb(),
             hover_x: None,
-            bench_running: false,
             hidden: vec![],
-            y_range: Rc::new(Cell::new((0.0, 1.0))),
-            hits: Rc::new(RefCell::new(Default::default())),
+            hits: Default::default(),
             backend: crate::backend_name(),
         }
     }
 
-    fn input(&self) {
+    pub fn input(&self) {
         self.metrics.borrow_mut().input(Instant::now());
+    }
+    /// An input that starts an animation: also timed to its first visible motion.
+    pub fn motion(&self) {
+        let now = Instant::now();
+        let mut m = self.metrics.borrow_mut();
+        m.input(now);
+        m.motion_input(now);
     }
 
     pub fn set_view(&mut self, v: ViewKind) {
-        if self.view != v {
-            self.view = v;
-            self.view_changed = Instant::now();
+        if self.view == v {
+            return;
+        }
+        let now = Instant::now();
+        self.view = v;
+        let t = if v == ViewKind::Agents { 1.0 } else { 0.0 };
+        self.view_op.to(t, now, T_VIEW, Ease::Linear);
+        self.view_slide.to(t, now, T_VIEW, Ease::Spring);
+        self.seg_t.to(t, now, T_FAST, Ease::Spring);
+        self.menu = None;
+        if v == ViewKind::Panes {
+            self.panes.stagger(now);
         }
     }
 
-    pub fn set_pane_focus(&mut self, i: usize) {
-        if self.pane_focus != i {
-            self.pane_focus = i;
-            self.focus_changed = Instant::now();
+    pub fn notify_text(&mut self, text: String, undo: Option<Undo>, dur: Duration, cx: &mut Context<Self>) {
+        let start = Instant::now();
+        self.notice = Some(Notice { text, undo, start, dur });
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(dur).await;
+            this.update(cx, |s, cx| {
+                if s.notice.as_ref().is_some_and(|n| n.start == start) {
+                    s.notice = None;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    // ---- pane actions (keys, tools, palette) ----
+
+    pub fn split(&mut self, dir: Dir, kind: Kind) {
+        let f = self.panes.focus;
+        self.panes.split(f, dir, kind, Instant::now());
+    }
+    pub fn close_focused(&mut self, cx: &mut Context<Self>) {
+        let f = self.panes.focus;
+        self.close(f, cx);
+    }
+    pub fn close(&mut self, id: PaneId, cx: &mut Context<Self>) {
+        let sel = self.panes.sel;
+        match self.panes.close(id, Instant::now()) {
+            Ok(kind) => {
+                let t = crate::panes::title(kind, sel);
+                self.notify_text(format!("Closed {t}"), Some(Undo::Pane), Duration::from_millis(3200), cx);
+            }
+            Err(msg) => self.notify_text(msg.into(), None, Duration::from_millis(3200), cx),
         }
+    }
+    pub fn toggle_btop(&mut self, id: PaneId) {
+        let Some(p) = self.panes.panes.get(&id) else { return };
+        let to = match p.morph.map(|m| m.0).unwrap_or(p.kind) {
+            Kind::Health => Kind::Btop,
+            Kind::Btop => Kind::Health,
+            _ => return,
+        };
+        self.panes.morph(id, to, Instant::now());
+    }
+    pub fn focus_machine(&mut self, k: usize) {
+        self.panes.focus_machine(k, Instant::now());
+    }
+    pub fn focus_dir(&mut self, dx: f32, dy: f32) {
+        let b = self.bounds.borrow().clone();
+        let rect = |p: PaneId| b.get(&BKey::Slot(p)).map(|r| (f32::from(r.origin.x), f32::from(r.origin.y), f32::from(r.size.width), f32::from(r.size.height)));
+        self.panes.focus_dir(dx, dy, &rect, Instant::now());
+    }
+    pub fn reset_panes(&mut self) {
+        self.panes = Panes::new();
+        self.cache.borrow_mut().clear();
+        self.chart.hover = None;
+        self.chart.drag = None;
+    }
+    /// Make sure a Chart pane exists (split right from cthulhu's Runs, like its pane tool). For the benches.
+    pub fn ensure_chart(&mut self) -> Option<PaneId> {
+        if let Some(p) = self.panes.panes.values().find(|p| p.kind == Kind::Chart && p.closing.is_none()) {
+            return Some(p.id);
+        }
+        let runs = self.panes.panes.values().find(|p| p.kind == Kind::Runs && p.machine == 0)?.id;
+        self.panes.set_focus(runs, Instant::now());
+        self.panes.split(runs, Dir::Row, Kind::Chart, Instant::now())
+    }
+    pub fn chart_bounds(&self) -> Option<Bounds<Pixels>> {
+        let c = self.cache.borrow();
+        self.panes.panes.values().filter(|p| p.kind == Kind::Chart).find_map(|p| c.get(&p.id).map(|c| c.plot))
     }
 
     pub fn run(&mut self, a: Act, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(a, Act::Overlay | Act::ResetBoard | Act::PanBench | Act::AnimBench) {
+            self.motion();
+        }
+        let in_panes = self.view == ViewKind::Panes;
         match a {
             Act::Panes => self.set_view(ViewKind::Panes),
             Act::Agents => self.set_view(ViewKind::Agents),
@@ -267,12 +363,36 @@ impl Shell {
                 self.board = Board::new();
                 self.notice = None;
             }
-            Act::ResetChart => self.chart_view = chart::View::default(),
-            Act::FocusNext => self.set_pane_focus((self.pane_focus + 1) % 2),
+            Act::ResetPanes => self.reset_panes(),
+            Act::ResetChart => self.chart.view = chart::View::default(),
+            Act::FocusNext => {
+                let v = self.panes.visible();
+                if let Some(i) = v.iter().position(|p| *p == self.panes.focus) {
+                    self.panes.set_focus(v[(i + 1) % v.len()], Instant::now());
+                }
+            }
+            Act::SplitRight if in_panes => self.split(Dir::Row, Kind::Chart),
+            Act::SplitDown if in_panes => self.split(Dir::Col, Kind::Term),
+            Act::ClosePane if in_panes => self.close_focused(cx),
+            Act::UndoClose if in_panes => {
+                self.panes.undo_close(Instant::now());
+            }
+            Act::Zoom if in_panes => self.panes.toggle_zoom(Instant::now()),
+            Act::Btop if in_panes => {
+                let f = self.panes.focus;
+                self.toggle_btop(f)
+            }
+            Act::Machine(k) => self.focus_machine(k),
             Act::PanBench => {
                 self.set_view(ViewKind::Panes);
+                self.ensure_chart();
                 crate::bench::start_pan_only(window, cx);
             }
+            Act::AnimBench => {
+                self.set_view(ViewKind::Panes);
+                crate::bench::start_anim_only(window, cx);
+            }
+            _ => {}
         }
         cx.notify();
     }
@@ -299,7 +419,7 @@ impl Shell {
                         b.cards.insert(0, c);
                     }
                 });
-                s.notice = Some(Notice { text: "✓ Approved · loop.gate.approve".into(), undo: None, start: now, dur: Duration::from_secs(3) });
+                s.notify_text("✓ Approved · loop.gate.approve".into(), None, Duration::from_secs(3), cx);
                 cx.notify();
             })
             .ok();
@@ -329,7 +449,7 @@ impl Shell {
         let card = self.board.cards[idx].clone();
         let dir = if board::rand01(&mut self.rng) < 0.5 { -1.0 } else { 1.0 };
         let win_h = f32::from(window.viewport_size().height);
-        let ghost = Ghost {
+        let ghost = board::Ghost {
             q_lines: self.board.lines(id),
             card: card.clone(),
             from: r,
@@ -341,18 +461,16 @@ impl Shell {
         };
         self.board.ghosts.push(ghost);
         self.board.anims.remove(id);
-        // Keep the slot (card hidden) until 24 % of the fall, then close the gap.
-        self.board.cards[idx].approved = card.approved; // no-op, card stays until removal
         self.hover_x = None;
-        let hide_id = id;
-        self.notice = Some(Notice { text: format!("Deleted “{}” · loop.delete", trunc(card.q, 36)), undo: Some((card, idx)), start: now, dur: Duration::from_secs(5) });
+        let text = format!("Deleted “{}” · loop.delete", trunc(card.q, 36));
+        self.notify_text(text, Some(Undo::Card(card, idx)), Duration::from_secs(5), cx);
         self.board.hovered = None;
-        self.hidden.push(hide_id);
+        self.hidden.push(id);
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Ghost::dur().mul_f32(0.24)).await;
+            cx.background_executor().timer(board::Ghost::dur().mul_f32(0.24)).await;
             this.update(cx, |s, cx| {
-                s.board.flip(Instant::now(), None, |b| b.cards.retain(|c| c.id != hide_id));
-                s.hidden.retain(|h| *h != hide_id);
+                s.board.flip(Instant::now(), None, |b| b.cards.retain(|c| c.id != id));
+                s.hidden.retain(|h| *h != id);
                 cx.notify();
             })
             .ok();
@@ -363,17 +481,25 @@ impl Shell {
 
     pub fn undo(&mut self, cx: &mut Context<Self>) {
         let Some(n) = self.notice.take() else { return };
-        let Some((card, idx)) = n.undo else { return };
-        if self.board.cards.iter().any(|c| c.id == card.id) {
-            return;
+        match n.undo {
+            Some(Undo::Card(card, idx)) => {
+                if self.board.cards.iter().any(|c| c.id == card.id) {
+                    return;
+                }
+                let id = card.id;
+                let now = Instant::now();
+                self.board.flip(now, None, |b| {
+                    let i = idx.min(b.cards.len());
+                    b.cards.insert(i, card);
+                });
+                self.board.anims.insert(id, board::Anim { kind: board::AnimKind::DropIn, start: now, from: board::Rect::default() });
+            }
+            Some(Undo::Pane) => {
+                self.motion();
+                self.panes.undo_close(Instant::now());
+            }
+            None => {}
         }
-        let id = card.id;
-        let now = Instant::now();
-        self.board.flip(now, None, |b| {
-            let i = idx.min(b.cards.len());
-            b.cards.insert(i, card);
-        });
-        self.board.anims.insert(id, board::Anim { kind: board::AnimKind::DropIn, start: now, from: Rect::default() });
         cx.notify();
     }
 
@@ -381,11 +507,12 @@ impl Shell {
     fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
         let m = k.modifiers;
+        let key = k.key.to_lowercase();
         let cmd = m.control || m.platform;
         self.input();
         let list = self.filtered();
         if let Some(p) = &mut self.palette {
-            match k.key.as_str() {
+            match key.as_str() {
                 "escape" => self.palette = None,
                 "up" => p.sel = p.sel.saturating_sub(1),
                 "down" => p.sel += 1,
@@ -415,17 +542,93 @@ impl Shell {
             cx.notify();
             return;
         }
-        match (cmd, m.alt, k.key.as_str()) {
-            (true, false, "k") => self.palette = Some(Palette { query: String::new(), sel: 0, opened: Instant::now() }),
-            (true, false, "1") => self.set_view(ViewKind::Panes),
-            (true, false, "2") => self.set_view(ViewKind::Agents),
-            (true, false, "z") => self.undo(cx),
-            (_, _, "f12") => self.overlay = !self.overlay,
-            (true, true, "right" | "down") => self.set_pane_focus((self.pane_focus + 1) % 2),
-            (true, true, "left" | "up") => self.set_pane_focus((self.pane_focus + 1) % 2),
-            _ => return,
+        if self.menu.is_some() && key == "escape" {
+            self.menu = None;
+            cx.notify();
+            return;
         }
-        cx.notify();
+        // view switch: ⌘1/⌘2 on Mac, Alt+1/Alt+2 elsewhere (Ctrl+digit is the machine bar, as in the mockup)
+        let vmod = if cfg!(target_os = "macos") { m.platform && !m.control } else { m.alt && !m.control };
+        let digit = key.parse::<usize>().ok().filter(|d| (1..=9).contains(d));
+        if vmod && matches!(digit, Some(1 | 2)) {
+            self.motion();
+            self.set_view(if digit == Some(1) { ViewKind::Panes } else { ViewKind::Agents });
+            cx.notify();
+            return;
+        }
+        if m.control && !m.alt && !m.shift {
+            if let Some(d @ 1..=4) = digit {
+                self.motion();
+                self.focus_machine(d - 1);
+                cx.notify();
+                return;
+            }
+        }
+        let in_panes = self.view == ViewKind::Panes;
+        let handled = match (cmd, m.shift, key.as_str()) {
+            (true, false, "k") => {
+                self.palette = Some(Palette { query: String::new(), sel: 0, opened: Instant::now() });
+                true
+            }
+            (true, false, "z") => {
+                self.undo(cx);
+                true
+            }
+            (_, _, "f12") => {
+                self.overlay = !self.overlay;
+                true
+            }
+            (true, sh, "d") if in_panes => {
+                self.motion();
+                if sh { self.split(Dir::Col, Kind::Term) } else { self.split(Dir::Row, Kind::Chart) }
+                true
+            }
+            (true, false, "w") if in_panes => {
+                self.motion();
+                self.close_focused(cx);
+                true
+            }
+            (true, true, "t") if in_panes => {
+                self.motion();
+                self.panes.undo_close(Instant::now());
+                true
+            }
+            (true, true, "enter") if in_panes => {
+                self.motion();
+                self.panes.toggle_zoom(Instant::now());
+                true
+            }
+            (true, _, "left" | "right" | "up" | "down") if in_panes => {
+                self.motion();
+                match key.as_str() {
+                    "left" => self.focus_dir(-1.0, 0.0),
+                    "right" => self.focus_dir(1.0, 0.0),
+                    "up" => self.focus_dir(0.0, -1.0),
+                    _ => self.focus_dir(0.0, 1.0),
+                }
+                true
+            }
+            (false, _, "escape") if in_panes && self.panes.zoomed() => {
+                self.motion();
+                self.panes.unzoom(Instant::now());
+                true
+            }
+            _ => false,
+        };
+        if handled {
+            cx.notify();
+            return;
+        }
+        // typing into a focused terminal
+        if in_panes && !cmd && !m.alt {
+            let f = self.panes.focus;
+            if self.panes.panes.get(&f).is_some_and(|p| p.kind == Kind::Term && p.closing.is_none()) {
+                if let Some(to) = self.panes.term_key(f, &key, k.key_char.as_deref()) {
+                    self.panes.morph(f, to, Instant::now());
+                }
+                cx.notify();
+            }
+        }
     }
 
     pub fn filtered(&self) -> Vec<(Act, &'static str, &'static str, String)> {
@@ -434,7 +637,7 @@ impl Shell {
     }
 }
 
-fn trunc(s: &str, n: usize) -> String {
+pub fn trunc(s: &str, n: usize) -> String {
     if s.chars().count() <= n { s.to_string() } else { format!("{}…", s.chars().take(n).collect::<String>()) }
 }
 
@@ -448,7 +651,7 @@ impl Render for Shell {
             let m = self.metrics.clone();
             cx.spawn(async move |_, _| m.borrow_mut().frame_end(Instant::now())).detach();
         }
-        let mut animating = false;
+        let mut animating = self.panes.tick(now);
 
         // measure question line counts once (real font metrics)
         if self.board.q_lines.is_empty() {
@@ -466,16 +669,12 @@ impl Render for Shell {
             }
         }
 
-        let vp = progress(self.view_changed, now, Duration::from_millis(220));
-        if vp < 1.0 {
+        let vt = self.view_op.get(now);
+        let vs = self.view_slide.get(now);
+        if self.view_op.active(now) || self.view_slide.active(now) || self.seg_t.active(now) || self.panes.thumb.active(now) {
             animating = true;
         }
-        let body: AnyElement = match self.view {
-            ViewKind::Panes => self.render_panes(now, &mut animating, cx).into_any_element(),
-            ViewKind::Agents => self.render_board(now, &mut animating, window, cx).into_any_element(),
-        };
-
-        let root = div()
+        let mut root = div()
             .id("root")
             .track_focus(&self.focus)
             .size_full()
@@ -486,11 +685,26 @@ impl Render for Shell {
             .text_size(px(13.))
             .on_key_down(cx.listener(Self::on_key))
             .on_mouse_move(cx.listener(|s, ev: &MouseMoveEvent, _w, cx| {
-                if let Some((x0, v0)) = s.drag {
-                    let b = s.chart_bounds.get();
+                if let Some((pid, x0, v0)) = s.chart.drag {
+                    let w = s.cache.borrow().get(&pid).map(|c| f32::from(c.plot.size.width)).unwrap_or(1.0);
                     let mut v = v0;
-                    v.pan_px((f32::from(ev.position.x) - x0) as f64, f32::from(b.size.width).max(1.0) as f64);
-                    s.chart_view = v;
+                    v.pan_px((f32::from(ev.position.x) - x0) as f64, w.max(1.0) as f64);
+                    s.chart.view = v;
+                    s.input();
+                    cx.notify();
+                }
+                if let Some(d) = &s.dv_drag {
+                    let pos = if d.row { f32::from(ev.position.x) } else { f32::from(ev.position.y) };
+                    let f = ((d.sa + pos - d.start) / d.tot.max(1.0)).clamp(0.12, 0.88);
+                    let (sec, node, sum) = (d.sec, d.node, d.sum);
+                    if let Some(s2) = s.panes.sections.get_mut(sec) {
+                        if let Some(n) = crate::view_panes::find_node(&mut s2.root, node) {
+                            if let crate::panes::NodeT::Split { kids, .. } = &mut n.t {
+                                kids[0].grow.set(f * sum);
+                                kids[1].grow.set((1.0 - f) * sum);
+                            }
+                        }
+                    }
                     s.input();
                     cx.notify();
                 }
@@ -498,25 +712,43 @@ impl Render for Shell {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|s, _: &MouseUpEvent, _, _| {
-                    s.drag = None;
+                    s.chart.drag = None;
+                    s.dv_drag = None;
                 }),
             )
-            .child(self.render_topbar(cx))
-            .child(self.render_machinebar())
-            .child(
+            .child(self.render_topbar(now, cx))
+            .child(self.render_machinebar(now, cx));
+        if vt < 1.0 {
+            root = root.child(
                 div()
                     .absolute()
-                    .left(px(88.))
-                    .top(px(44.))
-                    .right(px(10.))
+                    .left(px(88. - 14. * vs))
+                    .top(px(46.))
+                    .w(px(f32::from(window.viewport_size().width) - 98.))
                     .bottom(px(10.))
-                    .opacity(lerp(0.0, 1.0, vp))
-                    .child(body),
-            )
+                    .opacity(1.0 - vt)
+                    .child(self.render_panes(now, &mut animating, cx)),
+            );
+        }
+        if vt > 0.0 {
+            root = root.child(
+                div()
+                    .absolute()
+                    .left(px(88. + 14. * (1.0 - vs)))
+                    .top(px(44.))
+                    .w(px(f32::from(window.viewport_size().width) - 98.))
+                    .bottom(px(10.))
+                    .opacity(vt)
+                    .child(self.render_board(now, &mut animating, window, cx)),
+            );
+        }
+        root = root
+            .children(self.render_menu(cx))
             .children(self.render_notice(now, &mut animating, cx))
             .children(self.render_palette(now, &mut animating, cx))
             .children(self.render_overlay());
 
+        self.metrics.borrow_mut().frame_anim(animating);
         if animating {
             window.request_animation_frame();
         }
@@ -525,10 +757,23 @@ impl Render for Shell {
 }
 
 impl Shell {
-    fn render_topbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_topbar(&self, now: Instant, cx: &mut Context<Self>) -> impl IntoElement {
+        let st = self.seg_t.get(now);
+        let hits = self.hits.borrow();
+        let (a, b) = (hits.get("seg-panes").copied(), hits.get("seg-agents").copied());
+        drop(hits);
+        let thumb = match (a, b) {
+            (Some(a), Some(b)) => {
+                let x = lerp(f32::from(a.origin.x), f32::from(b.origin.x), st);
+                let w = lerp(f32::from(a.size.width), f32::from(b.size.width), st);
+                Some(div().absolute().left(px(x - 14.)).top(px(2.)).w(px(w)).h(px(26.)).rounded(px(7.)).bg(c(PANE)).border_1().border_color(c(LINE)))
+            }
+            _ => None,
+        };
         let seg = |id: &'static str, label: &'static str, on: bool, badge: Option<usize>, v: ViewKind, cx: &mut Context<Self>| {
             div()
                 .id(id)
+                .relative()
                 .h(px(26.))
                 .px(px(12.))
                 .rounded(px(7.))
@@ -537,10 +782,9 @@ impl Shell {
                 .gap(px(7.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(if on { c(FG) } else { c(MUTE) })
-                .when(on, |d| d.bg(c(PANE)).border_1().border_color(c(LINE)))
                 .cursor_pointer()
                 .on_click(cx.listener(move |s, _, _, cx| {
-                    s.input();
+                    s.motion();
                     s.set_view(v);
                     cx.notify();
                 }))
@@ -549,33 +793,39 @@ impl Shell {
                     div()
                         .h(px(16.))
                         .min_w(px(16.))
-                        .px(px(4.))
+                        .px(px(5.))
                         .rounded(px(8.))
-                        .bg(ca(FG, 0.6))
+                        .bg(c(WAIT))
                         .text_color(c(BG))
-                        .text_size(px(11.))
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::SEMIBOLD)
                         .flex()
                         .items_center()
                         .justify_center()
                         .child(n.to_string())
                 }))
+                .child(rec(&self.hits, id.to_string()))
         };
         div()
             .absolute()
             .left(px(0.))
             .right(px(0.))
             .top(px(0.))
-            .h(px(44.))
+            .h(px(46.))
             .flex()
             .items_center()
-            .px(px(14.))
+            .gap(px(10.))
+            .pl(px(14.))
+            .pr(px(12.))
             .child(
                 div()
+                    .relative()
                     .flex()
                     .p(px(2.))
                     .gap(px(2.))
                     .rounded(px(9.))
                     .bg(ca(FG, 0.06))
+                    .children(thumb)
                     .child(seg("seg-panes", "Panes", self.view == ViewKind::Panes, None, ViewKind::Panes, cx))
                     .child(seg("seg-agents", "Agents", self.view == ViewKind::Agents, Some(self.board.needs_count()), ViewKind::Agents, cx)),
             )
@@ -583,647 +833,166 @@ impl Shell {
             .child(
                 div()
                     .id("search")
-                    .h(px(26.))
+                    .h(px(30.))
                     .px(px(10.))
-                    .rounded(px(13.))
-                    .bg(ca(FG, 0.06))
+                    .rounded(px(8.))
                     .flex()
                     .items_center()
                     .gap(px(6.))
                     .text_color(c(MUTE))
-                    .text_size(px(12.))
+                    .hover(|s| s.bg(ca(FG, 0.08)).text_color(c(FG)))
                     .cursor_pointer()
                     .on_click(cx.listener(|s, _, _, cx| {
                         s.palette = Some(Palette { query: String::new(), sel: 0, opened: Instant::now() });
                         cx.notify();
                     }))
-                    .child(icon_search())
-                    .child(format!("{MOD}K")),
-            )
-    }
-
-    fn render_machinebar(&self) -> impl IntoElement {
-        let item = |sel: bool, icon: AnyElement, label: &'static str, sub: Option<String>, dot: bool| {
-            div()
-                .w(px(60.))
-                .py(px(9.))
-                .rounded(px(10.))
-                .when(sel, |d| d.bg(ca(FG, 0.06)))
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(px(4.))
-                .relative()
-                .child(icon)
-                .when(dot, |d| d.child(div().absolute().top(px(10.)).right(px(10.)).size(px(5.)).rounded(px(3.)).bg(c(OK))))
-                .child(div().text_size(px(11.)).text_color(if sel { c(FG) } else { c(MUTE) }).child(label))
-                .children(sub.map(|s| div().text_size(px(10.5)).text_color(c(MUTE)).font_family(MONO).child(s)))
-        };
-        div()
-            .absolute()
-            .left(px(14.))
-            .top(px(50.))
-            .bottom(px(10.))
-            .w(px(60.))
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(px(6.))
-            .child(item(true, icon_grid(), "All", None, false))
-            .child(div().w(px(48.)).h(px(1.)).bg(c(LINE)))
-            .child(item(false, icon_server(MUTE), "cthulhu", Some(format!("{:.0}%", self.health.gpu)), true))
-            .child(div().flex_1())
-            .child(div().text_color(c(MUTE)).text_size(px(18.)).child("+"))
-    }
-
-    // ---------------- Panes ----------------
-    fn render_panes(&self, now: Instant, animating: &mut bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let fp = progress(self.focus_changed, now, T_FOCUS);
-        if fp < 1.0 {
-            *animating = true;
-        }
-        // linear 120 ms opacity fade, as in the mockup (`transition: opacity var(--t-focus) linear`)
-        let op = |i: usize| if i == self.pane_focus { lerp(0.5, 1.0, fp) } else { lerp(1.0, 0.5, fp) };
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .h(px(36.))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .px(px(12.))
-                    .child(icon_server(FG))
-                    .child(div().font_weight(FontWeight::MEDIUM).text_size(px(13.5)).child("cthulhu"))
-                    .child(div().size(px(7.)).rounded(px(4.)).bg(c(OK)))
-                    .child(div().text_color(c(MUTE)).text_size(px(11.)).child("⌄"))
-                    .child(div().ml(px(12.)).font_family(MONO).text_size(px(12.)).text_color(c(MUTE)).font_features(tnum()).child(format!("GPU {:.0}%", self.health.gpu))),
+                    .child(icon(Icon::Search, 14., c(MUTE)))
+                    .child(div().font_family(MONO).text_size(px(11.)).opacity(0.65).child(if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl K" })),
             )
             .child(
                 div()
-                    .flex_1()
-                    .flex()
-                    .gap(px(10.))
-                    .child(self.pane_shell("health", 0, "Health", op(0), cx).w(px(481.)).h(px(356.)).child(self.render_health(op(0))))
-                    .child(self.pane_shell("chart", 1, "carry2x vs control · 5 seeds each · 10,000,000 points", op(1), cx).flex_1().h_full().child(self.render_chart(op(1), cx))),
-            )
-    }
-
-    fn pane_shell(&self, id: &'static str, i: usize, title: &'static str, op: f32, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        let focused = self.pane_focus == i;
-        div()
-            .id(id)
-            .relative()
-            .flex()
-            .flex_col()
-            .rounded(px(12.))
-            .bg(c(PANE))
-            .overflow_hidden()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |s, _: &MouseDownEvent, _, cx| {
-                    if s.pane_focus != i {
-                        s.input();
-                        s.set_pane_focus(i);
-                        cx.notify();
-                    }
-                }),
-            )
-            // focus edge: 1.5 px on the outer edge, hairline otherwise
-            .when(focused, |d| d.border(px(1.5)).border_color(c(FOCUS)))
-            .when(!focused, |d| d.border_1().border_color(c(LINE)))
-            .child(
-                div()
-                    .h(px(28.))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .px(px(12.))
-                    .opacity(op)
-                    .text_size(px(12.5))
-                    .text_color(if focused { c(FG) } else { c(MUTE) })
-                    .child(icon_gauge())
-                    .child(title),
-            )
-    }
-
-    fn render_health(&self, op: f32) -> impl IntoElement {
-        let h = &self.health;
-        let row = |label: &'static str, detail: String, hist: Vec<f32>, lo: f32, hi: f32, val: String, unit: &'static str, frac: f32| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(5.))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .h(px(36.))
-                        .child(
-                            div()
-                                .w(px(150.))
-                                .flex()
-                                .flex_col()
-                                .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(label))
-                                .child(div().text_size(px(12.)).text_color(c(MUTE)).whitespace_nowrap().overflow_hidden().text_ellipsis().child(detail)),
-                        )
-                        .child(sparkline(hist, lo, hi, MUTE).w(px(96.)).h(px(24.)))
-                        .child(div().flex_1())
-                        .child(
-                            div()
-                                .flex()
-                                .items_baseline()
-                                .gap(px(2.))
-                                .child(div().font_family(MONO).text_size(px(15.)).font_features(tnum()).child(val))
-                                .child(div().text_size(px(10.)).text_color(c(MUTE)).child(unit)),
-                        ),
-                )
-                .child(meter(frac))
-        };
-        let hist = |i: usize| h.hist[i].iter().copied().collect::<Vec<_>>();
-        div()
-            .flex_1()
-            .flex()
-            .flex_col()
-            .px(px(12.))
-            .pb(px(10.))
-            .opacity(op)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(14.))
-                    .pt(px(8.))
-                    .child(ring(h.gpu))
-                    .child(
-                        div()
-                            .flex_1()
-                            .flex()
-                            .flex_col()
-                            .gap(px(8.))
-                            .child(row("Memory", format!("{:.0} % of 128 GB unified", h.mem / 128.0 * 100.0), hist(1), 0.0, 128.0, format!("{:.0}", h.mem), "GB", h.mem / 128.0))
-                            .child(row("Temp", "Peak 74 °C today".into(), hist(2), 30.0, 95.0, format!("{:.0}", h.temp), "°C", h.temp / 100.0))
-                            .child(row("Power", format!("{:.0} W under the 100 W cap", 100.0 - h.power), hist(3), 0.0, 100.0, format!("{:.0}", h.power), "W", h.power / 100.0)),
-                    ),
-            )
-            .child(
-                div()
-                    .mt(px(14.))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .text_size(px(11.))
-                    .text_color(c(MUTE))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child("TOP JOBS · SHARE OF GPU")
-                    .child(div().flex_1().h(px(1.)).bg(c(LINE))),
-            )
-            .children([("carry4x-s3", "train.py", 0.41), ("carry4x-s5", "train.py", 0.37), ("turingd", "Turing daemon", 0.01)].map(|(n, s, f)| {
-                div()
-                    .h(px(24.))
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .child(div().size(px(6.)).rounded(px(3.)).bg(c(RUN)))
-                    .child(div().w(px(155.)).font_family(MONO).text_size(px(12.)).child(n))
-                    .child(div().flex_1().text_color(c(MUTE)).text_size(px(12.)).child(s))
-                    .child(div().w(px(56.)).h(px(2.)).bg(c(LINE)).child(div().h_full().w(px(56. * f)).bg(c(MUTE))))
-                    .child(div().w(px(40.)).flex().justify_end().font_family(MONO).text_size(px(12.)).text_color(c(MUTE)).child(format!("{:.0}%", f * 100.0)))
-            }))
-            .child(div().flex_1())
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(7.))
-                    .text_size(px(12.))
-                    .text_color(c(MUTE))
-                    .child(div().size(px(6.)).rounded(px(3.)).bg(c(OK)))
-                    .child("Healthy · 15 runs · up 12 days")
-                    .child(div().flex_1())
-                    .child(div().font_family(MONO).child("GPU · RTX Spark")),
-            )
-    }
-
-    fn render_chart(&self, op: f32, cx: &mut Context<Self>) -> impl IntoElement {
-        let series = self.series.clone();
-        let v = self.chart_view;
-        let bounds_cell = self.chart_bounds.clone();
-        let cols = self.cols.clone();
-        let marks_cell = self.chart_marks.clone();
-        let hover = self.chart_hover;
-        let b = self.chart_bounds.get();
-        let marks = self.chart_marks.get();
-        // labels are positioned from last frame's layout; the plot itself is exact
-        let (w, hgt) = (f32::from(b.size.width), f32::from(b.size.height));
-        let mono = |s: String, col: u32| div().font_family(MONO).text_size(px(11.)).text_color(c(col)).child(s);
-        let mut labels: Vec<AnyElement> = vec![];
-        if w > 10.0 {
-            let step = chart::nice_step(v.span(), 5.0);
-            let mut x = (v.x0 / step).ceil() * step;
-            while x <= v.x1 {
-                let fx = ((x - v.x0) / v.span()) as f32 * w;
-                labels.push(div().absolute().left(px(PLOT_L + fx - 30.)).bottom(px(4.)).w(px(60.)).flex().justify_center()
-                    .child(mono(chart::fmt_count(x), MUTE)).into_any_element());
-                x += step;
-            }
-            let (lo, hi) = self.y_range.get();
-            if hi > lo {
-                for i in 0..=3 {
-                    let y = lo + (hi - lo) * i as f32 / 3.0;
-                    let fy = (1.0 - i as f32 / 3.0) * hgt;
-                    labels.push(div().absolute().left(px(0.)).top(px(PLOT_T + fy - 7.)).w(px(PLOT_L - 8.)).flex().justify_end()
-                        .child(mono(format!("{:.2}", y), MUTE)).into_any_element());
-                }
-            }
-            // arm names at the right end of each line, nudged apart if they collide
-            let mut ys = marks.end_y;
-            if (ys[0] - ys[1]).abs() < 16.0 {
-                let mid = (ys[0] + ys[1]) / 2.0;
-                let up = if ys[1] < ys[0] { 1 } else { 0 };
-                ys[up] = mid - 9.0;
-                ys[1 - up] = mid + 9.0;
-            }
-            for (k, name) in chart::ARMS.iter().enumerate() {
-                labels.push(div().absolute().right(px(PLOT_R + 2.)).top(px(PLOT_T + ys[k] - 22.)).text_size(px(12.))
-                    .font_weight(FontWeight::MEDIUM).text_color(c(ARM_COL[k])).child(*name).into_any_element());
-            }
-            // step and delta readout, top-left (the cursor's, else the run's end)
-            let (step_at, vals) = match marks.hover { Some((s, v)) => (s, v), None => (v.x1, marks.end_v) };
-            labels.push(div().absolute().left(px(PLOT_L)).top(px(2.)).flex().gap(px(14.)).font_family(MONO).text_size(px(12.))
-                .child(div().text_color(c(MUTE)).child(chart::fmt_count(step_at.round())))
-                .child(div().text_color(c(FG)).child(format!("Δ {}{:.3}", if vals[1] >= vals[0] { "+" } else { "−" }, (vals[1] - vals[0]).abs())))
-                .into_any_element());
-        }
-        let y_range = self.y_range.clone();
-        div()
-            .id("chart-body")
-            .flex_1()
-            .relative()
-            .opacity(op)
-            .cursor_crosshair()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|s, ev: &MouseDownEvent, _, cx| {
-                    s.input();
-                    if ev.click_count >= 2 {
-                        s.chart_view = chart::View::default();
-                        s.drag = None;
-                    } else {
-                        s.drag = Some((f32::from(ev.position.x), s.chart_view));
-                    }
-                    cx.notify();
-                }),
-            )
-            .on_mouse_move(cx.listener(|s, ev: &MouseMoveEvent, _, cx| {
-                let b = s.chart_bounds.get();
-                let x = f32::from(ev.position.x) - f32::from(b.origin.x);
-                let inside = x >= 0.0 && x <= f32::from(b.size.width) && ev.position.y >= b.origin.y - px(PLOT_T) && ev.position.y <= b.origin.y + b.size.height + px(PLOT_B);
-                let h = if inside { Some(x) } else { None };
-                if h != s.chart_hover {
-                    s.chart_hover = h;
-                    cx.notify();
-                }
-            }))
-            .on_hover(cx.listener(|s, hovered: &bool, _, cx| {
-                if !*hovered {
-                    s.chart_hover = None;
-                    cx.notify();
-                }
-            }))
-            .on_scroll(cx.listener(|s, ev: &ScrollEvent, _, cx| {
-                let b = s.chart_bounds.get();
-                let dy = match ev.delta {
-                    gpui::ScrollDelta::Pixels(p) => f32::from(p.y) / 40.0,
-                    gpui::ScrollDelta::Lines(l) => l.y,
-                };
-                if dy == 0.0 {
-                    return;
-                }
-                let frac = ((f32::from(ev.position.x) - f32::from(b.origin.x)) / f32::from(b.size.width).max(1.0)).clamp(0.0, 1.0);
-                s.chart_view.zoom_about(0.8f64.powf(dy as f64), frac as f64);
-                s.input();
-                cx.notify();
-            }))
-            .child(
-                canvas(
-                    move |bounds, _, _| bounds,
-                    move |bounds, _, window, _| {
-                        let plot = Bounds {
-                            origin: point(bounds.origin.x + px(PLOT_L), bounds.origin.y + px(PLOT_T)),
-                            size: size(bounds.size.width - px(PLOT_L + PLOT_R), bounds.size.height - px(PLOT_T + PLOT_B)),
-                        };
-                        bounds_cell.set(plot);
-                        let pw = f32::from(plot.size.width).max(1.0) as usize;
-                        let ph = f32::from(plot.size.height);
-                        let ox = f32::from(plot.origin.x);
-                        let oy = f32::from(plot.origin.y);
-                        let mut cols = cols.borrow_mut();
-                        let (lo, hi) = chart::decimate(&series, v, pw, &mut cols);
-                        let pad = (hi - lo).max(1e-3) * 0.04;
-                        let (lo, hi) = (lo - pad, hi + pad);
-                        y_range.set((lo, hi));
-                        let ymap = |y: f32| oy + (1.0 - (y - lo) / (hi - lo)) * ph;
-                        // four quiet grid lines, like the mockup
-                        for i in 0..=3 {
-                            let py = (oy + ph * i as f32 / 3.0).round();
-                            window.paint_quad(fill(Bounds { origin: point(px(ox), px(py)), size: size(plot.size.width, px(1.)) }, ca(LINE, 0.7)));
-                        }
-                        let n = cols.len();
-                        let xs = |i: usize| ox + i as f32 + 0.5;
-                        window.with_content_mask(Some(gpui::ContentMask { bounds: plot }), |window| {
-                            for k in 0..chart::ARMS.len() {
-                                let col = ARM_COL[k];
-                                // band: min..max across seeds
-                                let mut pb = PathBuilder::fill();
-                                for i in 0..n { let p = point(px(xs(i)), px(ymap(cols[i].arm[k].1))); if i == 0 { pb.move_to(p) } else { pb.line_to(p) } }
-                                for i in (0..n).rev() { pb.line_to(point(px(xs(i)), px(ymap(cols[i].arm[k].0)))); }
-                                pb.close();
-                                if let Ok(path) = pb.build() { window.paint_path(path, ca(col, 0.16)); }
-                                // mean line: a soft glow under a crisp 2 px stroke
-                                for (wid, alpha) in [(7.0, 0.10), (2.0, 1.0)] {
-                                    let mut pb = PathBuilder::stroke(px(wid));
-                                    for i in 0..n { let p = point(px(xs(i)), px(ymap(cols[i].arm[k].2))); if i == 0 { pb.move_to(p) } else { pb.line_to(p) } }
-                                    if let Ok(path) = pb.build() { window.paint_path(path, ca(col, alpha)); }
-                                }
-                            }
-                        });
-                        let mut m = ChartMarks::default();
-                        if n > 0 {
-                            for k in 0..2 {
-                                m.end_y[k] = ymap(cols[n - 1].arm[k].2) - oy;
-                                m.end_v[k] = cols[n - 1].arm[k].2;
-                            }
-                            if let Some(hx) = hover {
-                                let i = (hx.max(0.0) as usize).min(n - 1);
-                                let x = xs(i).round() + 0.5;
-                                window.paint_quad(fill(Bounds { origin: point(px(x - 0.5), px(oy)), size: size(px(1.), px(ph)) }, ca(FG, 0.4)));
-                                let mut vals = [0.0; 2];
-                                for k in 0..2 {
-                                    let val = cols[i].arm[k].2;
-                                    vals[k] = val;
-                                    let y = ymap(val);
-                                    window.paint_quad(fill(Bounds { origin: point(px(x - 5.5), px(y - 5.5)), size: size(px(11.), px(11.)) }, c(PANE)).corner_radii(px(5.5)));
-                                    window.paint_quad(fill(Bounds { origin: point(px(x - 3.5), px(y - 3.5)), size: size(px(7.), px(7.)) }, c(ARM_COL[k])).corner_radii(px(3.5)));
-                                }
-                                m.hover = Some((v.x0 + (i as f64 + 0.5) * v.span() / n as f64, vals));
-                            }
-                        }
-                        marks_cell.set(m);
-                    },
-                )
-                .size_full(),
-            )
-            .children(labels)
-    }
-
-    // ---------------- Agents ----------------
-    fn render_board(&mut self, now: Instant, animating: &mut bool, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.board.gc(now) {
-            *animating = true;
-        }
-        let layout = self.board.layout();
-        let counts = [
-            self.board.cards.iter().filter(|c| c.col == Col::Working).count(),
-            self.board.cards.iter().filter(|c| c.col == Col::Needs).count(),
-        ];
-        let mut root = div().size_full().relative();
-        // column headers (window coords are offset by the body: left 88, top 44)
-        for (k, name) in ["Working", "Needs you"].iter().enumerate() {
-            root = root.child(
-                div()
-                    .absolute()
-                    .left(px(board::COL_X[k] - 88. + 6.))
-                    .top(px(10.))
-                    .w(px(board::COL_W - 12.))
-                    .h(px(18.))
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .text_size(px(12.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(c(MUTE))
-                    .child(*name)
-                    .child(div().flex_1().h(px(1.)).bg(c(LINE)))
-                    .child(div().font_family(MONO).text_size(px(12.)).child(counts[k].to_string())),
-            );
-            if counts[k] == 0 {
-                root = root.child(
-                    div()
-                        .absolute()
-                        .left(px(board::COL_X[k] - 88.))
-                        .top(px(board::TOP - 44.))
-                        .w(px(board::COL_W))
-                        .h(px(60.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_color(c(MUTE))
-                        .text_size(px(12.))
-                        .child(if k == 1 { "All clear. Agents ask here when they need you." } else { "Nothing here" }),
-                );
-            }
-        }
-        // draw order: static cards, then sliding, then lifted on top
-        let mut items: Vec<(u8, AnyElement)> = vec![];
-        for (i, target) in layout {
-            let card = self.board.cards[i].clone();
-            if self.hidden.contains(&card.id) {
-                continue;
-            }
-            let anim = self.board.anims.get(card.id).copied();
-            let (vis, _) = board::visual(target, anim.as_ref(), now);
-            let z = match anim.map(|a| a.kind) {
-                Some(board::AnimKind::Lift) => 2,
-                Some(_) => 1,
-                None => 0,
-            };
-            let lines = self.board.lines(card.id);
-            items.push((z, self.card_el(&card, lines, vis.r, vis.opacity, vis.lift, true, cx)));
-        }
-        items.sort_by_key(|(z, _)| *z);
-        root = root.children(items.into_iter().map(|(_, e)| e));
-        for g in self.board.ghosts.clone() {
-            let (r, op, _) = g.at(now);
-            root = root.child(self.card_el(&g.card, g.q_lines, r, op, 0.6, false, cx));
-        }
-        root
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn card_el(&self, card: &board::Card, lines: u32, r: Rect, opacity: f32, lift: f32, live: bool, cx: &mut Context<Self>) -> AnyElement {
-        let id = card.id;
-        let hovered = live && self.board.hovered == Some(id);
-        let spark_color = if card.col == Col::Needs { WAIT } else { SERIES[2] };
-        let status_icon = if card.col == Col::Needs { icon_shield() } else { icon_dots() };
-        let mut el = div()
-            .id(SharedString::from(format!("card-{id}{}", if live { "" } else { "-ghost" })))
-            .absolute()
-            .left(px(r.x - 88.))
-            .top(px(r.y - 44.))
-            .w(px(r.w))
-            .h(px(r.h))
-            .opacity(opacity)
-            .rounded(px(12.))
-            .bg(c(PANE))
-            .border_1()
-            .border_color(c(LINE))
-            .overflow_hidden()
-            .pt(px(12.))
-            .px(px(12.))
-            .flex()
-            .flex_col();
-        if lift > 0.01 {
-            el = el.shadow(vec![BoxShadow {
-                color: gpui::hsla(0., 0., 0., 0.35 * lift),
-                offset: point(px(0.), px(22. * lift)),
-                blur_radius: px(50. * lift),
-                spread_radius: px(0.),
-                inset: false,
-            }]);
-        }
-        if live {
-            el = el.on_hover(cx.listener(move |s, h: &bool, _, cx| {
-                if *h {
-                    s.board.hovered = Some(id);
-                } else if s.board.hovered == Some(id) {
-                    s.board.hovered = None;
-                }
-                cx.notify();
-            }));
-        }
-        let top = div()
-            .h(px(20.))
-            .flex()
-            .items_center()
-            .gap(px(7.))
-            .text_size(px(12.5))
-            .text_color(c(MUTE))
-            .child(status_icon)
-            .child(card.loop_name)
-            .child(div().px(px(5.)).h(px(15.)).rounded(px(4.)).bg(ca(FG, 0.08)).flex().items_center().text_size(px(10.5)).child(card.agent))
-            .child(div().flex_1())
-            .child(if hovered {
-                div()
-                    .id(SharedString::from(format!("del-{id}")))
-                    .size(px(18.))
-                    .rounded(px(5.))
+                    .id("gear")
+                    .size(px(30.))
+                    .rounded(px(8.))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_color(c(FG))
-                    .hover(|s| s.bg(ca(FG, 0.11)))
-                    .cursor_pointer()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(move |s, _, window, cx| {
-                        s.input();
-                        s.delete(id, window, cx);
-                    }))
-                    .relative()
-                    .child("×")
-                    .child(hit(&self.hits, format!("del-{id}")))
-                    .into_any_element()
-            } else {
-                div().font_family(MONO).text_size(px(12.)).child(card.age).into_any_element()
-            });
-        el = el
-            .child(top)
-            .child(
-                div()
-                    .mt(px(4.))
-                    .h(px(18. * lines as f32))
-                    .line_height(px(18.))
-                    .text_size(px(13.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(c(FG))
-                    .child(card.q),
+                    .hover(|s| s.bg(ca(FG, 0.08)))
+                    .child(icon(Icon::Gear, 16., c(MUTE))),
             )
-            .child(sparkline(card.spark.clone(), 0.0, 1.0, spark_color).mt(px(6.)).h(px(30.)).w_full())
-            .child(
-                div()
-                    .mt(px(6.))
-                    .h(px(18.))
-                    .flex()
-                    .items_center()
-                    .gap(px(7.))
-                    .text_size(px(12.5))
-                    .text_color(c(MUTE))
-                    .child(if card.cloud { icon_cloud() } else { icon_server(MUTE) })
-                    .child(div().text_color(c(FG)).child(card.machine))
-                    .child("·")
-                    .child(div().flex_1().whitespace_nowrap().overflow_hidden().text_ellipsis().child(card.state.clone())),
-            );
-        if let Some(g) = card.gate {
-            let approved = card.approved;
-            el = el.child(
-                div()
-                    .mt(px(9.))
-                    .pt(px(9.))
-                    .border_t_1()
-                    .border_color(c(LINE))
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .child(div().h(px(18.)).text_size(px(13.)).child(g))
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(6.))
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("ok-{id}{}", if live { "" } else { "-g" })))
-                                    .h(px(24.))
-                                    .px(px(11.))
-                                    .rounded(px(6.))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(5.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_size(px(12.5))
-                                    .text_color(c(BG))
-                                    .bg(if approved { c(OK) } else { c(WAIT) })
-                                    .when(!approved, |d| d.hover(|s| s.opacity(0.9)).cursor_pointer())
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                    .on_click(cx.listener(move |s, _, _, cx| {
-                                        s.input();
-                                        s.approve(id, cx);
-                                    }))
-                                    .relative()
-                                    .child(if approved { "✓ Approved" } else { "Approve" })
-                                    .when(live, |d| d.child(hit(&self.hits, format!("ok-{id}")))),
-                            )
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("no-{id}{}", if live { "" } else { "-g" })))
-                                    .h(px(24.))
-                                    .px(px(11.))
-                                    .rounded(px(6.))
-                                    .flex()
-                                    .items_center()
-                                    .border_1()
-                                    .border_color(c(LINE))
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .hover(|s| s.bg(ca(FG, 0.06)))
-                                    .cursor_pointer()
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                    .on_click(cx.listener(move |s, _, _, cx| {
-                                        s.input();
-                                        if !approved {
-                                            s.deny(id, cx);
-                                        }
-                                    }))
-                                    .child("Deny"),
-                            ),
-                    ),
-            );
+    }
+
+    /// Item tops inside the bar (padding 4): All at 0; a separator; machines 66 px apart.
+    fn mbar_y(t: f32) -> f32 {
+        let y = |k: usize| if k == 0 { 0.0 } else { 75.0 + (k - 1) as f32 * 66.0 };
+        let lo = t.floor().max(0.0) as usize;
+        let hi = (lo + 1).min(NAMES.len());
+        lerp(y(lo), y(hi), t - lo as f32)
+    }
+
+    fn render_machinebar(&self, now: Instant, cx: &mut Context<Self>) -> impl IntoElement {
+        let sel = self.panes.mfocus;
+        let item = |k: usize, ic: Icon, name: &'static str, sub: Option<String>, cx: &mut Context<Self>| {
+            let on = k == sel;
+            div()
+                .id(SharedString::from(format!("mi-{k}")))
+                .relative()
+                .flex_none()
+                .w(px(60.))
+                .h(px(64.))
+                .rounded(px(10.))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(2.))
+                .text_size(px(10.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if on { c(FG) } else { c(MUTE) })
+                .hover(|s| s.text_color(c(FG)))
+                .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |s, _, _, cx| {
+                        s.motion();
+                        s.focus_machine(k);
+                        cx.notify();
+                    }),
+                )
+                .child(icon(ic, 18., if on { c(FG) } else { c(MUTE) }))
+                .child(div().max_w(px(54.)).whitespace_nowrap().overflow_hidden().text_ellipsis().child(name))
+                .children(sub.map(|s| div().font_family(MONO).font_weight(FontWeight::NORMAL).text_color(c(MUTE)).child(s)))
+                .when(k > 0, |d| d.child(div().absolute().top(px(8.)).right(px(9.)).size(px(6.)).rounded(px(3.)).bg(c(OK))))
+        };
+        let y = Self::mbar_y(self.panes.thumb.get(now));
+        let mut bar = div()
+            .absolute()
+            .left(px(10.))
+            .top(px(46.))
+            .bottom(px(10.))
+            .w(px(68.))
+            .p(px(4.))
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .child(div().absolute().left(px(4.)).top(px(4. + y)).w(px(60.)).h(px(64.)).rounded(px(10.)).bg(ca(FG, 0.06)))
+            .child(item(0, Icon::Grid, "All", None, cx))
+            .child(div().flex_none().h(px(1.)).mx(px(8.)).my(px(3.)).bg(c(LINE)));
+        for (i, m) in self.machines.iter().enumerate() {
+            bar = bar.child(item(i + 1, m.icon, m.name, Some(m.short()), cx));
         }
-        el.into_any_element()
+        bar.child(div().flex_1()).child(div().flex_none().h(px(40.)).flex().items_center().justify_center().child(icon(Icon::Plus, 18., c(MUTE))))
     }
 
     // ---------------- overlays ----------------
+    fn render_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let sec = self.menu?;
+        let s = self.panes.sections.get(sec)?;
+        let chip = self.bounds.borrow().get(&BKey::Chip(s.id)).copied()?;
+        let items = self.machines.iter().enumerate().map(|(m, mach)| {
+            let sub = match m {
+                0 => "RTX Spark · 128 GB",
+                1 => "Slurm · 8 nodes",
+                _ => "MacBook · no GPU",
+            };
+            div()
+                .id(SharedString::from(format!("menu-{m}")))
+                .h(px(40.))
+                .px(px(10.))
+                .rounded(px(7.))
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .hover(|s| s.bg(ca(FG, 0.08)))
+                .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |s, _, _, cx| {
+                        cx.stop_propagation();
+                        s.motion();
+                        s.menu = None;
+                        if s.panes.set_section_machine(sec, m, Instant::now()) {
+                            s.notify_text(format!("Section now shows {} · section.set_machine", NAMES[m]), None, Duration::from_millis(3200), cx);
+                        }
+                        cx.notify();
+                    }),
+                )
+                .child(icon(mach.icon, 16., c(MUTE)))
+                .child(div().flex_1().flex().flex_col().child(div().child(mach.name)).child(div().text_size(px(11.5)).text_color(c(MUTE)).child(sub)))
+                .child(div().size(px(7.)).rounded(px(4.)).bg(c(OK)))
+        });
+        Some(
+            div()
+                .id("menu-scrim")
+                .absolute()
+                .size_full()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|s, _, _, cx| {
+                        s.menu = None;
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left(chip.origin.x)
+                        .top(chip.origin.y + chip.size.height + px(6.))
+                        .w(px(250.))
+                        .p(px(4.))
+                        .rounded(px(10.))
+                        .bg(c(SIDE))
+                        .border_1()
+                        .border_color(c(LINE))
+                        .shadow(vec![BoxShadow { color: gpui::hsla(0., 0., 0., 0.3), offset: point(px(0.), px(12.)), blur_radius: px(32.), spread_radius: px(0.), inset: false }])
+                        .flex()
+                        .flex_col()
+                        .children(items),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn render_notice(&self, now: Instant, animating: &mut bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let n = self.notice.as_ref()?;
         let p = progress(n.start, now, Duration::from_millis(200));
@@ -1231,6 +1000,11 @@ impl Shell {
             *animating = true;
         }
         let e = ease(p);
+        let undo_label = match n.undo {
+            Some(Undo::Pane) => Some(format!("Undo  {MOD}Shift T")),
+            Some(Undo::Card(..)) => Some("Undo".to_string()),
+            None => None,
+        };
         Some(
             div()
                 .absolute()
@@ -1255,7 +1029,7 @@ impl Shell {
                         .text_size(px(12.5))
                         .shadow(vec![BoxShadow { color: gpui::hsla(0., 0., 0., 0.25), offset: point(px(0.), px(10.)), blur_radius: px(30.), spread_radius: px(0.), inset: false }])
                         .child(n.text.clone())
-                        .children(n.undo.as_ref().map(|_| {
+                        .children(undo_label.map(|l| {
                             div()
                                 .id("undo")
                                 .h(px(22.))
@@ -1271,7 +1045,7 @@ impl Shell {
                                     s.input();
                                     s.undo(cx);
                                 }))
-                                .child("Undo")
+                                .child(l)
                         })),
                 )
                 .into_any_element(),
@@ -1287,7 +1061,7 @@ impl Shell {
         let e = ease(t);
         let list = self.filtered();
         let sel = p.sel.min(list.len().saturating_sub(1));
-        let rows = list.into_iter().enumerate().map(|(i, (a, title, aid, key))| {
+        let rows = list.into_iter().enumerate().take(9).map(|(i, (a, title, aid, key))| {
             div()
                 .id(SharedString::from(format!("pal-{i}")))
                 .h(px(48.))
@@ -1322,10 +1096,13 @@ impl Shell {
                 .id("scrim")
                 .absolute()
                 .size_full()
-                .on_mouse_down(MouseButton::Left, cx.listener(|s, _, _, cx| {
-                    s.palette = None;
-                    cx.notify();
-                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|s, _, _, cx| {
+                        s.palette = None;
+                        cx.notify();
+                    }),
+                )
                 .child(
                     div()
                         .id("palette")
@@ -1427,137 +1204,3 @@ pub const PLOT_L: f32 = 52.;
 pub const PLOT_R: f32 = 14.;
 pub const PLOT_T: f32 = 30.;
 pub const PLOT_B: f32 = 24.;
-
-// ---------------- small drawn pieces ----------------
-
-fn sparkline(data: Vec<f32>, lo: f32, hi: f32, color: u32) -> gpui::Canvas<()> {
-    canvas(
-        |_, _, _| (),
-        move |b, _, window, _| {
-            if data.len() < 2 {
-                return;
-            }
-            let (x0, y0) = (f32::from(b.origin.x), f32::from(b.origin.y));
-            let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
-            let (mn, mx) = if hi > lo { (lo, hi) } else { (0.0, 1.0) };
-            let pts: Vec<_> = data
-                .iter()
-                .enumerate()
-                .map(|(i, &v)| point(px(x0 + i as f32 / (data.len() - 1) as f32 * w), px(y0 + 1.0 + (1.0 - ((v - mn) / (mx - mn)).clamp(0.0, 1.0)) * (h - 2.0))))
-                .collect();
-            let mut area = PathBuilder::fill();
-            area.move_to(point(px(x0), px(y0 + h)));
-            for p in &pts {
-                area.line_to(*p);
-            }
-            area.line_to(point(px(x0 + w), px(y0 + h)));
-            area.close();
-            if let Ok(p) = area.build() {
-                window.paint_path(p, ca(color, 0.12));
-            }
-            let mut line = PathBuilder::stroke(px(1.25));
-            line.move_to(pts[0]);
-            for p in &pts[1..] {
-                line.line_to(*p);
-            }
-            if let Ok(p) = line.build() {
-                window.paint_path(p, ca(color, 0.9));
-            }
-        },
-    )
-}
-
-fn meter(frac: f32) -> impl IntoElement {
-    div().h(px(2.)).w_full().rounded(px(1.)).bg(c(LINE)).child(div().h_full().w(gpui::relative(frac.clamp(0.0, 1.0))).rounded(px(1.)).bg(ca(FOCUS, 0.85)))
-}
-
-fn ring(gpu: f32) -> impl IntoElement {
-    let d = 98.0f32;
-    div()
-        .relative()
-        .size(px(d))
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .child(
-            canvas(
-                |_, _, _| (),
-                move |b, _, window, _| {
-                    let cx0 = f32::from(b.origin.x) + d / 2.0;
-                    let cy0 = f32::from(b.origin.y) + d / 2.0;
-                    let r = d / 2.0 - 4.0;
-                    let at = |a: f32| point(px(cx0 + r * a.sin()), px(cy0 - r * a.cos()));
-                    // track
-                    let mut t = PathBuilder::stroke(px(4.));
-                    t.move_to(at(0.0));
-                    t.arc_to(point(px(r), px(r)), px(0.), false, true, at(std::f32::consts::PI));
-                    t.arc_to(point(px(r), px(r)), px(0.), false, true, at(0.0));
-                    if let Ok(p) = t.build() {
-                        window.paint_path(p, c(LINE));
-                    }
-                    let frac = (gpu / 100.0).clamp(0.001, 0.999);
-                    let end = frac * std::f32::consts::TAU;
-                    let mut a = PathBuilder::stroke(px(4.));
-                    a.move_to(at(0.0));
-                    a.arc_to(point(px(r), px(r)), px(0.), end > std::f32::consts::PI, true, at(end));
-                    if let Ok(p) = a.build() {
-                        window.paint_path(p, c(FOCUS));
-                    }
-                },
-            )
-            .absolute()
-            .size(px(d)),
-        )
-        .child(
-            div()
-                .flex()
-                .items_baseline()
-                .child(div().font_family(MONO).text_size(px(26.)).font_weight(FontWeight::MEDIUM).font_features(tnum()).child(format!("{:.0}", gpu)))
-                .child(div().text_size(px(12.)).text_color(c(MUTE)).child("%")),
-        )
-        .child(div().text_size(px(11.)).text_color(c(MUTE)).child("GPU"))
-}
-
-/// An invisible canvas filling its parent that records the parent's bounds under `key`.
-fn hit(hits: &Rc<RefCell<std::collections::HashMap<String, Bounds<Pixels>>>>, key: String) -> impl IntoElement {
-    let hits = hits.clone();
-    canvas(move |b, _, _| { hits.borrow_mut().insert(key, b); }, |_, _, _, _| {}).absolute().top_0().left_0().size_full()
-}
-
-fn icon_box(children: Vec<AnyElement>) -> AnyElement {
-    div().relative().size(px(14.)).children(children).into_any_element()
-}
-fn icon_grid() -> AnyElement {
-    let sq = |l: f32, t: f32| div().absolute().left(px(l)).top(px(t)).size(px(6.)).rounded(px(1.5)).border_1().border_color(c(FG)).into_any_element();
-    icon_box(vec![sq(0., 0.), sq(8., 0.), sq(0., 8.), sq(8., 8.)])
-}
-fn icon_server(col: u32) -> AnyElement {
-    let bar = |t: f32| div().absolute().left(px(1.)).top(px(t)).w(px(12.)).h(px(5.)).rounded(px(1.5)).border_1().border_color(c(col)).into_any_element();
-    icon_box(vec![bar(1.), bar(8.)])
-}
-fn icon_cloud() -> AnyElement {
-    icon_box(vec![
-        div().absolute().left(px(1.)).top(px(5.)).w(px(12.)).h(px(7.)).rounded(px(4.)).border_1().border_color(c(MUTE)).into_any_element(),
-        div().absolute().left(px(4.)).top(px(2.)).size(px(6.)).rounded(px(3.)).border_1().border_color(c(MUTE)).into_any_element(),
-    ])
-}
-fn icon_shield() -> AnyElement {
-    icon_box(vec![div().absolute().left(px(2.)).top(px(1.)).w(px(10.)).h(px(12.)).rounded_b(px(5.)).rounded_t(px(2.)).border_1().border_color(c(MUTE)).into_any_element()])
-}
-fn icon_dots() -> AnyElement {
-    let dot = |l: f32| div().absolute().left(px(l)).top(px(6.)).size(px(2.5)).rounded(px(1.5)).bg(c(MUTE)).into_any_element();
-    icon_box(vec![dot(1.), dot(5.5), dot(10.)])
-}
-fn icon_gauge() -> AnyElement {
-    icon_box(vec![div().absolute().left(px(1.)).top(px(1.)).size(px(12.)).rounded(px(6.)).border_1().border_color(c(MUTE)).into_any_element()])
-}
-fn icon_search() -> AnyElement {
-    icon_box(vec![
-        div().absolute().left(px(1.)).top(px(1.)).size(px(9.)).rounded(px(5.)).border_1().border_color(c(MUTE)).into_any_element(),
-        div().absolute().left(px(9.)).top(px(10.)).w(px(4.)).h(px(1.5)).bg(c(MUTE)).into_any_element(),
-    ])
-}
-
-#[allow(unused)]
-fn unused(_: &App) {}

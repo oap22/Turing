@@ -19,6 +19,8 @@ pub struct Frame {
     pub start: Instant,
     pub end: Instant,
     pub phase: u8,
+    /// something was animating in this frame
+    pub anim: bool,
 }
 
 #[derive(Default)]
@@ -31,6 +33,12 @@ pub struct Metrics {
     pub phase: u8,
     pub last_input_latency: Option<Duration>,
     open_start: Option<Instant>,
+    open_anim: bool,
+    /// input that started an animation, waiting for its first animating frame
+    motion_pending: Vec<Instant>,
+    motion_in_flight: Vec<Instant>,
+    /// (input -> end of first frame that drew the animation moving, phase)
+    pub motion: Vec<(Duration, u8)>,
 }
 
 pub type SharedMetrics = Rc<RefCell<Metrics>>;
@@ -42,6 +50,18 @@ impl Metrics {
     }
 
     /// Called at the top of the root render. Returns true if a frame-end task should be spawned.
+    pub fn motion_input(&mut self, t: Instant) {
+        self.motion_pending.push(t);
+    }
+
+    /// Called at the end of the root render with whether anything is animating.
+    pub fn frame_anim(&mut self, animating: bool) {
+        self.open_anim = animating;
+        if animating {
+            self.motion_in_flight.append(&mut self.motion_pending);
+        }
+    }
+
     pub fn frame_begin(&mut self, now: Instant) -> bool {
         if self.open_start.is_some() {
             // A second render in the same draw (shouldn't happen); keep the first start.
@@ -54,7 +74,10 @@ impl Metrics {
 
     pub fn frame_end(&mut self, now: Instant) {
         let Some(start) = self.open_start.take() else { return };
-        self.frames.push(Frame { start, end: now, phase: self.phase });
+        self.frames.push(Frame { start, end: now, phase: self.phase, anim: self.open_anim });
+        for t in self.motion_in_flight.drain(..) {
+            self.motion.push((now.saturating_duration_since(t), self.phase));
+        }
         for t in self.in_flight.drain(..) {
             let d = now.saturating_duration_since(t);
             self.inputs.push((d, self.phase));
@@ -170,5 +193,66 @@ pub fn bench_json(m: &Metrics, platform: &str, backend: &str, adapter: &str, idl
         "idle_rss_mb": r(idle_rss),
         "frames": all.len(),
         "pan_frames": pan_frames.len(),
+        "anim": anim_json(m, ANIM_PHASE),
+        "loc": loc(),
+        "loc_added_v2": loc() as i64 - V1_LOC,
+    })
+}
+
+/// Phase number used while the v2 animation script runs.
+pub const ANIM_PHASE: u8 = 10;
+/// Lines of Rust in src/ at the v1 commit (51e9cd8).
+pub const V1_LOC: i64 = 2806;
+
+/// Lines of Rust in src/ of this build (counted from the sources compiled in).
+pub fn loc() -> usize {
+    [
+        include_str!("bench.rs"),
+        include_str!("board.rs"),
+        include_str!("btop.rs"),
+        include_str!("chart.rs"),
+        include_str!("data.rs"),
+        include_str!("kinds.rs"),
+        include_str!("main.rs"),
+        include_str!("metrics.rs"),
+        include_str!("motion.rs"),
+        include_str!("panes.rs"),
+        include_str!("shell.rs"),
+        include_str!("shot.rs"),
+        include_str!("theme.rs"),
+        include_str!("view_board.rs"),
+        include_str!("view_chart.rs"),
+        include_str!("view_panes.rs"),
+        include_str!("widgets.rs"),
+    ]
+    .iter()
+    .map(|s| s.lines().count())
+    .sum()
+}
+
+/// The `anim` block: frames drawn while something animated during the animation script.
+/// Dropped = interval between consecutive animating frames > 1.5x the refresh period.
+/// GPUI does not expose the display's refresh rate, so the period is estimated as the
+/// 10th percentile of those intervals (clamped to 4..34 ms) and reported.
+pub fn anim_json(m: &Metrics, phase: u8) -> serde_json::Value {
+    let fr: Vec<&Frame> = m.frames.iter().filter(|f| f.phase == phase && f.anim).collect();
+    let mut ft: Vec<f64> = fr.iter().map(|f| ms(f.end - f.start)).collect();
+    // intervals only between frames that are both animating and adjacent in the frame list
+    let all: Vec<&Frame> = m.frames.iter().filter(|f| f.phase == phase).collect();
+    let mut iv: Vec<f64> = all.windows(2).filter(|w| w[0].anim && w[1].anim).map(|w| ms(w[1].end - w[0].end)).collect();
+    let mut sorted = iv.clone();
+    let refresh = pct(&mut sorted, 10.0).clamp(4.0, 34.0);
+    let dropped = iv.iter().filter(|&&x| x > 1.5 * refresh).count();
+    let mut mo: Vec<f64> = m.motion.iter().filter(|(_, p)| *p == phase).map(|(d, _)| ms(*d)).collect();
+    let r = |x: f64| (x * 1000.0).round() / 1000.0;
+    serde_json::json!({
+        "frames": fr.len(),
+        "frame_ms_p50": r(pct(&mut ft, 50.0)),
+        "frame_ms_p99": r(pct(&mut ft, 99.0)),
+        "dropped": dropped,
+        "interval_ms_p50": r(pct(&mut iv, 50.0)),
+        "refresh_ms_est": r(refresh),
+        "input_to_first_motion_ms_p50": r(pct(&mut mo, 50.0)),
+        "input_to_first_motion_n": mo.len(),
     })
 }

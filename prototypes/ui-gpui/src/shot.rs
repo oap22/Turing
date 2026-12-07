@@ -6,6 +6,7 @@
 
 use crate::board::Col;
 use crate::chart::Series;
+use crate::panes::{Dir, Kind, NodeT};
 use crate::shell::{Palette, Shell, ViewKind};
 use gpui::{AppContext, HeadlessAppContext, px, size};
 use std::cell::RefCell;
@@ -15,9 +16,26 @@ use std::sync::Arc;
 use std::time::Duration;
 use web_time::Instant;
 
+/// About halfway through the 160 ms split spring (value ≈ 0.5).
+const SPLIT_MID_MS: u64 = 28;
+
+/// Snap every animated flex-grow to its target (the chart split in stage 1 is otherwise mid-flight).
+fn reset_grows(s: &mut Shell) {
+    fn walk(n: &mut crate::panes::Node) {
+        let t = n.grow.target();
+        n.grow.set(t);
+        if let NodeT::Split { kids, .. } = &mut n.t {
+            kids.iter_mut().for_each(walk);
+        }
+    }
+    for sec in &mut s.panes.sections {
+        walk(&mut sec.root);
+    }
+}
+
 pub fn run(series: Arc<Series>, out: PathBuf, view: &str, w: f32, h: f32) {
     let text = Arc::new(gpui_wgpu::CosmicTextSystem::new("Inter"));
-    let mut cx = HeadlessAppContext::with_platform(text, Arc::new(()), gpui_platform::current_headless_renderer);
+    let mut cx = HeadlessAppContext::with_platform(text, Arc::new(crate::theme::Assets), gpui_platform::current_headless_renderer);
     cx.update(|app| crate::load_fonts(app));
     let metrics = Rc::new(RefCell::new(crate::metrics::Metrics::default()));
     let win = cx
@@ -25,23 +43,47 @@ pub fn run(series: Arc<Series>, out: PathBuf, view: &str, w: f32, h: f32) {
         .expect("open headless window");
     cx.run_until_parked();
     let view = view.to_string();
+    let v = view.trim_end_matches("+overlay").to_string();
+    let past = |ms: u64| Instant::now() - Duration::from_millis(ms);
+    // stage 1: set the scene (with animation start times in the past so it is settled)
     cx.update(|app| {
         win.update(app, |s, window, cx| {
-            let old = Instant::now() - Duration::from_secs(2);
-            s.view_changed = old;
-            s.focus_changed = old;
+            let old = past(2000);
             s.overlay = view.contains("overlay");
-            match view.trim_end_matches("+overlay") {
-                "agents" => s.view = ViewKind::Agents,
+            match v.as_str() {
+                "agents" => {
+                    s.view = ViewKind::Agents;
+                    s.view_op.set(1.0);
+                    s.view_slide.set(1.0);
+                    s.seg_t.set(1.0);
+                }
                 "palette" => s.palette = Some(Palette { query: String::new(), sel: 0, opened: old }),
                 "palette-res" => s.palette = Some(Palette { query: "res".into(), sel: 0, opened: old }),
-                "chart" => s.pane_focus = 1,
                 "approve" => {
                     s.view = ViewKind::Agents;
-                    // render once so line counts exist, then start the flip 280 ms in the past
+                    s.view_op.set(1.0);
+                    s.view_slide.set(1.0);
+                    s.seg_t.set(1.0);
                     s.board.q_lines.clear();
                 }
-                "delete" => s.view = ViewKind::Agents,
+                "delete" => {
+                    s.view = ViewKind::Agents;
+                    s.view_op.set(1.0);
+                    s.view_slide.set(1.0);
+                    s.seg_t.set(1.0);
+                }
+                "machine-focus" => s.panes.focus_machine(1, old),
+                "btop" => s.panes.focus_machine(2, old),
+                "chart-hover" => {
+                    s.ensure_chart();
+                    s.panes.sel = (2, 2);
+                    for p in s.panes.panes.values_mut() {
+                        p.fade.set(1.0);
+                        p.focus.set(if p.kind == Kind::Chart { 1.0 } else { 0.0 });
+                    }
+                    s.panes.busy_until = Instant::now();
+                    reset_grows(s);
+                }
                 _ => {}
             }
             cx.notify();
@@ -50,12 +92,12 @@ pub fn run(series: Arc<Series>, out: PathBuf, view: &str, w: f32, h: f32) {
         .ok();
     });
     cx.run_until_parked();
-    let v = view.trim_end_matches("+overlay").to_string();
-    if v == "approve" || v == "delete" {
-        cx.update(|app| {
-            win.update(app, |s, window, cx| {
-                let t = Instant::now() - Duration::from_millis(if v == "approve" { 280 } else { 350 });
-                if v == "approve" {
+    // stage 2: things that need last frame's bounds, or a mid-animation time
+    cx.update(|app| {
+        win.update(app, |s, window, cx| {
+            match v.as_str() {
+                "approve" => {
+                    let t = past(280);
                     s.board.flip(t, Some("gh"), |b| {
                         if let Some(i) = b.cards.iter().position(|c| c.id == "gh") {
                             let mut c = b.cards.remove(i);
@@ -66,12 +108,41 @@ pub fn run(series: Arc<Series>, out: PathBuf, view: &str, w: f32, h: f32) {
                             b.cards.insert(0, c);
                         }
                     });
-                } else {
+                }
+                "delete" => {
                     s.delete("nan", window, cx);
+                    let t = past(350);
                     for g in &mut s.board.ghosts {
                         g.start = t;
                     }
                 }
+                "zoomed" => {
+                    let f = s.panes.focus;
+                    s.panes.set_focus(f, past(2000));
+                    s.panes.toggle_zoom(past(2000));
+                }
+                "split-mid" => {
+                    let f = s.panes.focus;
+                    s.panes.split(f, Dir::Row, Kind::Chart, past(SPLIT_MID_MS));
+                }
+                "chart-hover" => {
+                    if let Some(b) = s.chart_bounds() {
+                        let id = s.panes.panes.values().find(|p| p.kind == Kind::Chart).map(|p| p.id).unwrap();
+                        s.chart.hover = Some((id, f32::from(b.size.width) * 0.62));
+                    }
+                }
+                _ => {}
+            }
+            cx.notify();
+            window.refresh();
+        })
+        .ok();
+    });
+    cx.run_until_parked();
+    // stage 3: one more frame so labels placed from last frame's layout are current
+    if v != "split-mid" {
+        cx.update(|app| {
+            win.update(app, |_, window, cx| {
                 cx.notify();
                 window.refresh();
             })
@@ -92,7 +163,7 @@ pub fn run(series: Arc<Series>, out: PathBuf, view: &str, w: f32, h: f32) {
 pub fn bench_headless(series: Arc<Series>, out: PathBuf, w: f32, h: f32, scale: f32) {
     use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, PlatformInput, point};
     let text = Arc::new(gpui_wgpu::CosmicTextSystem::new("Inter"));
-    let mut cx = HeadlessAppContext::with_platform(text, Arc::new(()), gpui_platform::current_headless_renderer);
+    let mut cx = HeadlessAppContext::with_platform(text, Arc::new(crate::theme::Assets), gpui_platform::current_headless_renderer);
     cx.update(|app| crate::load_fonts(app));
     let metrics = Rc::new(RefCell::new(crate::metrics::Metrics::default()));
     let win = cx
@@ -100,7 +171,7 @@ pub fn bench_headless(series: Arc<Series>, out: PathBuf, w: f32, h: f32, scale: 
         .expect("open headless window");
     cx.simulate_window_scale_factor_change(win.into(), scale);
     cx.run_until_parked();
-    let mut frame = |cx: &mut HeadlessAppContext, ev: Option<PlatformInput>| -> f64 {
+    let frame = |cx: &mut HeadlessAppContext, ev: Option<PlatformInput>| -> f64 {
         let t = Instant::now();
         cx.update_window(win.into(), |_, window, app| {
             if let Some(ev) = ev {
@@ -116,7 +187,12 @@ pub fn bench_headless(series: Arc<Series>, out: PathBuf, w: f32, h: f32, scale: 
     for _ in 0..10 {
         frame(&mut cx, None);
     }
-    let b = cx.update(|app| win.update(app, |s, _, _| s.chart_bounds.get()).unwrap());
+    // v2's initial layout has no Chart: split one in from Runs (as the live bench does)
+    cx.update(|app| win.update(app, |s, _, cx| { s.ensure_chart(); cx.notify(); }).ok());
+    for _ in 0..30 {
+        frame(&mut cx, None);
+    }
+    let b = cx.update(|app| win.update(app, |s, _, _| s.chart_bounds()).unwrap()).expect("chart bounds");
     let cy = b.origin.y + b.size.height / 2.0;
     let x0 = f32::from(b.origin.x + b.size.width / 2.0) - 187.0;
     let mut pan = vec![];
@@ -134,11 +210,62 @@ pub fn bench_headless(series: Arc<Series>, out: PathBuf, w: f32, h: f32, scale: 
         idle.push(frame(&mut cx, None));
     }
     // board view frames
-    cx.update(|app| win.update(app, |s, _, cx| { s.view = ViewKind::Agents; cx.notify(); }).ok());
+    cx.update(|app| win.update(app, |s, _, cx| { s.set_view(ViewKind::Agents); cx.notify(); }).ok());
+    for _ in 0..30 {
+        frame(&mut cx, None);
+    }
     let mut board = vec![];
     for _ in 0..100 {
         board.push(frame(&mut cx, None));
     }
+    // v2 animation script, twice, paced in wall time at 60 Hz (one refresh + draw per 16.7 ms tick)
+    let mut iters: Vec<(f64, bool)> = vec![];
+    for _ in 0..2 {
+        for st in crate::bench::anim_steps() {
+            use crate::bench::Step;
+            let mut ev: Vec<PlatformInput> = vec![];
+            let mut wait = 0u64;
+            match st {
+                Step::Key(k) => {
+                    let ks = gpui::Keystroke::parse(k).expect("keystroke");
+                    ev.push(PlatformInput::KeyDown(gpui::KeyDownEvent { keystroke: ks, is_held: false, prefer_character_input: false }));
+                }
+                Step::Tool(t) => {
+                    if let Some(b) = cx.update(|app| win.update(app, |s, _, _| crate::bench::tool_bounds(s, t)).ok().flatten()) {
+                        let p = b.center();
+                        ev.push(PlatformInput::MouseMove(MouseMoveEvent { position: p, pressed_button: None, modifiers: Modifiers::default() }));
+                        ev.push(PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left, position: p, modifiers: Modifiers::default(), click_count: 1, first_mouse: false }));
+                        ev.push(PlatformInput::MouseUp(gpui::MouseUpEvent { button: MouseButton::Left, position: p, modifiers: Modifiers::default(), click_count: 1 }));
+                    } else {
+                        eprintln!("headless bench: tool {t} not found");
+                    }
+                }
+                Step::Wait(ms) => wait = ms,
+                Step::Phase(p) => metrics.borrow_mut().phase = p,
+                Step::ResetPanes => {
+                    cx.update(|app| win.update(app, |s, _, cx| { s.reset_panes(); s.set_view(ViewKind::Panes); s.panes.focus_machine(0, Instant::now()); cx.notify(); }).ok());
+                }
+            }
+            for e in ev {
+                cx.update_window(win.into(), |_, window, app| { window.dispatch_event(e, app); }).ok();
+            }
+            let t0 = Instant::now();
+            while t0.elapsed() < Duration::from_millis(wait) {
+                let tick = Instant::now();
+                let anim = cx.update(|app| win.update(app, |s, _, _| s.panes.busy_until > Instant::now()).unwrap_or(false));
+                let ms = frame(&mut cx, None);
+                if metrics.borrow().phase == crate::metrics::ANIM_PHASE {
+                    iters.push((ms, anim));
+                }
+                let spent = tick.elapsed();
+                if spent < Duration::from_micros(16_667) {
+                    std::thread::sleep(Duration::from_micros(16_667) - spent);
+                }
+            }
+        }
+    }
+    let mut anim_iter: Vec<f64> = iters.iter().filter(|x| x.1).map(|x| x.0).collect();
+    let over = anim_iter.iter().filter(|&&x| x > 1.5 * 16.667).count();
     let p = |v: &mut Vec<f64>, q: f64| (crate::metrics::pct(v, q) * 1000.0).round() / 1000.0;
     let adapter = crate::SELECTED.lock().unwrap().clone();
     let m = metrics.borrow();
@@ -150,6 +277,11 @@ pub fn bench_headless(series: Arc<Series>, out: PathBuf, w: f32, h: f32, scale: 
         "iteration_ms": {"pan_p50": p(&mut pan, 50.0), "pan_p99": p(&mut pan, 99.0), "idle_p50": p(&mut idle, 50.0), "board_p50": p(&mut board, 50.0), "board_p99": p(&mut board, 99.0)},
         "frame_ms_render_to_task": {"pan_p50": p(&mut f, 50.0), "pan_p99": p(&mut f, 99.0), "n": f.len()},
         "rss_mb": crate::metrics::rss_mb(),
+        "anim": crate::metrics::anim_json(&m, crate::metrics::ANIM_PHASE),
+        "anim_iteration_ms": {"p50": p(&mut anim_iter, 50.0), "p99": p(&mut anim_iter, 99.0), "n": anim_iter.len(), "over_25ms": over},
+        "anim_note": "anim.* comes from the app's own frame timer (render start -> task after draw). There is no display, so frames are paced by a 60 Hz wall-clock loop and anim.dropped counts late ticks of that loop, not missed vsyncs. anim_iteration_ms is one refresh+draw+offscreen render per tick (CPU rasteriser).",
+        "loc": crate::metrics::loc(),
+        "loc_added_v2": crate::metrics::loc() as i64 - crate::metrics::V1_LOC,
     });
     let s = serde_json::to_string_pretty(&json).unwrap();
     println!("{s}");

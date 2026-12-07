@@ -1,0 +1,358 @@
+//! Panes view: machine sections side by side, each with a header and a split tree.
+//!
+//! The tree is laid out by GPUI's flexbox: every node is a flex item with
+//! `flex-basis: 0` and an animated `flex-grow`, as in the mockup. What GPUI
+//! cannot do is animate a *rect*: zoom needs the pane's slot rect, so every
+//! pane records its bounds during prepaint (`rec`) and the zoomed pane is drawn
+//! absolutely on top of its area, from last frame's slot rect to the area rect.
+
+use crate::motion::lerp;
+use crate::panes::{Kind, Node, NodeT, PaneId};
+use crate::shell::{BKey, DvDrag, Shell};
+use crate::theme::*;
+use crate::widgets::rec;
+use gpui::{AnyElement, Bounds, Context, FontWeight, MouseButton, MouseDownEvent, Pixels, SharedString, div, prelude::*, px};
+use web_time::Instant;
+
+pub fn find_node(n: &mut Node, id: u32) -> Option<&mut Node> {
+    if n.id == id {
+        return Some(n);
+    }
+    if let NodeT::Split { kids, .. } = &mut n.t {
+        for k in kids {
+            if let Some(x) = find_node(k, id) {
+                return Some(x);
+            }
+        }
+    }
+    None
+}
+
+/// Per-frame values needed while walking one section's tree.
+struct Ctx {
+    now: Instant,
+    sec: usize,
+    zoom_pane: Option<PaneId>,
+    others: f32,
+}
+
+impl Shell {
+    pub(crate) fn render_panes(&self, now: Instant, _animating: &mut bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut row = div().size_full().flex().flex_row().gap(px(10.));
+        for i in 0..self.panes.sections.len() {
+            row = row.child(self.render_section(i, now, cx));
+        }
+        row.child(
+            div()
+                .id("addsec")
+                .flex_none()
+                .w(px(36.))
+                .mt(px(34.))
+                .rounded(px(12.))
+                .border_1()
+                .border_dashed()
+                .border_color(c(LINE))
+                .flex()
+                .items_center()
+                .justify_center()
+                .hover(|s| s.bg(ca(FG, 0.06)))
+                .child(icon(Icon::Plus, 16., c(MUTE))),
+        )
+    }
+
+    fn render_section(&self, i: usize, now: Instant, cx: &mut Context<Self>) -> AnyElement {
+        let s = &self.panes.sections[i];
+        let m = &self.machines[s.machine];
+        let hide = s.hide.get(now).clamp(0.0, 1.0);
+        let zoom = self.panes.zoom.as_ref().filter(|z| self.panes.section_of(z.pane) == Some(i));
+        let x = Ctx { now, sec: i, zoom_pane: zoom.map(|z| z.pane), others: zoom.map(|z| z.others.get(now)).unwrap_or(1.0) };
+        let sid = s.id;
+        let head = div()
+            .h(px(34.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .px(px(4.))
+            .whitespace_nowrap()
+            .overflow_hidden()
+            .child(
+                div()
+                    .id(SharedString::from(format!("chip-{sid}")))
+                    .relative()
+                    .h(px(28.))
+                    .pl(px(8.))
+                    .pr(px(10.))
+                    .rounded(px(8.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .hover(|s| s.bg(ca(FG, 0.08)))
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |s, _, _, cx| {
+                            s.menu = if s.menu == Some(i) { None } else { Some(i) };
+                            cx.notify();
+                        }),
+                    )
+                    .child(icon(m.icon, 16., c(FG)))
+                    .child(m.name)
+                    .child(div().size(px(13.)).rounded(px(7.)).bg(ca(OK, 0.18)).flex().items_center().justify_center().child(div().size(px(7.)).rounded(px(4.)).bg(c(OK))))
+                    .child(icon(Icon::Chev, 12., c(MUTE)))
+                    .child(rec(&self.bounds, BKey::Chip(sid))),
+            )
+            .child(div().font_family(MONO).text_size(px(12.)).text_color(c(MUTE)).font_features(tnum()).child(m.head()));
+        let mut area = div()
+            .flex_1()
+            .min_h(px(0.))
+            .relative()
+            .flex()
+            .opacity(s.area_op.get(now))
+            .child(rec(&self.bounds, BKey::Area(sid)))
+            .child(self.render_node(&s.root, &x, true, cx));
+        if let Some(z) = zoom {
+            let b = self.bounds.borrow();
+            let (slot, ar) = (b.get(&BKey::Slot(z.pane)).copied(), b.get(&BKey::Area(sid)).copied());
+            drop(b);
+            if let Some(ar) = ar {
+                let slot = slot.unwrap_or(ar);
+                let t = z.rect.get(now);
+                let rel = |v: Pixels, o: Pixels| f32::from(v - o);
+                let (x0, y0) = (rel(slot.origin.x, ar.origin.x), rel(slot.origin.y, ar.origin.y));
+                let (w0, h0) = (f32::from(slot.size.width), f32::from(slot.size.height));
+                let (w1, h1) = (f32::from(ar.size.width), f32::from(ar.size.height));
+                let pane = self
+                    .render_pane(z.pane, &x, cx)
+                    .absolute()
+                    .left(px(lerp(x0, 0.0, t)))
+                    .top(px(lerp(y0, 0.0, t)))
+                    .w(px(lerp(w0, w1, t)))
+                    .h(px(lerp(h0, h1, t)));
+                area = area.child(pane);
+            }
+        }
+        div()
+            .flex()
+            .flex_col()
+            .flex_basis(px(0.))
+            .flex_grow((s.grow * (1.0 - hide)).max(0.0001))
+            .flex_shrink_1()
+            .min_w(px(0.))
+            .mr(px(-10. * hide))
+            .opacity(1.0 - hide)
+            .overflow_hidden()
+            .child(head)
+            .child(area)
+            .into_any_element()
+    }
+
+    fn render_node(&self, n: &Node, x: &Ctx, root: bool, cx: &mut Context<Self>) -> AnyElement {
+        let g = if root { 1.0 } else { n.grow.get(x.now).max(0.0001) };
+        match &n.t {
+            NodeT::Leaf(p) => {
+                let el = if x.zoom_pane == Some(*p) {
+                    // the slot stays in the tree (empty) while the pane flies above
+                    div().into_any_element()
+                } else {
+                    self.render_pane(*p, x, cx).into_any_element()
+                };
+                div()
+                    .flex()
+                    .flex_basis(px(0.))
+                    .flex_grow(g)
+                    .flex_shrink_1()
+                    .min_w(px(0.))
+                    .min_h(px(0.))
+                    .child(el)
+                    .child(rec(&self.bounds, BKey::Node(n.id)))
+                    .child(rec(&self.bounds, BKey::Slot(*p)))
+                    .relative()
+                    .into_any_element()
+            }
+            NodeT::Split { dir, kids, dv } => {
+                let row = *dir == crate::panes::Dir::Row;
+                let dvw = dv.get(x.now).max(0.0);
+                let (sec, nid) = (x.sec, n.id);
+                let (k0, k1) = (kids[0].id, kids[1].id);
+                let gname = SharedString::from(format!("dv{nid}"));
+                let divider = div()
+                    .id(SharedString::from(format!("dv-{nid}")))
+                    .flex_none()
+                    .when(row, |d| d.w(px(dvw)).cursor_col_resize())
+                    .when(!row, |d| d.h(px(dvw)).cursor_row_resize())
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .group(gname.clone())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |s, ev: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            let b = s.bounds.borrow();
+                            let (Some(a), Some(bb)) = (b.get(&BKey::Node(k0)).copied(), b.get(&BKey::Node(k1)).copied()) else { return };
+                            drop(b);
+                            let sz = |r: Bounds<Pixels>| if row { f32::from(r.size.width) } else { f32::from(r.size.height) };
+                            let sum = s.panes.sections.get_mut(sec).and_then(|sc| find_node(&mut sc.root, nid)).map(|n| match &n.t {
+                                NodeT::Split { kids, .. } => kids[0].grow.target() + kids[1].grow.target(),
+                                _ => 2.0,
+                            });
+                            s.dv_drag = Some(DvDrag {
+                                sec,
+                                node: nid,
+                                row,
+                                start: if row { f32::from(ev.position.x) } else { f32::from(ev.position.y) },
+                                sa: sz(a),
+                                tot: sz(a) + sz(bb),
+                                sum: sum.unwrap_or(2.0),
+                            });
+                            s.input();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .when(row, |d| d.w(px(2.)).h(px(28.)))
+                            .when(!row, |d| d.h(px(2.)).w(px(28.)))
+                            .rounded(px(1.))
+                            .group_hover(gname, |s| s.bg(c(LINE))),
+                    );
+                div()
+                    .relative()
+                    .flex()
+                    .when(row, |d| d.flex_row())
+                    .when(!row, |d| d.flex_col())
+                    .flex_basis(px(0.))
+                    .flex_grow(g)
+                    .flex_shrink_1()
+                    .min_w(px(0.))
+                    .min_h(px(0.))
+                    .overflow_hidden()
+                    .child(self.render_node(&kids[0], x, false, cx))
+                    .child(divider)
+                    .child(self.render_node(&kids[1], x, false, cx))
+                    .child(rec(&self.bounds, BKey::Node(n.id)))
+                    .into_any_element()
+            }
+        }
+    }
+
+    fn render_pane(&self, id: PaneId, x: &Ctx, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let now = x.now;
+        let p = &self.panes.panes[&id];
+        let f = p.focus.get(now).clamp(0.0, 1.0);
+        let st = p.stag.get(now);
+        let others = if x.zoom_pane.is_some() && x.zoom_pane != Some(id) { x.others } else { 1.0 };
+        let op = (p.fade.get(now) * st.clamp(0.0, 1.0) * others).clamp(0.0, 1.0);
+        // Fake the 0.97 close scale: GPUI has no transforms on divs, so shrink the box with margins.
+        let slot = self.bounds.borrow().get(&BKey::Slot(id)).copied();
+        let sc = p.scale.get(now);
+        let (mx, my) = slot.map(|b| (f32::from(b.size.width) * (1.0 - sc) / 2.0, f32::from(b.size.height) * (1.0 - sc) / 2.0)).unwrap_or((0.0, 0.0));
+        let dim = lerp(0.5, 1.0, f);
+        let gname = SharedString::from(format!("pane{id}"));
+        let title = crate::panes::title(p.kind, self.panes.sel);
+        let kind_icon = match p.kind {
+            Kind::Health => Icon::Gauge,
+            Kind::Btop | Kind::Term => Icon::Term,
+            Kind::Runs => Icon::List,
+            Kind::Chart => Icon::Chart,
+        };
+        let tool = |key: &'static str, ic: Icon, cx: &mut Context<Self>| {
+            div()
+                .id(SharedString::from(format!("{key}-{id}")))
+                .relative()
+                .w(px(24.))
+                .h(px(22.))
+                .rounded(px(6.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(c(MUTE))
+                .hover(|s| s.bg(ca(FG, 0.08)).text_color(c(FG)))
+                .cursor_pointer()
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    s.motion();
+                    s.panes.set_focus(id, Instant::now());
+                    let now = Instant::now();
+                    match key {
+                        "btop" | "health" => s.toggle_btop(id),
+                        "sr" => {
+                            let k = if s.panes.panes.get(&id).is_some_and(|p| p.kind == Kind::Health) { Kind::Runs } else { Kind::Chart };
+                            s.panes.split(id, crate::panes::Dir::Row, k, now);
+                        }
+                        "sd" => {
+                            s.panes.split(id, crate::panes::Dir::Col, Kind::Term, now);
+                        }
+                        "z" => s.panes.toggle_zoom(now),
+                        "c" => s.close(id, cx),
+                        _ => {}
+                    }
+                    cx.notify();
+                }))
+                .child(icon(ic, 14., ca(MUTE, 1.0)))
+                .child(rec(&self.hits, format!("{key}-{id}")))
+        };
+        let mut tools = div().ml_auto().flex().gap(px(1.)).opacity(0.).group_hover(gname.clone(), |s| s.opacity(1.));
+        match p.kind {
+            Kind::Health => tools = tools.child(tool("btop", Icon::Term, cx)),
+            Kind::Btop => tools = tools.child(tool("health", Icon::Gauge, cx)),
+            _ => {}
+        }
+        tools = tools.child(tool("sr", Icon::Cols, cx)).child(tool("sd", Icon::Rows, cx)).child(tool("z", Icon::Max, cx)).child(tool("c", Icon::X, cx));
+        let bar = div()
+            .h(px(32.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .pl(px(12.))
+            .pr(px(6.))
+            .text_size(px(12.))
+            .font_weight(FontWeight::MEDIUM)
+            .whitespace_nowrap()
+            .opacity(dim)
+            .text_color(mix(MUTE, FG, f))
+            .child(icon(kind_icon, 14., mix(MUTE, FG, f)))
+            .child(div().overflow_hidden().text_ellipsis().child(title))
+            .child(tools);
+        let body = div()
+            .flex_1()
+            .min_h(px(0.))
+            .relative()
+            .overflow_hidden()
+            .opacity(dim * p.body.get(now).clamp(0.0, 1.0))
+            .child(rec(&self.bounds, BKey::Body(id)))
+            .child(self.render_kind(id, f > 0.5, cx));
+        div()
+            .id(SharedString::from(format!("pane-{id}")))
+            .group(gname)
+            .relative()
+            .flex_1()
+            .min_w(px(0.))
+            .flex()
+            .flex_col()
+            .mx(px(mx))
+            .my(px(my))
+            .top(px(10. * (1.0 - st)))
+            .opacity(op)
+            .rounded(px(12.))
+            .bg(mix(BG, PANE, 0.7 + 0.3 * f))
+            .border_1()
+            .border_color(c(LINE))
+            .overflow_hidden()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |s, _: &MouseDownEvent, _, cx| {
+                    if s.panes.focus != id {
+                        s.motion();
+                        s.panes.set_focus(id, Instant::now());
+                        cx.notify();
+                    }
+                }),
+            )
+            .child(bar)
+            .child(body)
+            // focus edge: 1.5 px on the outer edge, crossfaded with the focus
+            .child(div().absolute().top_0().left_0().size_full().rounded(px(12.)).border(px(1.5)).border_color(ca(FOCUS, f)))
+    }
+}

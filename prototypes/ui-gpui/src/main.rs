@@ -4,10 +4,19 @@
 
 mod bench;
 mod board;
+mod btop;
 mod chart;
+mod data;
+mod kinds;
 mod metrics;
 mod motion;
+mod panes;
 mod shell;
+mod theme;
+mod view_board;
+mod view_chart;
+mod view_panes;
+mod widgets;
 #[cfg(feature = "shot")]
 mod shot;
 
@@ -146,7 +155,7 @@ fn main() {
 
     let t = web_time::Instant::now();
     let series = Arc::new(chart::Series::generate());
-    eprintln!("generated {} points (2 arms x 5 seeds, prefix sums) in {:.0} ms", chart::POINTS, t.elapsed().as_secs_f64() * 1000.0);
+    eprintln!("generated {} points (3 arms x 5 seeds, prefix sums) in {:.0} ms", chart::POINTS, t.elapsed().as_secs_f64() * 1000.0);
 
     #[cfg(feature = "shot")]
     if let Some(out) = a.bench_headless.clone() {
@@ -177,7 +186,7 @@ fn run_app(app: gpui::Application, series: Arc<chart::Series>, a: &Args) {
     let metrics = Rc::new(RefCell::new(metrics::Metrics::default()));
     let bench = a.bench.clone();
     let (w, h) = (a.width, a.height);
-    app.run(move |cx: &mut App| {
+    app.with_assets(theme::Assets).run(move |cx: &mut App| {
         load_fonts(cx);
         let bounds = Bounds::centered(None, size(px(w), px(h)), cx);
         let opts = WindowOptions {

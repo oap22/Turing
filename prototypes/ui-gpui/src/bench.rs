@@ -54,7 +54,10 @@ fn set_phase(this: &WeakEntity<Shell>, cx: &mut AsyncWindowContext, p: u8) {
 }
 
 async fn pan_phase(this: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) {
-    let b = this.update(cx, |s, _| s.chart_bounds.get()).unwrap();
+    let Some(b) = this.update(cx, |s, _| s.chart_bounds()).ok().flatten() else {
+        eprintln!("bench: no chart pane");
+        return;
+    };
     let cy = b.origin.y + b.size.height / 2.0;
     let cx0 = f32::from(b.origin.x + b.size.width / 2.0);
     // 300 px/s, back and forth over 375 px so the pointer stays inside the window.
@@ -91,6 +94,13 @@ async fn pan_phase(this: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) {
 pub fn start(out: PathBuf, platform: String, window: &mut Window, cx: &mut Context<Shell>) {
     cx.spawn_in(window, async move |this, cx| {
         sleep(cx, Duration::from_millis(300)).await; // first frames, font atlas warm-up
+        // v2's initial layout has no Chart pane: split one in (Runs' "split right" tool) so phase 2 can pan it.
+        this.update(cx, |s, cx| {
+            s.ensure_chart();
+            cx.notify();
+        })
+        .ok();
+        sleep(cx, Duration::from_millis(500)).await;
         // 1. idle 2 s
         set_phase(&this, cx, 1);
         sleep(cx, Duration::from_secs(2)).await;
@@ -101,7 +111,7 @@ pub fn start(out: PathBuf, platform: String, window: &mut Window, cx: &mut Conte
         sleep(cx, Duration::from_millis(200)).await;
         // 3. agents: approve one, delete one, wait 1.5 s
         set_phase(&this, cx, 3);
-        key(cx, "ctrl-2", None);
+        key(cx, VIEW_AGENTS, None);
         sleep(cx, Duration::from_millis(400)).await;
         let ok = this.update(cx, |s, _| s.hits.borrow().get("ok-gh").copied()).ok().flatten();
         if let Some(b) = ok {
@@ -132,6 +142,11 @@ pub fn start(out: PathBuf, platform: String, window: &mut Window, cx: &mut Conte
             key(cx, spec, Some(ch));
         }
         sleep(cx, Duration::from_millis(400)).await;
+        key(cx, "escape", None);
+        // 5. v2 animation script, twice
+        for _ in 0..2 {
+            run_steps(&this, cx, &anim_steps()).await;
+        }
         set_phase(&this, cx, 9);
         let json = this
             .update(cx, |s, _| metrics::bench_json(&s.metrics.borrow(), &platform, &s.backend, &s.adapter, idle_rss))
@@ -142,6 +157,132 @@ pub fn start(out: PathBuf, platform: String, window: &mut Window, cx: &mut Conte
             eprintln!("bench: cannot write {}: {e}", out.display());
         }
         cx.update(|_, app| app.quit()).ok();
+    })
+    .detach();
+}
+
+#[cfg(target_os = "macos")]
+pub const VIEW_PANES: &str = "cmd-1";
+#[cfg(target_os = "macos")]
+pub const VIEW_AGENTS: &str = "cmd-2";
+#[cfg(not(target_os = "macos"))]
+pub const VIEW_PANES: &str = "alt-1";
+#[cfg(not(target_os = "macos"))]
+pub const VIEW_AGENTS: &str = "alt-2";
+
+/// One step of the v2 animation script (SPEC-v2.md section 4).
+#[derive(Clone, Copy, Debug)]
+pub enum Step {
+    Key(&'static str),
+    /// click a pane tool ("btop" / "health") on a Health or btop pane
+    Tool(&'static str),
+    Wait(u64),
+    ResetPanes,
+    Phase(u8),
+}
+
+/// split right, split down, focus moves x4, zoom, unzoom, close x2, undo close, Health→btop,
+/// btop→Health, machine bar cthulhu, then All, Panes→Agents→Panes (with the stagger).
+pub fn anim_steps() -> Vec<Step> {
+    use Step::*;
+    vec![
+        ResetPanes,
+        Wait(400),
+        Phase(metrics::ANIM_PHASE),
+        Key("ctrl-d"),
+        Wait(400),
+        Key("ctrl-shift-d"),
+        Wait(400),
+        Key("ctrl-left"),
+        Wait(250),
+        Key("ctrl-up"),
+        Wait(250),
+        Key("ctrl-right"),
+        Wait(250),
+        Key("ctrl-down"),
+        Wait(250),
+        Key("ctrl-shift-enter"),
+        Wait(400),
+        Key("escape"),
+        Wait(400),
+        Key("ctrl-w"),
+        Wait(450),
+        Key("ctrl-w"),
+        Wait(450),
+        Key("ctrl-shift-t"),
+        Wait(400),
+        Tool("btop"),
+        Wait(500),
+        Tool("health"),
+        Wait(500),
+        Key("ctrl-2"),
+        Wait(400),
+        Key("ctrl-1"),
+        Wait(400),
+        Key(VIEW_AGENTS),
+        Wait(450),
+        Key(VIEW_PANES),
+        Wait(1200),
+        Phase(11),
+    ]
+}
+
+/// Where to click for a `Tool` step: prefer cthulhu's Health/btop pane, else any.
+pub fn tool_bounds(s: &Shell, tool: &str) -> Option<gpui::Bounds<gpui::Pixels>> {
+    use crate::panes::Kind;
+    let want = if tool == "btop" { Kind::Health } else { Kind::Btop };
+    let vis = s.panes.visible();
+    let mut ids: Vec<_> = s.panes.panes.values().filter(|p| p.kind == want && vis.contains(&p.id)).map(|p| (p.machine, p.id)).collect();
+    ids.sort();
+    let id = ids.first()?.1;
+    s.hits.borrow().get(&format!("{tool}-{id}")).copied()
+}
+
+pub async fn run_steps(this: &WeakEntity<Shell>, cx: &mut AsyncWindowContext, steps: &[Step]) {
+    for st in steps {
+        match *st {
+            Step::Key(k) => key(cx, k, None),
+            Step::Wait(ms) => sleep(cx, Duration::from_millis(ms)).await,
+            Step::Phase(p) => set_phase(this, cx, p),
+            Step::ResetPanes => {
+                this.update(cx, |s, cx| {
+                    s.reset_panes();
+                    s.set_view(ViewKind::Panes);
+                    s.panes.focus_machine(0, Instant::now());
+                    cx.notify();
+                })
+                .ok();
+            }
+            Step::Tool(t) => {
+                let b = this.update(cx, |s, _| tool_bounds(s, t)).ok().flatten();
+                match b {
+                    Some(b) => click(cx, b.center()).await,
+                    None => eprintln!("bench: tool {t} not found"),
+                }
+            }
+        }
+    }
+}
+
+/// Palette action "Run animation benchmark": the anim script once, result in a notice.
+pub fn start_anim_only(window: &mut Window, cx: &mut Context<Shell>) {
+    cx.spawn_in(window, async move |this, cx| {
+        sleep(cx, Duration::from_millis(200)).await;
+        let mut steps = anim_steps();
+        steps.retain(|s| !matches!(s, Step::Phase(_)));
+        set_phase(&this, cx, 12);
+        run_steps(&this, cx, &steps).await;
+        this.update(cx, |s, cx| {
+            let j = metrics::anim_json(&s.metrics.borrow(), 12);
+            s.metrics.borrow_mut().phase = 0;
+            let text = format!(
+                "Anim bench: {} frames · p50 {} ms · p99 {} ms · dropped {} · first motion p50 {} ms",
+                j["frames"], j["frame_ms_p50"], j["frame_ms_p99"], j["dropped"], j["input_to_first_motion_ms_p50"]
+            );
+            s.notify_text(text, None, Duration::from_secs(8), cx);
+            cx.notify();
+        })
+        .ok();
     })
     .detach();
 }
@@ -163,12 +304,7 @@ pub fn start_pan_only(window: &mut Window, cx: &mut Context<Shell>) {
             let p50 = metrics::pct(&mut v, 50.0);
             let p99 = metrics::pct(&mut v, 99.0);
             drop(m);
-            s.notice = Some(crate::shell::Notice {
-                text: format!("Pan bench: {n} frames · frame p50 {p50:.2} ms · p99 {p99:.2} ms"),
-                undo: None,
-                start: Instant::now(),
-                dur: Duration::from_secs(6),
-            });
+            s.notify_text(format!("Pan bench: {n} frames · frame p50 {p50:.2} ms · p99 {p99:.2} ms"), None, Duration::from_secs(6), cx);
             cx.notify();
         })
         .ok();

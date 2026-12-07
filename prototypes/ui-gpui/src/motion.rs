@@ -96,7 +96,70 @@ pub const T_FOCUS: Duration = Duration::from_millis(120);
 pub const T_PAL: Duration = Duration::from_millis(100);
 pub const T_FAST: Duration = Duration::from_millis(160);
 pub const T_EXPAND: Duration = Duration::from_millis(480);
+pub const T_SPLIT: Duration = Duration::from_millis(160);
+pub const T_CLOSE: Duration = Duration::from_millis(130);
+pub const T_ZOOM: Duration = Duration::from_millis(180);
+pub const T_VIEW: Duration = Duration::from_millis(220);
+pub const T_IN: Duration = Duration::from_millis(520);
+pub const T_STAG: Duration = Duration::from_millis(55);
 
 pub fn progress(start: Instant, now: Instant, d: Duration) -> f32 {
     (now.saturating_duration_since(start).as_secs_f32() / d.as_secs_f32()).clamp(0.0, 1.0)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Ease {
+    /// the mockup's "natural" spring (z = 0.88, w = 10)
+    Spring,
+    Linear,
+}
+
+/// One animated number. `to()` retargets from wherever the value is *now*, so every
+/// animation is interruptible: a new one continues from the current value (position
+/// is continuous; velocity is not carried over).
+#[derive(Clone, Copy, Debug)]
+pub struct Anim {
+    from: f32,
+    to: f32,
+    start: Instant,
+    dur: Duration,
+    ease: Ease,
+}
+
+impl Anim {
+    pub fn new(v: f32) -> Self {
+        Self { from: v, to: v, start: Instant::now(), dur: Duration::ZERO, ease: Ease::Linear }
+    }
+    /// Value at `now`. A start time in the future holds the `from` value (used for stagger delays).
+    pub fn get(&self, now: Instant) -> f32 {
+        if self.dur.is_zero() {
+            return self.to;
+        }
+        let p = progress(self.start, now, self.dur);
+        let e = match self.ease {
+            Ease::Spring => ease(p),
+            Ease::Linear => p,
+        };
+        lerp(self.from, self.to, e)
+    }
+    pub fn to(&mut self, target: f32, now: Instant, dur: Duration, e: Ease) {
+        self.from = self.get(now);
+        self.to = target;
+        self.start = now;
+        self.dur = dur;
+        self.ease = e;
+    }
+    /// Start a new animation `from -> to` at `start` (which may be in the future).
+    pub fn run(&mut self, from: f32, to: f32, start: Instant, dur: Duration, e: Ease) {
+        *self = Self { from, to, start, dur, ease: e };
+    }
+    pub fn set(&mut self, v: f32) {
+        *self = Self::new(v);
+    }
+    pub fn target(&self) -> f32 {
+        self.to
+    }
+    pub fn active(&self, now: Instant) -> bool {
+        !self.dur.is_zero() && now.saturating_duration_since(self.start) < self.dur
+    }
 }

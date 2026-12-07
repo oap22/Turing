@@ -1,15 +1,19 @@
-//! Loss curves in the mockup's style: two arms (control, carry2x) x 5 seeds x 1M steps = 10,000,000 points.
+//! Loss curves in the mockup's style: control and carry2x x 5 seeds x 1M steps = 10,000,000 points,
+//! plus carry4x (effect .012), which is still running at 75 % like in the mockup (750k steps x 5 seeds).
+//! The chart compares control with whichever arm Runs selected, so it draws 10M (or 8.75M) points.
 //! Each series is stored as an f64 prefix sum, so the mean of any step range is O(1).
 //! Per pixel column we take each seed's mean over the column, then draw the band (min..max across
 //! seeds) and the line (mean across seeds), like `drawChart` in docs/design/mockups/shell.html.
 
-pub const ARMS: [&str; 2] = ["control", "carry2x"];
+pub const ARMS: [&str; 3] = ["control", "carry2x", "carry4x"];
 pub const SEEDS: usize = 5;
 /// Steps per series.
 pub const N: usize = 1_000_000;
+/// Steps done per arm (carry4x is 150/200 done in the mockup).
+pub const LEN: [usize; 3] = [N, N, N * 3 / 4];
 /// Total points held in memory.
-pub const POINTS: usize = ARMS.len() * SEEDS * N;
-const EFF: [f64; 2] = [0.0, 0.034];
+pub const POINTS: usize = (LEN[0] + LEN[1] + LEN[2]) * SEEDS;
+const EFF: [f64; 3] = [0.0, 0.034, 0.012];
 
 pub struct Series {
     /// pre[arm][seed][i] = sum of y[0..i]
@@ -35,6 +39,7 @@ impl Series {
         const K: usize = 5000;
         let mut pre = Vec::new();
         for (a, eff) in EFF.iter().enumerate() {
+            let n = LEN[a];
             let mut arm = Vec::new();
             for seed in 0..SEEDS {
                 let o = r.next() * 0.016;
@@ -42,10 +47,10 @@ impl Series {
                 let mut w = 0.0;
                 let coarse: Vec<f64> = (0..knots).map(|_| { w = w * 0.9 + r.next() * 0.012; w }).collect();
                 let mut fine = 0.0;
-                let mut p = Vec::with_capacity(N + 1);
+                let mut p = Vec::with_capacity(n + 1);
                 let mut acc = 0.0f64;
                 p.push(0.0);
-                for i in 0..N {
+                for i in 0..n {
                     let t = i as f64 / K as f64; // mockup step units, 0..200
                     let k = i / K;
                     let f = (i % K) as f64 / K as f64;
@@ -59,7 +64,6 @@ impl Series {
                     acc += v;
                     p.push(acc);
                 }
-                let _ = a;
                 arm.push(p);
             }
             pre.push(arm);
@@ -67,18 +71,25 @@ impl Series {
         Self { pre }
     }
 
-    /// Mean of arm/seed over steps [a, b).
+    /// Mean of arm/seed over steps [a, b) (clamped to the steps that exist).
     pub fn mean(&self, arm: usize, seed: usize, a: usize, b: usize) -> f32 {
-        let (a, b) = (a.min(N - 1), b.min(N).max(a.min(N - 1) + 1));
+        let n = LEN[arm];
+        let (a, b) = (a.min(n - 1), b.min(n).max(a.min(n - 1) + 1));
         let p = &self.pre[arm][seed];
         ((p[b] - p[a]) / (b - a) as f64) as f32
     }
+
+    /// The run's score as in the mockup: mean of its last 10 mockup steps (50k of ours).
+    pub fn score(&self, arm: usize, seed: usize) -> f32 {
+        let n = LEN[arm];
+        self.mean(arm, seed, n - 50_000, n)
+    }
 }
 
-/// One pixel column: per arm (band low, band high, mean line).
+/// One pixel column: per shown arm (band low, band high, mean line). `None` past the arm's last step.
 #[derive(Clone, Copy, Default)]
 pub struct Col {
-    pub arm: [(f32, f32, f32); 2],
+    pub arm: [Option<(f32, f32, f32)>; 2],
 }
 
 /// Visible x range in steps.
@@ -122,8 +133,8 @@ impl View {
     }
 }
 
-/// Per-pixel-column band and mean for both arms. Returns the y range covered.
-pub fn decimate(s: &Series, v: View, cols: usize, out: &mut Vec<Col>) -> (f32, f32) {
+/// Per-pixel-column band and mean for the two shown arms (`arms`, e.g. [0, 2]). Returns the y range covered.
+pub fn decimate(s: &Series, v: View, cols: usize, arms: [usize; 2], out: &mut Vec<Col>) -> (f32, f32) {
     out.clear();
     let (mut lo, mut hi) = (f32::MAX, f32::MIN);
     let per = v.span() / cols as f64;
@@ -131,7 +142,10 @@ pub fn decimate(s: &Series, v: View, cols: usize, out: &mut Vec<Col>) -> (f32, f
         let a = (v.x0 + c as f64 * per).floor() as usize;
         let b = ((v.x0 + (c + 1) as f64 * per).floor() as usize).max(a + 1);
         let mut col = Col::default();
-        for arm in 0..ARMS.len() {
+        for (k, &arm) in arms.iter().enumerate() {
+            if a >= LEN[arm] {
+                continue;
+            }
             let (mut mn, mut mx, mut sum) = (f32::MAX, f32::MIN, 0.0f32);
             for seed in 0..SEEDS {
                 let m = s.mean(arm, seed, a, b);
@@ -141,7 +155,7 @@ pub fn decimate(s: &Series, v: View, cols: usize, out: &mut Vec<Col>) -> (f32, f
             }
             lo = lo.min(mn);
             hi = hi.max(mx);
-            col.arm[arm] = (mn, mx, sum / SEEDS as f32);
+            col.arm[k] = Some((mn, mx, sum / SEEDS as f32));
         }
         out.push(col);
     }
@@ -186,5 +200,12 @@ mod tests {
         let s = Series::generate();
         let m = |arm| (0..SEEDS).map(|k| s.mean(arm, k, N - 50_000, N)).sum::<f32>() / SEEDS as f32;
         assert!(m(1) > m(0));
+    }
+    #[test]
+    fn carry4x_stops_at_its_length() {
+        let s = Series::generate();
+        let mut out = vec![];
+        decimate(&s, View::default(), 100, [0, 2], &mut out);
+        assert!(out[50].arm[1].is_some() && out[80].arm[1].is_none() && out[99].arm[0].is_some());
     }
 }
