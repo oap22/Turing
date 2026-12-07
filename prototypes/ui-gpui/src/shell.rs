@@ -202,6 +202,31 @@ impl Shell {
             }
         })
         .detach();
+        // BRD-07: the working dots step every 320 ms (repaint only while the board is visible)
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(Duration::from_millis(320)).await;
+            let ok = this
+                .update(cx, |s, cx| {
+                    s.board.dot_step = s.board.dot_step.wrapping_add(1);
+                    if s.view == ViewKind::Agents && !crate::motion::motion_off() {
+                        cx.notify();
+                    }
+                })
+                .is_ok();
+            if !ok {
+                break;
+            }
+        })
+        .detach();
+        // BRD-21: a new question arrives every 14 s while fewer than 4 need you
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(Duration::from_secs(14)).await;
+            let ok = this.update(cx, |s, cx| s.incoming_tick(cx)).is_ok();
+            if !ok {
+                break;
+            }
+        })
+        .detach();
         let mut rnd = Rnd(7);
         let net = (0..NAMES.len())
             .map(|_| (0..240).map(|i| 4.0 + 3.0 * (i as f32 / 7.0).sin() + rnd.next() * 2.0).collect())
@@ -309,6 +334,10 @@ impl Shell {
         if v == ViewKind::Panes {
             self.panes.stagger(now);
         }
+        if v == ViewKind::Agents {
+            // BRD-04: cards fade up as the board renders
+            self.board.enter_at = now;
+        }
     }
 
     // ---- pane actions (keys, tools, palette) ----
@@ -355,7 +384,13 @@ impl Shell {
         self.panes.morph(id, to, Instant::now());
     }
     pub fn focus_machine(&mut self, k: usize) {
-        self.panes.focus_machine(k, Instant::now());
+        let now = Instant::now();
+        self.panes.focus_machine(k, now);
+        // BRD-24: the board filters to that machine, with a FLIP
+        let f = if k == 0 { None } else { self.machines.get(k - 1).map(|m| m.name) };
+        if self.board.filter != f {
+            self.board.flip(now, None, |b| b.filter = f);
+        }
     }
     pub fn focus_dir(&mut self, dx: f32, dy: f32) {
         let b = self.bounds.borrow().clone();
@@ -403,14 +438,16 @@ impl Shell {
     }
 
     // ---- board actions ----
-    pub fn approve(&mut self, id: &'static str, cx: &mut Context<Self>) {
+    /// BRD-12: both buttons disable, the clicked one reads "✓ Approved" / "✓ Denied", then after
+    /// fast + 180 ms the card FLIPs to the top of Working.
+    pub fn answer_gate(&mut self, id: &'static str, yes: bool, cx: &mut Context<Self>) {
         let Some(card) = self.board.cards.iter_mut().find(|c| c.id == id) else { return };
-        if card.approved || card.gate.is_none() {
+        if card.answered.is_some() || card.gate.is_none() {
             return;
         }
-        card.approved = true;
+        card.answered = Some(yes);
+        card.approved = yes;
         cx.notify();
-        // Mockup: the button shows "Approved" for fast+180 ms, then the card flies.
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(crate::motion::dur(T_FAST + Duration::from_millis(180))).await;
             this.update(cx, |s, cx| {
@@ -419,31 +456,112 @@ impl Shell {
                     if let Some(i) = b.cards.iter().position(|c| c.id == id) {
                         let mut c = b.cards.remove(i);
                         c.gate = None;
+                        c.answered = None;
                         c.col = Col::Working;
-                        c.state = "Approved · agent is on it".into();
+                        c.state = if yes { "Approved · agent is on it".into() } else { "Denied · agent will propose another plan".into() };
                         b.cards.insert(0, c);
                     }
                 });
-                s.notify_text("✓ Approved · loop.gate.approve".into(), None, Duration::from_secs(3), cx);
+                let w = if yes { "approve" } else { "deny" };
+                s.notice_api(Some(Icon::Check), if yes { "Approved".into() } else { "Denied".into() }, Some(format!("loop.gate.{w}")), None, cx);
                 cx.notify();
             })
             .ok();
         })
         .detach();
     }
+    pub fn approve(&mut self, id: &'static str, cx: &mut Context<Self>) {
+        self.answer_gate(id, true, cx);
+    }
 
-    pub fn deny(&mut self, id: &'static str, cx: &mut Context<Self>) {
+    pub fn incoming_tick(&mut self, cx: &mut Context<Self>) {
+        let needs = self.board.cards.iter().filter(|c| c.col == Col::Needs).count();
+        if needs >= 4 || self.board.drag.is_some() || self.ex.is_some() || self.board.incoming.is_empty() {
+            return;
+        }
+        let card = self.board.incoming.remove(0);
+        let q = card.q;
+        let id = card.id;
         let now = Instant::now();
-        self.board.flip(now, Some(id), |b| {
-            if let Some(i) = b.cards.iter().position(|c| c.id == id) {
-                let mut c = b.cards.remove(i);
-                c.gate = None;
-                c.col = Col::Working;
-                c.state = "Denied · agent will propose another plan".into();
-                b.cards.insert(0, c);
-            }
-        });
+        let at = self.board.cards.iter().position(|c| c.col == Col::Needs).unwrap_or(0);
+        self.board.cards.insert(at, card);
+        if let Some(r) = self.board.layout().into_iter().find(|(i, _)| self.board.cards[*i].id == id).map(|(_, r)| r) {
+            self.board.anims.insert(id, board::Anim { kind: board::AnimKind::Incoming, start: now, from: r });
+        }
+        self.notify_text(format!("Needs you · {}", trunc(q, 48)), None, Duration::from_millis(3200), cx);
         cx.notify();
+    }
+
+    /// BRD-15/16: pointer moves with a card pressed (drag after 5 px) and the drop.
+    pub fn board_pointer_move(&mut self, x: f32, y: f32) -> bool {
+        if let Some(id) = self.board.drag.as_ref().map(|d| d.id) {
+            self.board.drag.as_mut().unwrap().pos = (x, y);
+            let target = self.board.col_at(x, y);
+            let mut slot = 0;
+            if let Some(col) = target {
+                // the placeholder moves to the slot by card midpoints
+                let lay = {
+                    let b = &self.board;
+                    let mut ys = vec![];
+                    let mut yy = b.oy + board::HEAD;
+                    for c in b.cards.iter().filter(|c| c.col == col && c.id != id && b.shown(c)) {
+                        let h = board::card_height(b.lines(c.id), c.gate.is_some(), c.col);
+                        ys.push(yy + h / 2.0);
+                        yy += h + board::GAP;
+                    }
+                    ys
+                };
+                slot = lay.iter().take_while(|m| **m < y).count();
+            }
+            let d = self.board.drag.as_mut().unwrap();
+            d.target = target;
+            d.slot = slot;
+            return true;
+        }
+        if let Some((id, x0, y0)) = self.board.press {
+            if (x - x0).hypot(y - y0) > 5.0 && self.ex.is_none() {
+                let vis = self.board.visuals(Instant::now());
+                let Some(r) = vis.get(id).copied() else { return false };
+                let col = self.board.cards.iter().find(|c| c.id == id).map(|c| c.col);
+                self.board.drag = Some(board::Drag { id, grab: (x0 - r.x, y0 - r.y), pos: (x, y), w: r.w, h: r.h, target: col, slot: 0 });
+                self.board.press = None;
+                self.board.hovered = None;
+                self.board.anims.remove(id);
+                return self.board_pointer_move(x, y);
+            }
+        }
+        false
+    }
+    pub fn board_pointer_up(&mut self, cx: &mut Context<Self>) {
+        if self.board.drag.is_some() {
+            let now = Instant::now();
+            // the others settle into the new order with a FLIP; the dropped card glides (fast 160)
+            let before = self.board.visuals(now);
+            if let Some((id, prev, to)) = self.board.drop_drag(now) {
+                let after: Vec<(&'static str, board::Rect)> = self.board.layout().into_iter().map(|(i, r)| (self.board.cards[i].id, r)).collect();
+                for (cid, r1) in after {
+                    if cid == id {
+                        continue;
+                    }
+                    if let Some(r0) = before.get(cid) {
+                        if (r0.y - r1.y).abs() > 0.5 || (r0.x - r1.x).abs() > 0.5 {
+                            self.board.anims.insert(cid, board::Anim { kind: board::AnimKind::Slide, start: now, from: *r0 });
+                        }
+                    }
+                }
+                if to == Col::Settled && prev != Col::Settled {
+                    let q = self.board.cards.iter().find(|c| c.id == id).map(|c| c.q).unwrap_or("");
+                    self.notify_text(format!("Settled “{}”", trunc(q, 40)), Some(Undo::Settle(id, prev)), Duration::from_secs(4), cx);
+                }
+            }
+            cx.notify();
+            return;
+        }
+        if let Some((id, _, _)) = self.board.press.take() {
+            // BRD-18: a click without a drag opens the session
+            self.motion();
+            self.open_session(id, cx);
+        }
     }
 
     pub fn delete(&mut self, id: &'static str, window: &Window, cx: &mut Context<Self>) {
@@ -674,19 +792,31 @@ impl Render for Shell {
         self.tick_session(now);
         let mut animating = self.panes.tick(now) || self.ex.is_some();
 
-        // measure question line counts once (real font metrics)
-        if self.board.q_lines.is_empty() {
-            for card in &self.board.cards {
+        // board geometry (BRD-01) follows the views area; question line counts are measured with
+        // the real font at the current column width
+        {
+            let ins = self.view_insets(now, &mut animating);
+            let (vw, vh) = self.viewport;
+            self.board.ox = ins[0];
+            self.board.oy = 46. + ins[1];
+            self.board.w = vw - ins[0] - ins[2];
+            self.board.h = vh - 46. - ins[1] - ins[3];
+        }
+        let qw = self.board.col_w(0) - 2.0 * board::PAD_X;
+        if (qw - self.board.q_w).abs() > 1.0 || self.board.cards.iter().chain(self.board.incoming.iter()).any(|c| !self.board.q_lines.contains_key(c.id)) {
+            self.board.q_w = qw;
+            let all: Vec<(&'static str, &'static str)> = self.board.cards.iter().chain(self.board.incoming.iter()).map(|c| (c.id, c.q)).collect();
+            for (id, q) in all {
                 let run = gpui::TextRun {
-                    len: card.q.len(),
+                    len: q.len(),
                     font: gpui::Font { family: "Inter".into(), weight: FontWeight::MEDIUM, ..gpui::font("Inter") },
                     color: c(FG),
                     background_color: None,
                     underline: None,
                     strikethrough: None,
                 };
-                let w = window.text_system().shape_line(card.q.into(), px(13.5), &[run], None).width;
-                self.board.q_lines.insert(card.id, if f32::from(w) > board::Q_W - 2.0 { 2 } else { 1 });
+                let w = window.text_system().shape_line(q.into(), px(13.5), &[run], None).width;
+                self.board.q_lines.insert(id, if f32::from(w) > qw - 2.0 { 2 } else { 1 });
             }
         }
 
@@ -706,6 +836,11 @@ impl Render for Shell {
             .text_size(px(13.))
             .on_key_down(cx.listener(Self::on_key))
             .on_mouse_move(cx.listener(|s, ev: &MouseMoveEvent, _w, cx| {
+                if s.view == ViewKind::Agents && (s.board.press.is_some() || s.board.drag.is_some()) {
+                    if s.board_pointer_move(f32::from(ev.position.x), f32::from(ev.position.y)) {
+                        cx.notify();
+                    }
+                }
                 if let Some((pid, x0, v0)) = s.chart.drag {
                     let w = s.cache.borrow().get(&pid).map(|c| f32::from(c.plot.size.width)).unwrap_or(1.0);
                     let mut v = v0;
@@ -732,9 +867,12 @@ impl Render for Shell {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|s, _: &MouseUpEvent, _, _| {
+                cx.listener(|s, _: &MouseUpEvent, _, cx| {
                     s.chart.drag = None;
                     s.dv_drag = None;
+                    if s.board.press.is_some() || s.board.drag.is_some() {
+                        s.board_pointer_up(cx);
+                    }
                 }),
             )
             ;

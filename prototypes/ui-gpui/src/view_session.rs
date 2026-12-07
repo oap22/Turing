@@ -116,6 +116,9 @@ impl Shell {
         let Some(card) = self.board.cards.iter().find(|c| c.id == id).cloned() else { return };
         self.menu = None;
         self.board.hovered = None;
+        if let Some(c) = self.board.cards.iter_mut().find(|c| c.id == id) {
+            c.unread = false;
+        }
         let tab = self.session.as_ref().map(|s| s.tab).unwrap_or(0);
         self.session = Some(SessionUi {
             card: id,
@@ -367,7 +370,7 @@ impl Shell {
         let f = ex.from;
         let r = Rect { x: lerp(f.x, tg.x, t), y: lerp(f.y, tg.y, t), w: lerp(f.w, tg.w, t), h: lerp(f.h, tg.h, t) };
         // the card's own content at its own size (rect offset by the board container's 88/44)
-        let inner = self.card_el(&ex.card, ex.lines, Rect { x: 88.0, y: 44.0, w: f.w, h: f.h }, ex.clone.get(now).clamp(0.0, 1.0), 0.0, false, cx);
+        let inner = self.card_el(&ex.card, ex.lines, Rect { x: 0.0, y: 0.0, w: f.w, h: f.h }, ex.clone.get(now).clamp(0.0, 1.0), 0.0, false, cx);
         Some(
             div()
                 .absolute()
