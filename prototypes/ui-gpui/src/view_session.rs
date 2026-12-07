@@ -13,7 +13,7 @@
 //! - State and Batch panes, and the Ctrl+Y quick look (a floating Chart pane).
 
 use crate::board::{self, Rect};
-use crate::chart::{self, LEN, N, SEEDS, Series};
+use crate::chart::{self, len, N, SEEDS, Series};
 use crate::motion::{Anim, Ease, T_EXPAND, T_FAST, T_FLOAT, T_TAB, T_VIEW, lerp};
 use crate::panes::{Kind, WTABS};
 use crate::shell::{Shell, ViewKind};
@@ -74,7 +74,7 @@ pub fn stats(s: &Series, arm: usize) -> Stats {
     let sd = (d.iter().map(|x| (x - m).powi(2)).sum::<f32>() / (n - 1.0)).sqrt();
     let h = 2.776 * sd / n.sqrt();
     let (lo, hi) = (m - h, m + h);
-    let verdict = if LEN[arm] < N {
+    let verdict = if len(arm) < N {
         ("Running", RUN)
     } else if lo > 0.0 {
         ("Better", OK)
@@ -427,10 +427,10 @@ impl Shell {
         let num = f3(s2.m);
         let text = format!("{head}{num}.");
         let hl = StyledText::new(text).with_highlights(vec![(head.len()..head.len() + num.len(), HighlightStyle { color: Some(c(OK)), ..Default::default() })]);
-        let left = LEN[2] < N;
+        let left = len(2) < N;
         let sub = if left {
-            let pct = LEN[2] * 100 / N;
-            format!("carry4x is {pct}% done, about {} min left.", ((N - LEN[2]) as f32 / N as f32 * 200.0 * 0.7).round())
+            let pct = len(2) * 100 / N;
+            format!("carry4x is {pct}% done, about {} min left.", ((N - len(2)) as f32 / N as f32 * 200.0 * 0.7).round())
         } else {
             "All arms finished. The verdict is ready to review.".to_string()
         };

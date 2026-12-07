@@ -138,8 +138,8 @@ impl Shell {
             let mut base = None;
             for k in 0..2 {
                 let arm = arms[k];
-                let b = (step_at as usize).min(chart::LEN[arm]);
-                if (step_at as usize) > chart::LEN[arm] + win as usize {
+                let b = (step_at as usize).min(chart::len(arm));
+                if (step_at as usize) > chart::len(arm) + win as usize {
                     t = t.child(row(chart::ARMS[arm].into(), ARM_COL[k], ["—".into(), "—".into(), "—".into(), "not there yet".into()], false));
                     continue;
                 }
@@ -292,7 +292,7 @@ impl Shell {
                                         for i in 0..pw {
                                             let a = v.x0 + i as f64 * v.span() / pw as f64;
                                             let b = a + v.span() / pw as f64;
-                                            if a as usize >= chart::LEN[arm] {
+                                            if a as usize >= chart::len(arm) {
                                                 break;
                                             }
                                             let y = series.mean(arm, seed, a as usize, (b as usize).max(a as usize + 1));

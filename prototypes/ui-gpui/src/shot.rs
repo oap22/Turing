@@ -335,6 +335,17 @@ fn v3_scene(s: &mut Shell, v: &str, old: Instant, window: &mut gpui::Window, cx:
         }
     }
     for w in &words {
+        if *w == "board" {
+            s.view = ViewKind::Agents;
+            s.view_op.set(1.0);
+            s.view_slide.set(1.0);
+            s.seg_t.set(1.0);
+        }
+        if let Some(k) = w.strip_prefix("live4=").and_then(|k| k.parse::<usize>().ok()) {
+            // LIVE-01: carry4x at k of 200 mockup steps
+            crate::chart::set_len4(k * 5000);
+            s.runs[0] = crate::data::machine_runs(0, &s.series);
+        }
         if let Some(m) = w.strip_prefix("mbar=") {
             s.settings.mbar = m.into();
             s.mbar_ins = std::array::from_fn(|_| crate::motion::Anim::new(-1.0));

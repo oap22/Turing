@@ -204,6 +204,22 @@ impl Shell {
             }
         })
         .detach();
+        // LIVE-01: carry4x advances one mockup step every 700 ms until 200; data panes redraw.
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(Duration::from_millis(700)).await;
+            let ok = this
+                .update(cx, |s, cx| {
+                    if chart::advance4() {
+                        s.runs[0] = data::machine_runs(0, &s.series);
+                        cx.notify();
+                    }
+                })
+                .is_ok();
+            if !ok {
+                break;
+            }
+        })
+        .detach();
         // BRD-07: the working dots step every 320 ms (repaint only while the board is visible)
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_millis(320)).await;

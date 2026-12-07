@@ -9,10 +9,29 @@ pub const ARMS: [&str; 3] = ["control", "carry2x", "carry4x"];
 pub const SEEDS: usize = 5;
 /// Steps per series.
 pub const N: usize = 1_000_000;
-/// Steps done per arm (carry4x is 150/200 done in the mockup).
-pub const LEN: [usize; 3] = [N, N, N * 3 / 4];
+/// Steps generated per arm. carry4x is generated in full but only `len(2)` steps are "done":
+/// it starts at 150/200 like the mockup and grows one mockup step (5000) every 700 ms (LIVE-01).
+const GEN: [usize; 3] = [N, N, N];
 /// Total points held in memory.
-pub const POINTS: usize = (LEN[0] + LEN[1] + LEN[2]) * SEEDS;
+pub const POINTS: usize = (GEN[0] + GEN[1] + GEN[2]) * SEEDS;
+static DONE4: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(N * 3 / 4);
+/// Steps done for an arm (live for carry4x).
+pub fn len(arm: usize) -> usize {
+    if arm == 2 { DONE4.load(std::sync::atomic::Ordering::Relaxed) } else { N }
+}
+/// LIVE-01: advance carry4x by one mockup step until 200. Returns true when it moved.
+pub fn advance4() -> bool {
+    let d = DONE4.load(std::sync::atomic::Ordering::Relaxed);
+    if d >= N {
+        return false;
+    }
+    DONE4.store((d + 5000).min(N), std::sync::atomic::Ordering::Relaxed);
+    true
+}
+#[cfg(feature = "shot")]
+pub fn set_len4(v: usize) {
+    DONE4.store(v.min(N), std::sync::atomic::Ordering::Relaxed);
+}
 const EFF: [f64; 3] = [0.0, 0.034, 0.012];
 
 pub struct Series {
@@ -39,7 +58,7 @@ impl Series {
         const K: usize = 5000;
         let mut pre = Vec::new();
         for (a, eff) in EFF.iter().enumerate() {
-            let n = LEN[a];
+            let n = GEN[a];
             let mut arm = Vec::new();
             for seed in 0..SEEDS {
                 let o = r.next() * 0.016;
@@ -73,7 +92,7 @@ impl Series {
 
     /// Mean of arm/seed over steps [a, b) (clamped to the steps that exist).
     pub fn mean(&self, arm: usize, seed: usize, a: usize, b: usize) -> f32 {
-        let n = LEN[arm];
+        let n = len(arm);
         let (a, b) = (a.min(n - 1), b.min(n).max(a.min(n - 1) + 1));
         let p = &self.pre[arm][seed];
         ((p[b] - p[a]) / (b - a) as f64) as f32
@@ -81,7 +100,7 @@ impl Series {
 
     /// The run's score as in the mockup: mean of its last 10 mockup steps (50k of ours).
     pub fn score(&self, arm: usize, seed: usize) -> f32 {
-        let n = LEN[arm];
+        let n = len(arm);
         self.mean(arm, seed, n - 50_000, n)
     }
 }
@@ -143,7 +162,7 @@ pub fn decimate(s: &Series, v: View, cols: usize, arms: [usize; 2], out: &mut Ve
         let b = ((v.x0 + (c + 1) as f64 * per).floor() as usize).max(a + 1);
         let mut col = Col::default();
         for (k, &arm) in arms.iter().enumerate() {
-            if a >= LEN[arm] {
+            if a >= len(arm) {
                 continue;
             }
             let (mut mn, mut mx, mut sum) = (f32::MAX, f32::MIN, 0.0f32);

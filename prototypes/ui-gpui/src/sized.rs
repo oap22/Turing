@@ -3,7 +3,7 @@
 //! state), where each kind may open, and the per-size layouts of Batch, Runs, Health
 //! and State. Chart's S and L live in view_chart.rs, btop's in btop.rs.
 
-use crate::chart::{self, ARMS, LEN, N, SEEDS};
+use crate::chart::{self, ARMS, len, N, SEEDS};
 use crate::data;
 use crate::motion::{T_FAST, progress};
 use crate::panes::{Kind, PaneId};
@@ -393,12 +393,12 @@ impl Shell {
             }
             tr = tr.child(div().absolute().top(px(track * 0.2)).h(px(track * 0.6)).left(grid_x(s.m)).ml(px(-1.5)).w(px(3.)).rounded(px(2.)).bg(c(FG)));
             plot = plot.child(div().flex_1().flex().flex_col().justify_center().child(tr)).when(k + 1 < arms.len(), |p| p);
-            let running = LEN[a] < N;
+            let running = len(a) < N;
             let nums = div().mt(px(4.)).child(mono(format!("{}  [{}, {}]", sgn(s.m), sgn(s.lo), sgn(s.hi)), 11., MUTE));
             let mut rv = div().flex().flex_col().items_end().child(div().flex().items_center().gap(px(8.)).child(chip(s)));
             if large && running {
-                let f = LEN[a] as f32 / N as f32;
-                let eta = ((N - LEN[a]) as f32 / N as f32 * 200.0 * 0.7).round();
+                let f = len(a) as f32 / N as f32;
+                let eta = ((N - len(a)) as f32 / N as f32 * 200.0 * 0.7).round();
                 rv = div()
                     .flex()
                     .flex_col()
@@ -913,7 +913,7 @@ impl Shell {
             .flex_col()
             .gap(px(6.))
             .child(div().text_size(px(26.)).line_height(px(32.)).font_weight(FontWeight::MEDIUM).child(hl))
-            .child(div().text_size(px(14.)).text_color(c(MUTE)).child(format!("carry4x is {}% done, about {} min left.", LEN[2] * 100 / N, ((N - LEN[2]) as f32 / N as f32 * 200.0 * 0.7).round())));
+            .child(div().text_size(px(14.)).text_color(c(MUTE)).child(format!("carry4x is {}% done, about {} min left.", len(2) * 100 / N, ((N - len(2)) as f32 / N as f32 * 200.0 * 0.7).round())));
         let arms_prog = div()
             .mt(px(22.))
             .flex()
@@ -921,7 +921,7 @@ impl Shell {
             .gap(px(4.))
             .child(div().mb(px(6.)).flex().items_center().gap(px(10.)).text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(c(MUTE)).child("ARMS").child(div().flex_1().h(px(1.)).bg(c(LINE))))
             .children((0..ARMS.len()).map(|a| {
-                let f = LEN[a] as f32 / N as f32;
+                let f = len(a) as f32 / N as f32;
                 div()
                     .h(px(34.))
                     .flex()

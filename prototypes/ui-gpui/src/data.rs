@@ -241,8 +241,8 @@ pub fn machine_runs(m: usize, s: &Series) -> Vec<RunRow> {
                 (0..chart::SEEDS).map(move |i| RunRow {
                     name: format!("{}-s{}", chart::ARMS[a], i + 1),
                     arm: Some((a, i)),
-                    status: if chart::LEN[a] < chart::N { RUN } else { OK },
-                    progress: chart::LEN[a] as f32 / chart::N as f32,
+                    status: if chart::len(a) < chart::N { RUN } else { OK },
+                    progress: chart::len(a) as f32 / chart::N as f32,
                     value: s.score(a, i),
                 })
             })

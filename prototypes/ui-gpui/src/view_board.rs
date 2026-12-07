@@ -319,12 +319,12 @@ impl Shell {
 
     /// BRD-07: the mem card's live spark, carry2x seed 1 every 10th mockup step, as long as carry4x has run.
     pub fn mem_spark(&self) -> Vec<f32> {
-        let n = (200 * crate::chart::LEN[2] / crate::chart::N).div_ceil(10);
+        let n = (200 * crate::chart::len(2) / crate::chart::N).div_ceil(10);
         (0..n).map(|i| self.series.mean(1, 0, i * 50_000, i * 50_000 + 5_000)).collect()
     }
     /// BRD-25: "b03 · <len>/200k · carry2x ahead", then "b03 finished · verdict ready".
     pub fn mem_state(&self) -> String {
-        let len = crate::chart::LEN[2];
+        let len = crate::chart::len(2);
         if len >= crate::chart::N {
             "b03 finished · verdict ready".into()
         } else {
