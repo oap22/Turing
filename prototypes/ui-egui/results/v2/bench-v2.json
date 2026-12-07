@@ -1,0 +1,61 @@
+{
+  "adapter": "none",
+  "anim": {
+    "dropped": 1,
+    "frame_ms_p50": 1.252,
+    "frame_ms_p99": 3.565,
+    "frames": 432,
+    "input_to_first_motion_ms_p50": 26.814,
+    "input_to_first_motion_ms_p99": 36.373,
+    "input_to_first_motion_n": 34,
+    "passes": 2,
+    "refresh_ms_est": 16.625
+  },
+  "backend": "none (headless: ui + tessellation, no GPU)",
+  "board_after": {
+    "needs": [
+      "oom",
+      "exam2",
+      "disk"
+    ],
+    "working": [
+      "gh",
+      "mem",
+      "tok"
+    ]
+  },
+  "chart_view": [
+    1.1641532182693481e-10,
+    999999.9999999999
+  ],
+  "data_gen_ms": 244.312,
+  "frame_ms": {
+    "all_p50": 2.29,
+    "all_p99": 5.622,
+    "pan_p50": 3.031,
+    "pan_p99": 6.238
+  },
+  "frames": 904,
+  "idle_rss_mb": 118.027,
+  "input_to_frame_ms": {
+    "n": 1295,
+    "p50": 2484.289,
+    "p99": 5020.289
+  },
+  "interval_ms": {
+    "pan_p50": 16.625,
+    "pan_p99": 20.713
+  },
+  "loc": 5011,
+  "loc_added_v2": 2627,
+  "palette_query": "res",
+  "palette_top": "Reset board",
+  "platform": "linux-headless (no window, no GPU: egui CPU work only)",
+  "renderer": "glow",
+  "stack": "egui",
+  "vsync": true,
+  "window": [
+    1440.0,
+    900.0
+  ]
+}

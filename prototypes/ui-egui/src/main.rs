@@ -5,6 +5,8 @@ mod app;
 mod bench;
 mod chart;
 mod kinds;
+#[cfg(not(target_arch = "wasm32"))]
+mod headless;
 mod model;
 mod panes;
 mod theme;
@@ -17,6 +19,10 @@ pub use bench::FrameRec as FrameRecT;
 fn main() -> eframe::Result {
     env_logger::init();
     let args = app::Args::parse(std::env::args().collect());
+    if args.headless {
+        headless::run(args);
+        return Ok(());
+    }
     #[cfg(feature = "shots")]
     if args.offscreen {
         if args.selftest {

@@ -53,6 +53,7 @@ pub struct Args {
     pub scene: Option<String>,
     pub offscreen: bool,
     pub selftest: bool,
+    pub headless: bool,
     pub ppp: f32,
 }
 
@@ -73,6 +74,10 @@ impl Args {
                 "--scene" => a.scene = it.next(),
                 "--offscreen" => a.offscreen = true,
                 "--selftest" => a.selftest = true,
+                "--headless-bench" => {
+                    a.headless = true;
+                    a.bench = it.next();
+                }
                 "--ppp" => a.ppp = it.next().and_then(|x| x.parse().ok()).unwrap_or(1.0),
                 "--shot-frames" => a.shot_frames = it.next().and_then(|x| x.parse().ok()).unwrap_or(90),
                 _ => eprintln!("unknown arg {s}"),
@@ -312,6 +317,7 @@ pub struct App {
     frame_inputs: Vec<Instant>,
     scene_step: u32,
     scene_ptr: Option<Pos2>,
+    cpu_override: Option<f32>,
     motion_wait: Vec<(Instant, u64)>,
     // board
     cards: Vec<Card>,
@@ -373,6 +379,10 @@ impl App {
             }
             adapter = format!("{} ({} {})", info.name, info.driver, info.driver_info);
         }
+        if args.headless {
+            backend = "none (headless: ui + tessellation, no GPU)".into();
+            adapter = "none".into();
+        }
         println!("renderer backend: {backend}");
         println!("adapter: {adapter}");
         let t = Instant::now();
@@ -393,6 +403,7 @@ impl App {
             frame_inputs: vec![],
             scene_step: 0,
             scene_ptr: None,
+            cpu_override: None,
             motion_wait: vec![],
             cards: initial_cards(),
             anims: HashMap::new(),
@@ -844,7 +855,8 @@ impl eframe::App for App {
             while let Some((t, e)) = q.pop_front() {
                 if phase >= 6 && phase != 9 {
                     // anim script: key and button presses start animations
-                    if matches!(e, Event::Key { pressed: true, .. } | Event::PointerButton { pressed: true, .. }) {
+                    // (button releases too: pane tools act on click = release)
+                    if matches!(e, Event::Key { pressed: true, .. } | Event::PointerButton { .. }) {
                         self.frame_inputs.push(t);
                     }
                 } else {
@@ -869,7 +881,7 @@ impl eframe::App for App {
         let now = Self::now(&ctx);
         self.frame_no += 1;
         // previous frame's CPU time (eframe reports it one frame late)
-        if let Some(cpu) = frame.info().cpu_usage {
+        if let Some(cpu) = frame.info().cpu_usage.or(self.cpu_override.take()) {
             let n = self.frames.len();
             if n >= 2 {
                 let fr = &mut self.frames[n - 2];
@@ -1103,6 +1115,10 @@ impl App {
     }
 
     #[allow(dead_code)]
+    pub fn set_cpu_override(&mut self, v: Option<f32>) {
+        self.cpu_override = v;
+    }
+    #[allow(dead_code)]
     pub fn debug_state(&self) -> String {
         self.panes.debug_state(self.agents)
     }
@@ -1162,7 +1178,9 @@ impl App {
                 self.bench = None;
                 return;
             }
-            let platform = if cfg!(windows) {
+            let platform = if self.args.headless {
+                "linux-headless (no window, no GPU: egui CPU work only)"
+            } else if cfg!(windows) {
                 "windows-arm64"
             } else if std::env::var("WSL_DISTRO_NAME").is_ok() {
                 "linux-wslg"

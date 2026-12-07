@@ -4,3 +4,4 @@ dist/
 .wbcli.log
 .winbuild.log
 target-shots/
+.wasmbuild.log

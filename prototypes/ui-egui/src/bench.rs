@@ -155,7 +155,10 @@ impl Script {
             self.click(p);
         }
         self.wait(0.2);
-        self.key_m(Key::D, Modifiers::COMMAND, 0.8);
+        self.key_m(Key::D, Modifiers::COMMAND, 0.6);
+        // make the chart big enough for v1's 300 px zigzag: show only cthulhu, zoom the chart
+        self.key_m(Key::Num2, Modifiers::ALT, 0.5);
+        self.key_m(Key::Enter, Modifiers { shift: true, ..Modifiers::COMMAND }, 0.6);
     }
 
     /// v2 anim script (SPEC-v2 §4), one pass.
@@ -230,6 +233,8 @@ impl Script {
         // phase 6: v2 animations (twice), after closing the palette and returning to Panes
         self.key_m(Key::Escape, Modifiers::NONE, 0.2);
         self.key_m(Key::Num1, Modifiers::COMMAND, 1.5);
+        self.key_m(Key::Escape, Modifiers::NONE, 0.4); // unzoom the chart
+        self.key_m(Key::Num1, Modifiers::ALT, 0.6); // all machines again
         self.sh.phase.store(6, Ordering::SeqCst);
         self.anim_pass();
         self.anim_pass();
@@ -371,10 +376,12 @@ pub fn loc() -> usize {
         include_str!("app.rs"),
         include_str!("bench.rs"),
         include_str!("chart.rs"),
+        include_str!("headless.rs"),
         include_str!("kinds.rs"),
         include_str!("main.rs"),
         include_str!("model.rs"),
         include_str!("panes.rs"),
+        include_str!("shots.rs"),
         include_str!("theme.rs"),
     ]
     .iter()
