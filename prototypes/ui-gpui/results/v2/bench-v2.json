@@ -6,35 +6,36 @@
   "note": "headless test platform + wgpu offscreen renderer (CPU rasteriser), no display: CPU frame cost only",
   "size": "1440x900@1x",
   "iteration_ms": {
-    "pan_p50": 1.949,
-    "pan_p99": 3.755,
-    "idle_p50": 1.852,
-    "board_p50": 2.163,
-    "board_p99": 3.027
+    "pan_p50": 2.526,
+    "pan_p99": 4.614,
+    "idle_p50": 2.342,
+    "board_p50": 0.53,
+    "board_p99": 5.211
   },
   "frame_ms_render_to_task": {
-    "pan_p50": 1.961,
-    "pan_p99": 4.398,
+    "pan_p50": 2.451,
+    "pan_p99": 6.398,
     "n": 555
   },
-  "rss_mb": 253.1015625,
+  "rss_mb": 254.91796875,
   "anim": {
-    "frames": 480,
-    "frame_ms_p50": 3.666,
-    "frame_ms_p99": 13.412,
-    "dropped": 4,
-    "interval_ms_p50": 16.851,
-    "refresh_ms_est": 15.384,
-    "input_to_first_motion_ms_p50": 6.111,
-    "input_to_first_motion_n": 36
+    "frames": 793,
+    "frame_ms_p50": 5.898,
+    "frame_ms_p99": 22.548,
+    "dropped": 25,
+    "interval_ms_p50": 16.86,
+    "refresh_ms_est": 14.694,
+    "input_to_first_motion_ms_p50": 12.506,
+    "input_to_first_motion_n": 52
   },
   "anim_iteration_ms": {
-    "p50": 3.492,
-    "p99": 10.217,
-    "n": 429,
+    "p50": 5.761,
+    "p99": 14.56,
+    "n": 717,
     "over_25ms": 1
   },
   "anim_note": "anim.* comes from the app's own frame timer (render start -> task after draw). There is no display, so frames are paced by a 60 Hz wall-clock loop and anim.dropped counts late ticks of that loop, not missed vsyncs. anim_iteration_ms is one refresh+draw+offscreen render per tick (CPU rasteriser).",
-  "loc": 5391,
-  "loc_added_v2": 2585
+  "loc": 6259,
+  "loc_added_v2": 3453,
+  "loc_added_v2_1": 868
 }
