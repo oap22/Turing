@@ -118,3 +118,44 @@ Also add `loc` (lines of Rust in `src/`) and `loc_added_v2`.
 - Commit only your own prototype folder, on `main`, with clear messages. **Never push.**
   Never touch other prototypes' folders, `TRY-ME.md`, or `bench-all.*`. The coordinator
   updates those.
+
+## 6. v2.1: open a run (the session view). Owen: "the click and zoom in of the current run is not available"
+In the mockup, clicking an agent card on the **Agents board** zooms that card up into a
+full **session view** for that run. This was left out of v2. Add it. Source:
+`openSession`, `closeSession`, `stagger`, `goW`, `renderWbar`, `WTABS`, `drawState`, `drawBatch`
+and `quickLook` in shell.html, plus the CSS for `.wbar`, `.wtab`, `.state`, `.batch` and `.ql`.
+
+- **Open:** click a card (a click without a drag; dragging still moves cards), or pick it from
+  the palette (`~` items).
+  - A copy of the card grows from the card's rect to the session area (`expand` 480,
+    spring). Its contents fade out as it grows.
+  - At 55 % of the way, the session view turns on and its panes **stagger in** (the same
+    stagger as the Panes view).
+  - Then the copy fades out (`fast` 160).
+  - The card's slot on the board stays empty while the copy is in flight.
+- **Close:** Esc or the `‹` back button. The reverse: the session rect shrinks back into the
+  card's current rect on the board, then the card reappears.
+- **Workspace tabs bar** (`.wbar`, 38 px): the back button, then tabs Overview / Batch / Runs, each
+  with an icon. Ctrl+Shift+[ and Ctrl+Shift+] (or clicking a tab) switch tabs. The old area
+  slides 20 px out and fades, the new one slides 20 px in (`tab` 140).
+- **Layouts** (the `WTABS` specs, as split trees, so split/close/zoom/focus all work inside):
+  - Overview: column [State (0.42), row [Chart (1.7), Runs (1)]]
+  - Batch: row [Batch (1.25), Chart (1)]
+  - Runs: row [Runs (1), column [Chart (1.7), Terminal (1)]]
+- **New pane kinds:**
+  - **State:** a large headline, "carry2x is ahead of control by +0.0xx" (number in `ok`
+    colour), and a muted sub-line. If the run is waiting on Owen, a "Batch cap reached.
+    Continue?" box with Continue / Stop here buttons. Clicking one clears the ask, updates
+    the card on the board, and shows a notice.
+  - **Batch:** per arm (carry2x, carry4x), a horizontal track from -0.04 to +0.08. On it:
+    a zero line, a dashed MDE line at 0.02, a CI bar, one dot per seed, a mean tick, and a
+    verdict chip ("Better", "Not sure yet", "No real gain", "Running"). Add the axis labels
+    and the caption. Use `stats()` from the mockup.
+  - The session's Runs and Chart panes show that run's data (cthulhu runs, like Panes view).
+- **Quick look:** Ctrl+Y toggles a floating Chart over the middle of the window (inset 10 % /
+  12 %), scaling from 0.96 and fading (`float` 130). It works from any view.
+- **Bench:** add to the anim script: open session, Ctrl+Shift+] twice, Ctrl+Shift+[ once,
+  quick look on and off, close session. Keep the same `anim` fields.
+- **Screenshots** in `results/v2/`: `session-overview.png`, `session-batch.png`,
+  `session-open-mid.png` (about halfway through the expand), `quicklook.png`.
+- Add a **v2.1** paragraph to RESULTS.md.
