@@ -380,7 +380,7 @@ The session steps are heavier on the CPU rasteriser: a full-window chart (sessio
 board, session and expander drawn together during the flight. I did not measure which step causes the 21
 extra late ticks (unknown). Real numbers need a display.
 
-**Lines:** `loc` 6259, so **868 added** in v2.1 (`view_session.rs` 575 of them). **Build:** incremental release
+**Lines:** `loc` 6259, so **868 added** in v2.1 (`view_session.rs` is 574 lines of that). **Build:** incremental release
 66 s Linux, 27 s wasm, 30 s Windows cross-build. Sizes: wasm 18.0 MB, Windows .exe 13.2 MB. Wasm rebuilt into
 `web/pkg` (served on 8093); `.exe` copied to `TuringPrototypes\gpui`. As before, there is no live window check
 (WSLg compositor down, not opened in a browser, exe not launched).
