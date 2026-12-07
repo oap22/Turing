@@ -1,0 +1,21 @@
+{
+  "stack": "gpui",
+  "platform": "linux-headless",
+  "backend": "wgpu/vulkan",
+  "adapter": "Selected GPU adapter: \"llvmpipe (LLVM 20.1.2, 128 bits)\" (Vulkan)",
+  "note": "headless test platform + wgpu offscreen renderer (CPU rasteriser), no display: CPU frame cost only",
+  "size": "1440x900@1x",
+  "iteration_ms": {
+    "pan_p50": 0.426,
+    "pan_p99": 1.829,
+    "idle_p50": 0.589,
+    "board_p50": 0.334,
+    "board_p99": 0.549
+  },
+  "frame_ms_render_to_task": {
+    "pan_p50": 0.417,
+    "pan_p99": 1.825,
+    "n": 501
+  },
+  "rss_mb": 179.4296875
+}

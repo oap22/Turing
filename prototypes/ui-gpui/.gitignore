@@ -1,0 +1,6 @@
+target/
+*.json.tmp
+shim/
+tools/hlsl-compile/target/
+web/pkg/
+*.log

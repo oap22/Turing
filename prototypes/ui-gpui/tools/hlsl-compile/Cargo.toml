@@ -1,0 +1,10 @@
+[workspace]
+
+[package]
+name = "hlsl-compile"
+version = "0.1.0"
+edition = "2024"
+
+# Stand-in for fxc.exe: compiles gpui_d3d11's shaders.hlsl to the .cso files its
+# build.rs wants (GPUI_SHADERS_DIR), using Windows' own d3dcompiler_47.dll.
+# Cross-build: cargo build --release --target aarch64-pc-windows-gnullvm

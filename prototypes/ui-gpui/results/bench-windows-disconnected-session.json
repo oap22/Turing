@@ -1,0 +1,24 @@
+{
+  "stack": "gpui",
+  "platform": "windows-arm64",
+  "backend": "d3d11 (gpui_d3d11)",
+  "adapter": "NVIDIA RTX Spark N1X (6144-core Blackwell RTX GPU) (NVIDIA Corporation)",
+  "frame_ms": {
+    "pan_p50": 3.361,
+    "pan_p99": 7.158,
+    "all_p50": 3.058,
+    "all_p99": 30.789
+  },
+  "interval_ms": {
+    "pan_p50": 252.9,
+    "pan_p99": 257.93
+  },
+  "input_to_frame_ms": {
+    "p50": 128.747,
+    "p99": 251.119,
+    "n": 345
+  },
+  "idle_rss_mb": 110.082,
+  "frames": 51,
+  "pan_frames": 23
+}

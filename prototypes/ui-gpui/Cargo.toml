@@ -1,0 +1,50 @@
+[workspace]
+members = ["."]
+resolver = "3"
+
+[package]
+name = "turing-gpui"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "turing-gpui"
+path = "src/main.rs"
+
+# GPUI is pinned to one commit of zed-industries/zed (main, 6 Dec 2026).
+# The crates.io release (gpui 0.2.2) is a year old and still uses blade
+# (Vulkan only on Linux, no web). Main has gpui_wgpu (Vulkan + GL on Linux,
+# WebGPU/WebGL on wasm) and gpui_web, which is what this prototype tests.
+[dependencies]
+gpui = { git = "https://github.com/zed-industries/zed", rev = "344bcda06a42124147911e689684d48a8853ef6b" }
+gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "344bcda06a42124147911e689684d48a8853ef6b", default-features = false }
+anyhow = "1"
+serde_json = "1"
+log = "0.4"
+web-time = "1"
+gpui_wgpu = { git = "https://github.com/zed-industries/zed", rev = "344bcda06a42124147911e689684d48a8853ef6b", optional = true, features = ["test-support"] }
+image = { version = "0.25", optional = true, default-features = false, features = ["png"] }
+
+[features]
+# --screenshot support (headless GPUI + wgpu offscreen renderer); off in the normal build.
+shot = ["gpui/test-support", "gpui_platform/test-support", "dep:gpui_wgpu", "dep:image"]
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+wasm-bindgen = "0.2"
+
+[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
+gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "344bcda06a42124147911e689684d48a8853ef6b", default-features = false, features = ["wayland", "x11"] }
+
+# Zed's own [patch] section is not applied to git dependencies, so the
+# patches GPUI needs are copied here (same revs as zed's Cargo.toml).
+[patch.crates-io]
+async-task = { git = "https://github.com/smol-rs/async-task", rev = "41fd3359c75e221bd8b187a8ee361aa309c1714c" }
+calloop = { git = "https://github.com/zed-industries/calloop", rev = "3759371fee14c40066d64777e2a36b6ffcc22590" }
+async-process = { git = "https://github.com/zed-industries/async-process.git", rev = "0b6d6713570af61806e1e5cb40e0f757cb93fd9d" }
+
+[profile.release]
+debug = false
+strip = true
+lto = "thin"
+codegen-units = 16
