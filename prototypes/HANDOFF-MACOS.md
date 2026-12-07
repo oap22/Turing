@@ -66,6 +66,13 @@ until Owen has picked a stack**, or you'll get merge conflicts. Do this instead:
    never expose an unauthenticated shell. The simplest safe path is an SSH tunnel over
    Tailscale, which exposes nothing new. Decide this with Owen before building it.
 
+## GPUI was chosen (8 Dec); the Metal port is a Mac job
+Owen picked GPUI. The blur/transform spike works on GPUI's wgpu renderer. See
+`prototypes/gpui-spike/SPIKE.md`; the patches are in `prototypes/gpui-spike/patches/`,
+against Zed rev `344bcda`. Metal has only a skip stub. Porting the effect and backdrop passes
+to Metal (about 1–2 days) needs the Mac, so it belongs here. The plan is in
+`docs/design/BUILD-PLAN.md`.
+
 ## Rules
 - Commit on `main`, with no branches or PRs (solo project). Push only when Owen says so;
   the repo is public.

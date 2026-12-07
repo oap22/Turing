@@ -11,8 +11,15 @@ carries over from the prototypes, and where Owen is needed.
   research loop and its gates.
 
 ## Step 0: finish the decision (now)
-- The spike (running): blur and transforms in a small GPUI fork, with a verdict per feature.
-  **Owen:** if it fails, choose between the faked versions and wgpu.
+- The spike is done (`prototypes/gpui-spike/SPIKE.md`, 8 Dec):
+  - **Results on the wgpu renderer (Linux and web):** transforms work (text is slightly soft when
+    rotated), hit-testing follows the transform, and backdrop blur and content blur both work.
+    The fork is 12 files, +1,688 / −132 lines.
+  - **Still to do:** the **Metal** port (Mac) and the **D3D11** port (Windows), about 1–2 days each.
+    Both need an inline fallback (~50 lines) so nothing disappears in the meantime.
+  - **Risk:** rebasing onto newer Zed is medium-high work.
+  - The Metal port is done and tested by the Mac session, early in step 4. The patches are in
+    `prototypes/gpui-spike/patches/`, against Zed `344bcda`.
 - Write the design as ADR 0012, including the GPUI choice (Appendix B, move 2).
 
 ## Step 1: workspace (checkpoint 0.1, finishing it)
