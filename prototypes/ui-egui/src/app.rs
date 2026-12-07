@@ -267,6 +267,7 @@ pub struct App {
     onb: Option<onboarding::Onb>,
     onb_app: Tween,
     ghost: Option<f64>,
+    ghost_noted: bool,
     win_focus: Tween,
     // perf
     overlay: bool,
@@ -400,6 +401,7 @@ impl App {
             onb: None,
             onb_app: Tween::css(1.0),
             ghost: None,
+            ghost_noted: false,
             win_focus: Tween::lin(1.0),
             overlay,
             backend,
@@ -459,7 +461,7 @@ impl App {
             self.vsc[i].set(on, now, T_VIEW());
         }
         self.crumb.set(if v == V::Session { 1.0 } else { 0.0 }, now, T_FAST());
-        self.panes.close_menu();
+        self.close_menu();
         if v != V::Session && self.panes.sess {
             self.panes.close_session(now);
         }
@@ -551,7 +553,7 @@ impl App {
             Cmd::Close => self.panes.close_focused(now),
             Cmd::UndoClose => {
                 self.panes.undo_close(now);
-                self.notices.retain(|n| !n.pane_undo);
+                self.notices.retain(|n| n.undo != Undo::Pane);
             }
             Cmd::Zoom => self.panes.toggle_zoom(now),
             Cmd::Btop => {
@@ -597,7 +599,7 @@ impl App {
         }
     }
 
-    fn note(&mut self, text: String, api: Option<String>, icon: Option<&'static str>, now: f64) {
+    pub(super) fn note(&mut self, text: String, api: Option<String>, icon: Option<&'static str>, now: f64) {
         self.notices.push(Notice::new(text, api, icon, now));
     }
 
@@ -863,9 +865,41 @@ impl eframe::App for App {
         self.panes.anim_started = false;
         self.panes.tick(now);
         self.process_timers(now);
+        self.ghost_tick(now);
         self.expand_tick(now);
+        crate::keys::set_mac(ctx.os() == egui::os::OperatingSystem::Mac);
+        let win_focused = ctx.input(|i| i.focused);
+        if let Some(r) = self.panes.menu_req.take() {
+            match r {
+                crate::panes::MenuReq::Chip(si, rect) => {
+                    if self.menu.as_ref().is_some_and(|m| m.chip == Some(si)) {
+                        self.close_menu();
+                    } else {
+                        let cur = self.panes.secs_machine(si);
+                        let items = self.machine_items(|m| MAct::SetMachine(si, m), Some(cur));
+                        self.open_menu(rect, items, Some(si), now);
+                    }
+                }
+                crate::panes::MenuReq::AddSec(rect) => {
+                    if self.menu.as_ref().is_some_and(|m| m.chip.is_none() && m.anchor == rect) {
+                        self.close_menu();
+                    } else {
+                        let items = self.machine_items(MAct::AddSection, None);
+                        self.open_menu(rect, items, None, now);
+                    }
+                }
+                crate::panes::MenuReq::MbarAdd(rect) => {
+                    if self.menu.as_ref().is_some_and(|m| m.chip.is_none() && m.anchor == rect) {
+                        self.close_menu();
+                    } else {
+                        let items = self.machine_items(MAct::Focus, None);
+                        self.open_menu(rect, items, None, now);
+                    }
+                }
+            }
+        }
         self.scene_tick(now);
-        let term_ok = !self.pal_open && self.view != V::Agents && !self.panes.menu_open() && self.ql.to < 0.5;
+        let term_ok = !self.pal_open && self.view != V::Agents && self.menu.is_none() && self.ql.to < 0.5;
         self.handle_keys(&ctx, now);
         if term_ok && !self.pal_open {
             let ev = ctx.input(|i| i.events.clone());
@@ -957,8 +991,26 @@ impl eframe::App for App {
         if self.panes.chart_changed {
             self.chart_changed = true;
         }
+        // reconnect demo: the views dim to 45 % (desaturation: see CHECKLIST-STATUS)
+        let gk = self.ghost_k(now);
+        if gk > 0.001 {
+            let veil = Rect::from_min_max(pos2(screen.left(), 46.0), screen.max);
+            ctx.layer_painter(LayerId::new(Order::Foreground, Id::new("ghost"))).rect_filled(veil, 0, alpha(BG(), 0.55 * gk));
+        }
+        self.paint_menu(&ctx, now);
+        self.sheet_ui(ui, now);
         self.paint_notices(ui, now);
         self.palette(ui, now);
+        self.onb_ui(ui, now);
+        // window blurred: a subtle dim (Owen's decision; the mockup's .blurred rule is empty)
+        self.win_focus.set(if win_focused || self.args.selftest_like() { 1.0 } else { 0.0 }, now, T_FAST());
+        let bk = 1.0 - self.win_focus.get(now).clamp(0.0, 1.0);
+        if bk > 0.001 {
+            ctx.layer_painter(LayerId::new(Order::Tooltip, Id::new("blur-dim"))).rect_filled(screen, 0, alpha(BG(), 0.18 * bk));
+        }
+        if let Some(_w) = crate::tip::paint(&ctx, now) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(30));
+        }
         if self.overlay {
             self.perf_overlay(&ctx);
         }
@@ -1014,7 +1066,7 @@ impl eframe::App for App {
             || pane_anim
             || self.anims.values().any(|a| a.active(now))
             || !self.ghosts.is_empty()
-            || !self.pending_approve.is_empty()
+            || !self.pending_answer.is_empty()
             || !self.pending_remove.is_empty()
             || (self.pal_open && now - self.pal_t0 < T_PAL() + 0.05)
             || self.overlay
@@ -1228,7 +1280,7 @@ impl App {
                     "needs": self.cards.iter().filter(|c| c.col == Col::Needs).map(|c| c.id).collect::<Vec<_>>(),
                 },
                 "palette_query": self.pal_q,
-                "palette_top": self.pal_list().first().map(|c| c.0),
+                "palette_top": self.pal_items().first().map(|c| c.title.clone()),
                 "anim": {
                     "frames": an.frames,
                     "frame_ms_p50": r3(an.p50),
@@ -1296,10 +1348,15 @@ impl App {
         out.push(Shape::Rect(RectShape::new(thumb, 7, PANE(), Stroke::new(1.0, LINE()), StrokeKind::Inside)));
         txt(&mut out, p, b1.center(), Align2::CENTER_CENTER, "Panes", fm(13.0), if agents { MUTE() } else { FG() });
         let ar = txt(&mut out, p, pos2(b2.left() + 12.0, b2.center().y), Align2::LEFT_CENTER, "Agents", fm(13.0), if agents { FG() } else { MUTE() });
-        let needs = self.cards.iter().filter(|c| c.col == Col::Needs).count();
-        let bc = pos2(ar.right() + 13.0, b2.center().y);
-        out.push(Shape::circle_filled(bc, 8.0, MUTE()));
-        txt(&mut out, p, bc, Align2::CENTER_CENTER, &needs.to_string(), mono(10.5), BG());
+        // needs badge: wait-blue, hidden at 0 (`.badge`)
+        let needs = self.needs_count();
+        if needs > 0 {
+            let lab = needs.to_string();
+            let bw = (16.0f32).max(10.0 + 6.5 * lab.len() as f32);
+            let br = Rect::from_center_size(pos2(ar.right() + 7.0 + bw / 2.0, b2.center().y), vec2(bw, 16.0));
+            out.push(Shape::Rect(RectShape::filled(br, 8, WAIT())));
+            txt(&mut out, p, br.center(), Align2::CENTER_CENTER, &lab, fm(10.5), BG());
+        }
         // crumb: "› loop" in the session view (opacity `fast`, 6 px slide)
         let ck = self.crumb.get(now).clamp(0.0, 1.0);
         if ck > 0.001
@@ -1313,28 +1370,55 @@ impl App {
             q.multiply_opacity(ck);
             q.extend(cp);
         }
-        // search pill + settings
-        let pill = Rect::from_min_size(pos2(screen.right() - 108.0, 9.0), vec2(56.0, 28.0));
-        out.push(Shape::Rect(RectShape::filled(pill, 8, h(6.0))));
-        out.push(Shape::circle_stroke(pill.left_center() + vec2(16.0, -1.0), 4.5, Stroke::new(1.2, MUTE())));
-        out.push(Shape::line_segment([pill.left_center() + vec2(19.3, 2.3), pill.left_center() + vec2(22.0, 5.0)], Stroke::new(1.2, MUTE())));
-        txt(&mut out, p, pill.left_center() + vec2(28.0, 0.0), Align2::LEFT_CENTER, "^K", mono(11.0), MUTE());
-        let gear = pos2(screen.right() - 28.0, 23.0);
-        out.push(Shape::circle_stroke(gear, 6.0, Stroke::new(1.2, MUTE())));
-        out.push(Shape::circle_stroke(gear, 2.2, Stroke::new(1.2, MUTE())));
+        // reconnect pill, palette button, settings (`.pill`, `.kbtn`, `.ib`)
+        let hover = ui.ctx().pointer_hover_pos().filter(|_| live);
+        let gear_r = Rect::from_center_size(pos2(screen.right() - 12.0 - 15.0, 23.0), vec2(30.0, 30.0));
+        let kl = crate::keys::show("⌘K");
+        let kw = 10.0 + 14.0 + 8.0 + kl.chars().count() as f32 * 6.6 + 10.0;
+        let kb = Rect::from_min_size(pos2(gear_r.left() - 10.0 - kw, 9.0), vec2(kw, 28.0));
+        let kh = hover.is_some_and(|q| kb.contains(q)) || self.pal_open;
+        out.push(Shape::Rect(RectShape::filled(kb, 8, h(if kh { 8.0 } else { 6.0 }))));
+        let kc = if kh { FG() } else { MUTE() };
+        crate::icons::icon(&mut out, "search", pos2(kb.left() + 17.0, kb.center().y), 14.0, kc);
+        txt(&mut out, p, pos2(kb.left() + 32.0, kb.center().y), Align2::LEFT_CENTER, &kl, mono(11.0), alpha(kc, 0.65));
+        let gh = hover.is_some_and(|q| gear_r.contains(q)) || self.settings_open();
+        if gh {
+            out.push(Shape::Rect(RectShape::filled(gear_r, 8, h(8.0))));
+        }
+        crate::icons::icon(&mut out, "gear", gear_r.center(), 18.0, if gh { FG() } else { MUTE() });
+        // "Reconnecting…" pill (only during the reconnect demo)
+        let gk = self.ghost_k(now);
+        if gk > 0.001 {
+            let lab = "Reconnecting…";
+            let w = 20.0 + lab.chars().count() as f32 * 6.3;
+            let pr = Rect::from_min_size(pos2(kb.left() - 10.0 - w, 11.0), vec2(w, 24.0));
+            let mut pp = vec![Shape::Rect(RectShape::filled(pr, 12, h(6.0)))];
+            txt(&mut pp, p, pr.center(), Align2::CENTER_CENTER, lab, f(12.0), MUTE());
+            let mut q = p.clone();
+            q.multiply_opacity(gk);
+            q.extend(pp);
+        }
         p.extend(out);
         if live {
-            if ui.interact(b1, Id::new("seg1"), Sense::click()).clicked() {
+            crate::tip::tip(hover, gear_r, &format!("Settings|{}", crate::keys::show("⌘,")));
+            crate::tip::tip(hover, kb, &format!("Command palette|{}", kl));
+            crate::tip::tip(hover, b1, &format!("Panes|{}", crate::keys::show("⌘1")));
+            crate::tip::tip(hover, b2, &format!("Agents|{}", crate::keys::show("⌘2")));
+            let pd = |id: &str| ui.interact(Rect::NOTHING, Id::new(id), Sense::hover());
+            let _ = pd;
+            let pressed = ui.ctx().input(|i| i.pointer.primary_pressed());
+            let at = |r: Rect| pressed && hover.is_some_and(|q| r.contains(q));
+            if at(b1) {
                 self.set_view(false, now);
             }
-            if ui.interact(b2, Id::new("seg2"), Sense::click()).clicked() {
+            if at(b2) {
                 self.set_view(true, now);
             }
-            if ui.interact(pill, Id::new("pill"), Sense::click()).clicked() {
-                self.pal_open = true;
-                self.pal_t0 = now;
-                self.pal_q.clear();
-                self.pal_sel = 0;
+            if at(kb) {
+                if self.pal_open { self.close_pal(now) } else { self.open_root("", now) }
+            }
+            if at(gear_r) {
+                if self.settings_open() { self.close_settings(now) } else { self.open_settings(None, now) }
             }
         }
     }

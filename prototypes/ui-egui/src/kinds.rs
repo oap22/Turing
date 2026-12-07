@@ -541,6 +541,33 @@ pub fn prompt(machine: &str) -> Vec<Span> {
     vec![(format!("owen@{machine}"), ANSI()[2]), (" ".into(), FG()), ("~/code/world-models".into(), ANSI()[4]), (" ".into(), FG()), ("❯".into(), ANSI()[5]), (" ".into(), FG())]
 }
 
+/// The prompt line: zsh for a shell, a dim "> " inside an agent CLI.
+pub fn prompt_for(machine: &str, agent: Option<&str>) -> Vec<Span> {
+    match agent {
+        Some(_) => vec![("> ".into(), ANSI()[8])],
+        None => prompt(machine),
+    }
+}
+
+/// The mockup's `claudeBoot`: the command line, the CLI banner and the mockup note.
+pub fn agent_boot(machine: &str, id: &str) -> Vec<Vec<Span>> {
+    let (_, name, cmd, glyph, col, _) = crate::model::agent(id);
+    let mut v = vec![];
+    agent_lines(&mut v, machine, name, cmd, glyph, col, true);
+    v
+}
+pub fn agent_lines(v: &mut Vec<Vec<Span>>, machine: &str, name: &str, cmd: &str, glyph: &str, col: usize, with_cmd: bool) {
+    if with_cmd {
+        let mut l0 = prompt(machine);
+        l0.push((cmd.into(), FG()));
+        v.push(l0);
+    }
+    v.push(vec![(glyph.into(), ANSI()[col]), (format!(" {name} "), FG()), ("· ~/code/world-models".into(), ANSI()[8])]);
+    v.push(vec![("turing skill loaded · loop mem-carry · 2 items need you".into(), ANSI()[8])]);
+    v.push(vec![(format!("(mockup: {name} is not really running here)"), ANSI()[8])]);
+    v.push(vec![]);
+}
+
 /// The mockup's `termBoot`.
 pub fn term_boot(machine: &str) -> Vec<Vec<Span>> {
     let mut l0 = prompt(machine);
@@ -556,7 +583,7 @@ pub fn term_boot(machine: &str) -> Vec<Vec<Span>> {
 pub const TERM_FONT: f32 = 12.5;
 pub const TERM_LH: f32 = 12.5 * 1.45;
 
-pub fn term(out: &mut Vec<Shape>, p: &Painter, body: Rect, lines: &[Vec<Span>], buf: &str, machine: &str, foc: f32) {
+pub fn term(out: &mut Vec<Shape>, p: &Painter, body: Rect, lines: &[Vec<Span>], buf: &str, machine: &str, agent: Option<&str>, foc: f32, draw_cursor: bool) -> Rect {
     let inner = body.shrink2(vec2(12.0, 6.0));
     let mut job = LayoutJob::default();
     let fmt = |c: Color32| TextFormat { font_id: FontId::monospace(TERM_FONT), color: c, line_height: Some(TERM_LH), ..Default::default() };
@@ -566,7 +593,7 @@ pub fn term(out: &mut Vec<Shape>, p: &Painter, body: Rect, lines: &[Vec<Span>], 
         }
         job.append("\n", 0.0, fmt(FG()));
     }
-    for (t, c) in prompt(machine) {
+    for (t, c) in prompt_for(machine, agent) {
         job.append(&t, 0.0, fmt(c));
     }
     job.append(buf, 0.0, fmt(FG()));
@@ -582,12 +609,19 @@ pub fn term(out: &mut Vec<Shape>, p: &Painter, body: Rect, lines: &[Vec<Span>], 
     let origin = pos2(inner.left(), inner.top() + oy);
     out.push(Shape::galley(origin, g, FG()));
     let cr = Rect::from_min_size(origin + cur.min.to_vec2(), vec2(cw, TERM_LH));
-    // block cursor; hollow when the pane is not focused (crossfades with focus)
+    if draw_cursor {
+        cursor_shapes(out, cr, foc, 1.0);
+    }
+    cr
+}
+
+/// Block cursor; hollow when the pane is not focused (crossfades with focus).
+pub fn cursor_shapes(out: &mut Vec<Shape>, cr: Rect, foc: f32, op: f32) {
     if foc > 0.0 {
-        out.push(Shape::Rect(RectShape::filled(cr, 0.0, alpha(FOCUS(), foc))));
+        out.push(Shape::Rect(RectShape::filled(cr, 0.0, alpha(CURSOR(), foc * op))));
     }
     if foc < 1.0 {
-        out.push(Shape::Rect(RectShape::stroke(cr, 0.0, Stroke::new(1.0, alpha(FOCUS(), 1.0 - foc)), egui::StrokeKind::Inside)));
+        out.push(Shape::Rect(RectShape::stroke(cr, 0.0, Stroke::new(1.0, alpha(CURSOR(), (1.0 - foc) * op)), egui::StrokeKind::Inside)));
     }
 }
 

@@ -720,6 +720,9 @@ impl Panes {
 
     // ---------------- v3 helpers ----------------
     /// The Chart title (follows the Runs selection).
+    pub fn secs_machine(&self, si: usize) -> usize {
+        self.secs[si].machine
+    }
     pub fn chart_title(&self) -> String {
         format!("{}-s{}", chart::ARMS[self.arm], self.seed + 1)
     }
@@ -1020,21 +1023,27 @@ impl Panes {
                 }
                 Event::Key { key: egui::Key::Enter, pressed: true, modifiers, .. } if !modifiers.ctrl && !modifiers.command && !modifiers.shift => {
                     let c = p.buf.trim().to_string();
-                    let mut l = kinds::prompt(machine);
+                    let mut l = kinds::prompt_for(machine, p.agent);
                     l.push((p.buf.clone(), FG()));
                     p.lines.push(l);
                     p.buf.clear();
+                    if let Some(a) = p.agent {
+                        if !c.is_empty() {
+                            p.lines.push(vec![(format!("(mockup) {} would answer here.", crate::model::agent(a).1), ANSI()[8])]);
+                            p.lines.push(vec![]);
+                        }
+                        continue;
+                    }
+                    if let Some(a) = crate::model::AGENTS.iter().find(|a| a.0 == c) {
+                        p.agent = Some(a.0);
+                        kinds::agent_lines(&mut p.lines, machine, a.1, a.2, a.3, a.4, false);
+                        continue;
+                    }
                     match c.as_str() {
                         "" => {}
                         "clear" => p.lines.clear(),
                         "ls" => p.lines.push(vec![("configs/".into(), ANSI()[4]), ("  ".into(), FG()), ("src/".into(), ANSI()[4]), ("  pyproject.toml".into(), FG())]),
                         "btop" => to_btop = true,
-                        "claude" => {
-                            p.lines.push(vec![("✻".into(), ANSI()[3]), (" Claude Code ".into(), FG()), ("· ~/code/world-models".into(), ANSI()[8])]);
-                            p.lines.push(vec![("turing skill loaded · loop mem-carry · 2 items need you".into(), ANSI()[8])]);
-                            p.lines.push(vec![("(mockup: Claude Code is not really running here)".into(), ANSI()[8])]);
-                            p.lines.push(vec![]);
-                        }
                         _ => p.lines.push(vec![(format!("zsh: command not found: {c}"), ANSI()[1])]),
                     }
                 }
@@ -1502,7 +1511,9 @@ impl Panes {
         match pane.kind {
             Kind::Health => kinds::health(&mut bs, sp, body, m),
             Kind::Btop => kinds::btop(&mut bs, sp, body, m, &pane.net),
-            Kind::Term => kinds::term(&mut bs, sp, body, &pane.lines, &pane.buf, m.key, foc),
+            Kind::Term => {
+                kinds::term(&mut bs, sp, body, &pane.lines, &pane.buf, m.key, pane.agent, foc, true);
+            }
             Kind::Batch => kinds::batch(&mut bs, sp, body, series),
             Kind::State => {
                 let hv = if live { hover } else { None };
