@@ -4,6 +4,7 @@ pub mod bench;
 pub mod board;
 pub mod btop;
 pub mod chart;
+pub mod chrome;
 pub mod icons;
 pub mod model;
 pub mod palette;
