@@ -60,6 +60,11 @@ pub struct ChartCache {
     pub end_y: [Option<f32>; 2],
     pub end_v: [f32; 2],
     pub hover: Option<(f64, [Option<f32>; 2])>,
+    /// CHT-08: this chart's cursor (steps), eased toward the shared step
+    pub cur: Option<f64>,
+    pub last: Option<web_time::Instant>,
+    /// CHT-03: the eased y range
+    pub yr: Option<(f32, f32)>,
 }
 
 pub struct ChartState {
@@ -290,7 +295,7 @@ impl Shell {
             cursor_jump: true,
             toggles: HashMap::new(),
             center_themes: false,
-            step_t: None,
+            step_t: Some(crate::chart::N as f64 * 0.75),
             metrics,
             adapter,
             rss: metrics::rss_mb(),

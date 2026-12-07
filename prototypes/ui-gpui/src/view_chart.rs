@@ -24,7 +24,7 @@ impl Shell {
         let (pl, pr, pt, pb) = if small { (8., 60., 10., 8.) } else { (PLOT_L, PLOT_R, PLOT_T, PLOT_B) };
         let ny = if large { 6 } else { 3 };
         let cache_cell = self.cache.clone();
-        let hover = self.chart.hover.filter(|h| h.0 == id).map(|h| h.1);
+        let step_t = self.step_t;
         let cache = self.cache.borrow();
         let empty = ChartCache::default();
         let cc = cache.get(&id).unwrap_or(&empty);
@@ -223,7 +223,13 @@ impl Shell {
                 let x = f32::from(ev.position.x) - f32::from(b.origin.x);
                 let inside = x >= 0.0 && x <= f32::from(b.size.width) && ev.position.y >= b.origin.y - px(PLOT_T) && ev.position.y <= b.origin.y + b.size.height + px(PLOT_B);
                 let h = if inside { Some((id, x)) } else { None };
-                if h != s.chart.hover {
+                if inside {
+                    // CHT-08: hover sets the shared step; every chart's cursor eases to it
+                    let v = s.chart.view;
+                    let t = v.x0 + (x / f32::from(b.size.width).max(1.0)) as f64 * v.span();
+                    s.step_t = Some(t.clamp(0.0, chart::N as f64));
+                }
+                if h != s.chart.hover || inside {
                     s.chart.hover = h;
                     cx.notify();
                 }
@@ -267,9 +273,43 @@ impl Shell {
                         let ox = f32::from(plot.origin.x);
                         let oy = f32::from(plot.origin.y);
                         let (lo, hi) = chart::decimate(&series, v, pw, arms, &mut cc.cols);
-                        let pad = (hi - lo).max(1e-3) * 0.04;
-                        let (lo, hi) = (lo - pad, hi + pad);
+                        // CHT-03: the range eases toward data min/max ± pad by 25 % per (60 Hz) frame
+                        let pad = ((hi - lo).max(1e-3) * 0.04).min(0.01);
+                        let (tlo, thi) = (lo - pad, hi + pad);
+                        let now = web_time::Instant::now();
+                        let dt = cc.last.map(|l| now.saturating_duration_since(l).as_secs_f32().min(0.064)).unwrap_or(0.0);
+                        cc.last = Some(now);
+                        let (mut lo, mut hi) = cc.yr.unwrap_or((tlo, thi));
+                        if crate::motion::motion_off() {
+                            (lo, hi) = (tlo, thi);
+                        } else {
+                            let k = 1.0 - 0.75f32.powf(dt * 60.0);
+                            lo += (tlo - lo) * k;
+                            hi += (thi - hi) * k;
+                            if (tlo - lo).abs() < (thi - tlo) * 1e-3 && (thi - hi).abs() < (thi - tlo) * 1e-3 {
+                                (lo, hi) = (tlo, thi);
+                            } else {
+                                window.request_animation_frame();
+                            }
+                        }
+                        cc.yr = Some((lo, hi));
                         cc.y_range = (lo, hi);
+                        // CHT-08: the cursor eases toward the shared step, k = 1 − exp(−dt / (focus × 0.9))
+                        let cur = step_t.map(|t| {
+                            let c0 = cc.cur.unwrap_or(t);
+                            let tau = 0.120 * 0.9 * crate::motion::mult();
+                            let c1 = if tau <= 0.0 { t } else { c0 + (t - c0) * (1.0 - (-(dt / tau) as f64).exp()) };
+                            let c1 = if (t - c1).abs() < v.span() / pw.max(1) as f64 * 0.05 { t } else { c1 };
+                            if c1 != t {
+                                window.request_animation_frame();
+                            }
+                            c1
+                        });
+                        cc.cur = cur;
+                        let hover = cur.and_then(|c| {
+                            let x = ((c - v.x0) / v.span() * pw as f64) as f32;
+                            (x >= 0.0 && x < pw as f32).then_some(x)
+                        });
                         let ymap = |y: f32| oy + (1.0 - (y - lo) / (hi - lo)) * ph;
                         for i in 0..=ny {
                             if small {

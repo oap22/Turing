@@ -148,6 +148,7 @@ pub fn run(series: Arc<Series>, out: PathBuf, view: &str, w: f32, h: f32) {
                     if let Some(b) = s.chart_bounds() {
                         let id = s.panes.visible().into_iter().find(|p| s.panes.panes[p].kind == Kind::Chart).unwrap();
                         s.chart.hover = Some((id, f32::from(b.size.width) * 0.62));
+                        s.step_t = Some(s.chart.view.x0 + 0.62 * s.chart.view.span());
                     }
                 }
                 _ => v3_stage2(s, &v, window, cx),
