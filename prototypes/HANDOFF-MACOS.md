@@ -7,8 +7,8 @@ Build a native macOS app on Owen's MacBook that connects to Cthulhu (the RTX Spa
 tailnet. It is the client half of Turing v2. Cthulhu runs the work and `turingd`. The Mac shows the UI.
 
 ## Where things stand (8 Dec 2026)
-- Repo: `~/code/research/Turing` on Cthulhu, branch `main`. About 10 commits are **not pushed**; the
-  GitHub repo is public, so only push when Owen says so.
+- Repo: github.com/oap22/Turing, branch `main` (pushed 8 Dec 2026). On the Mac: `git clone git@github.com:oap22/Turing.git`.
+  The repo is public, so only push when Owen says so.
 - Read first: `docs/design/DESIGN.md` (Part H), `prototypes/TRY-ME.md`, `PROGRESS.md`, `prototypes/SPEC.md`.
 - Three UI prototypes of the same slice (Health pane, 10M-point chart, board, palette, F12 perf overlay):
   `prototypes/ui-gpui`, `prototypes/ui-wgpu`, `prototypes/ui-egui`. Each has a `RESULTS.md`.
@@ -28,10 +28,9 @@ tailnet. It is the client half of Turing v2. Cthulhu runs the work and `turingd`
 2. **Browser builds don't render in Owen's Mac Chrome.** A probe (`prototypes/gfx-probe`,
    http://cthulhu-wsl:8790/) showed WebGPU, WebGL2 and WebGL1 all missing in Chrome 158 on macOS.
    That points to Chrome's hardware acceleration being off (check `chrome://gpu`). Plain http also
-   hides WebGPU. A native app avoids both problems.
-3. Getting the code onto the Mac: the commits are only on Cthulhu. Either clone over the tailnet
-   (`git clone owen@cthulhu-wsl:code/research/Turing`, if SSH to WSL works; unknown) or have Owen
-   approve a push.
+   hides WebGPU. Owen turned acceleration on and WebGL2 now works; WebGPU still needs https.
+3. Browser builds now work in Mac Chrome once graphics acceleration was on (WebGL2 via ANGLE Metal,
+   Apple M4 Pro).
 
 ## Suggested first steps on the Mac
 1. Get the repo. Build `prototypes/ui-gpui` for macOS (`cargo run --release`). Note any Mac-specific fixes.
