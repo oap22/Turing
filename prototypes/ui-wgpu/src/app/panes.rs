@@ -5,7 +5,7 @@
 use super::chart::{self, fmt_count, nice_step, ColVal};
 use super::model::Mach;
 use super::theme::*;
-use super::tree::{dur, Kind, Pid};
+use super::tree::{dur, Kind, Pid, WS_PANES};
 use super::{btop, icons, term, App, Hit, Tool};
 use crate::gfx::anim::{ease, lerp};
 use crate::gfx::paint::{alpha, mix, Align, Painter, Rect, Rgba};
@@ -101,7 +101,7 @@ fn dashed(p: &mut Painter, r: Rect, rad: f32, c: Rgba) {
 impl App {
     pub fn draw_panes(&mut self, p: &mut Painter, area: Rect) {
         let now = self.now;
-        self.sh.dividers.clear();
+        let div0 = self.sh.dividers.len();
         // ---- sections, side by side (flex with animated grows; hidden ones also lose their gap)
         let n = self.sh.sections.len();
         // phone width: only the focused pane's section is shown (no animation)
@@ -112,6 +112,7 @@ impl App {
             .iter()
             .enumerate()
             .map(|(i, s)| match narrow_sec {
+                _ if s.ws != WS_PANES => 0.0,
                 Some(ns) => if i == ns { s.base } else { 0.0 },
                 None => s.grow.get(now).max(0.0),
             })
@@ -141,32 +142,49 @@ impl App {
         for si in 0..n {
             let sec_op = self.sh.sections[si].op.get(now);
             let hr = self.sh.sections[si].head;
-            if hr.w < 2.0 || sec_op <= 0.001 {
+            if self.sh.sections[si].ws != WS_PANES || hr.w < 2.0 || sec_op <= 0.001 {
                 continue;
             }
             p.save();
             p.opacity *= sec_op;
             p.clip_to(Rect::new(hr.x - 2.0, hr.y, hr.w + 4.0, area.h));
             self.draw_section_head(p, si, hr);
-            let ar = self.sh.sections[si].area;
-            let root = self.sh.sections[si].root;
-            self.sh.layout(root, ar, now);
             p.opacity *= self.sh.sections[si].area_op.get(now);
-            let mut ids = Vec::new();
-            self.sh.panes_in(root, &mut ids);
-            let has_zoom = zoomed.map(|z| self.sh.pane(z).sec == si).unwrap_or(false);
-            for id in ids {
-                if Some(id) == zoomed {
-                    continue;
-                }
-                let r = self.sh.pane(id).rect;
-                let a = if has_zoom { 1.0 - zf } else { 1.0 };
-                self.draw_pane_animated(p, id, r, a, a > 0.5 && sec_op > 0.5);
-            }
+            self.draw_section_body(p, si, zoomed, zf, sec_op > 0.5);
             p.restore();
         }
-        // dividers: hover handle
-        for (r, nid, k, dir) in self.sh.dividers.clone() {
+        self.draw_divider_handles(p, div0);
+        // zoomed pane on top (layer 1, so it covers the other panes' text too)
+        if let Some(z) = zoomed {
+            if self.sh.sections[self.sh.pane(z).sec].ws == WS_PANES {
+                self.draw_zoomed(p, z, zt);
+            }
+        }
+    }
+
+    /// Lay out one section's tree in its area and draw its panes (not the zoomed one).
+    pub fn draw_section_body(&mut self, p: &mut Painter, si: usize, zoomed: Option<Pid>, zf: f32, live: bool) {
+        let now = self.now;
+        let ar = self.sh.sections[si].area;
+        let root = self.sh.sections[si].root;
+        self.sh.layout(root, ar, now);
+        let mut ids = Vec::new();
+        self.sh.panes_in(root, &mut ids);
+        let has_zoom = zoomed.map(|z| self.sh.pane(z).sec == si).unwrap_or(false);
+        for id in ids {
+            if Some(id) == zoomed {
+                continue;
+            }
+            let r = self.sh.pane(id).rect;
+            let a = if has_zoom { 1.0 - zf } else { 1.0 };
+            self.draw_pane_animated(p, id, r, a, a > 0.5 && live);
+        }
+    }
+
+    /// Divider hit rects (and the hover handle) for dividers laid out since index `from`.
+    pub fn draw_divider_handles(&mut self, p: &mut Painter, from: usize) {
+        let divs: Vec<_> = self.sh.dividers[from.min(self.sh.dividers.len())..].to_vec();
+        for (r, nid, k, dir) in divs {
             let h = Hit::Divider(nid, k);
             if self.hover == Some(h) || matches!(self.drag_divider(), Some((a, b)) if a == nid && b == k) {
                 let hr = if dir == super::tree::Dir::Row { Rect::new(r.cx() - 1.0, r.cy() - 14.0, 2.0, 28.0) } else { Rect::new(r.cx() - 14.0, r.cy() - 1.0, 28.0, 2.0) };
@@ -174,19 +192,22 @@ impl App {
             }
             self.hits.push((r, h));
         }
-        // zoomed pane on top (layer 1, so it covers the other panes' text too)
-        if let Some(z) = zoomed {
-            let pane = self.sh.pane(z);
-            let si = pane.sec;
-            let from = pane.rect;
-            let to = self.sh.sections[si].area;
-            let r = Rect::new(lerp(from.x, to.x, zt), lerp(from.y, to.y, zt), lerp(from.w, to.w, zt), lerp(from.h, to.h, zt));
-            p.save();
-            p.layer(1);
-            p.opacity *= self.sh.sections[si].op.get(now) * self.sh.sections[si].area_op.get(now);
-            self.draw_pane_animated(p, z, r, 1.0, true);
-            p.restore();
-        }
+    }
+
+    /// The zoomed pane grows from its rect to its section's area, in layer 1 (above the
+    /// other panes' text).
+    pub fn draw_zoomed(&mut self, p: &mut Painter, z: Pid, zt: f32) {
+        let now = self.now;
+        let pane = self.sh.pane(z);
+        let si = pane.sec;
+        let from = pane.rect;
+        let to = self.sh.sections[si].area;
+        let r = Rect::new(lerp(from.x, to.x, zt), lerp(from.y, to.y, zt), lerp(from.w, to.w, zt), lerp(from.h, to.h, zt));
+        p.save();
+        p.layer(1);
+        p.opacity *= self.sh.sections[si].op.get(now) * self.sh.sections[si].area_op.get(now);
+        self.draw_pane_animated(p, z, r, 1.0, true);
+        p.restore();
     }
 
     fn draw_add_column(&mut self, p: &mut Painter, add: Rect) {
@@ -227,7 +248,7 @@ impl App {
 
     /// Draw a pane with its entrance/exit animation. Closing (scale) and stagger (blur) go
     /// through an offscreen sprite: glyphon text can't be scaled or blurred in place.
-    fn draw_pane_animated(&mut self, p: &mut Painter, id: Pid, r: Rect, a: f32, live: bool) {
+    pub fn draw_pane_animated(&mut self, p: &mut Painter, id: Pid, r: Rect, a: f32, live: bool) {
         let now = self.now;
         let pane = self.sh.pane(id);
         let mut op = a * pane.enter.get(now);
@@ -273,7 +294,7 @@ impl App {
         }
     }
 
-    fn draw_pane(&mut self, p: &mut Painter, id: Pid, r: Rect, live: bool) {
+    pub fn draw_pane(&mut self, p: &mut Painter, id: Pid, r: Rect, live: bool) {
         let now = self.now;
         let hits0 = self.hits.len();
         let (f, hov, kind, body_op, sec) = {
@@ -299,6 +320,8 @@ impl App {
             Kind::Runs => icons::list(p, r.x + 12.0, cy - 7.0, 14.0, ic),
             Kind::Chart => icons::chart_icon(p, r.x + 12.0, cy - 7.0, 14.0, ic),
             Kind::Btop | Kind::Term => icons::term(p, r.x + 12.0, cy - 7.0, 14.0, ic),
+            Kind::State => icons::pulse(p, r.x + 12.0, cy - 7.0, 14.0, ic),
+            Kind::Batch => icons::grid(p, r.x + 12.0, cy - 7.0, 14.0, ic),
         }
         let title = match kind {
             Kind::Chart => format!("{}-s{}", chart::ARMS[self.world.arm], self.world.seed + 1),
@@ -354,6 +377,8 @@ impl App {
                 let focused = self.sh.focus == id;
                 term::draw(p, &self.sh.pane(id).term, body, focused);
             }
+            Kind::State => self.draw_state(p, body),
+            Kind::Batch => self.draw_batch(p, body),
         }
         p.restore();
         p.restore();

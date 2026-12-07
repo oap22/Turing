@@ -289,3 +289,57 @@ A framework would give most of it.
    helper).
 
 Build: incremental release about 25 s (thin LTO). WASM 5.5 MB. Windows exe 10.4 MB.
+
+---
+
+# v2.1: open a run (SPEC-v2 §6)
+
+Owen said that clicking a run to zoom into it was missing. It is in now, in
+`src/app/session.rs` (400 lines), plus about 360 lines of changes elsewhere. **The toolkit
+(`src/gfx`) did not change at all.**
+
+**What works**
+- **Open.** Click a card on the Agents board (a click, not a drag), or pick a `~` item in the
+  palette. A copy of the card grows into the session area (expand 480) while its contents
+  fade. At 55 % the session's panes stagger in, then the copy fades (fast 160). The card's
+  slot stays empty while the copy is in flight.
+- **Close.** Esc, the `‹` button, or the Agents tab. The session rect shrinks into the
+  card's current rect and the card's contents fade back in.
+- A breadcrumb "› mem-carry" sits next to the view switcher.
+- **Tabs.** Overview, Batch and Runs. Switch with Ctrl+Shift+[ / ] or a click. The old tab
+  slides 20 px out and fades; the new one slides in (tab 140).
+- Each tab is a real split tree from the mockup's `WTABS`, so split, close, undo, zoom,
+  focus moves and divider drags all work inside a tab. Each tab remembers its own focused
+  pane.
+- **State pane.** The headline (number in the ok colour) and the sub-line. A "Batch cap
+  reached. Continue?" box with Continue / Stop here: an answer clears the ask, changes the
+  mem-carry card's state line and shows a notice.
+- **Batch pane.** For carry2x and carry4x: a track from −0.04 to +0.08 with the zero line,
+  a dashed MDE line, the CI bar, seed dots, a mean tick and a verdict ("Better", "Running",
+  and so on). It has axis labels and a caption, and uses the mockup's `stats()` (t = 2.776).
+- **Quick look.** Ctrl+Y works from any view: a floating Chart scales from 0.96 and fades
+  (float 130). Esc closes it.
+- Screenshots: `results/v2/session-overview.png`, `session-batch.png`,
+  `session-open-mid.png`, `quicklook.png`.
+
+**Missing or faked**
+- Every card opens the same session (mem-carry's data on cthulhu), as in the mockup.
+- The seed dots don't glide when the data changes (the mockup animates `left`).
+- The breadcrumb is hidden at phone width.
+- Ctrl+Shift+[ / ] may differ on non-US keyboard layouts (unknown).
+
+**Bench** (`results/v2/bench-v2.1.json`). It ran on llvmpipe (CPU) while the machine was
+busy (load average 27 on 20 cores), so all numbers are noisy. Even the unchanged chart pan
+fell from 51 to 35 fps against the v2 run.
+- The anim script gains: open session, Ctrl+Shift+] twice, Ctrl+Shift+[ once, quick look on
+  and off, close session. As before, the script runs twice.
+- Anim frames: 332, p50 19.1 ms, p99 86.5 ms, 186 dropped.
+- Input to first motion: p50 34.2 ms, n = 48. That is every scripted input, including the
+  card clicks.
+- The app's own work is still under 2 ms per frame (build 0.76 + prepare 0.96). The rest is
+  the CPU rasteriser.
+
+**What was hard.** Very little was new. The split tree from v2 took a "which area has the
+keyboard" switch (`ctx`). After that, the tabs and the quick look are just more sections.
+The expander needed the card drawn at the card's own size, clipped inside a growing rect.
+Scaling the quick look needs a sprite again, because text can't be scaled.

@@ -62,6 +62,11 @@ fn mach0(a: &App) -> Option<Rect> {
     a.hit_rect(Hit::Machine(0))
 }
 
+/// The mem-carry card (opens the session view).
+fn card_mem(a: &App) -> Option<Rect> {
+    a.hit_rect(Hit::Card(1)).map(|r| Rect::new(r.x + 20.0, r.y + 40.0, 10.0, 10.0))
+}
+
 fn delete_btn(a: &App) -> Option<Rect> {
     a.hits.iter().find(|(_, h)| matches!(h, Hit::Delete(_))).map(|(r, _)| *r)
 }
@@ -127,11 +132,21 @@ impl Script {
                 Step::Click(mach1),
                 Step::Click(mach0),
                 k(K::Char('2'), false),
+                // v2.1: open the run, switch tabs, quick look, close
+                Step::Click(card_mem),
+                k(K::Char(']'), true),
+                k(K::Char(']'), true),
+                k(K::Char('['), true),
+                k(K::Char('y'), false),
+                k(K::Char('y'), false),
+                Step::Anim(Input::Key { key: K::Escape, ctrl: false, alt: false, shift: false }),
                 k(K::Char('1'), false),
             ];
             for st in seq {
+                // opening a session: expand 480 + the stagger, so wait longer after it
+                let gap = if matches!(st, Step::Click(f) if f as usize == card_mem as usize) { 1.4 } else { 0.6 };
                 s.push((t, st));
-                t += 0.6;
+                t += gap;
             }
             t += 0.6; // let the stagger finish
         }

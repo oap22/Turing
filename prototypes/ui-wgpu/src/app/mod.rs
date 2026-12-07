@@ -9,6 +9,7 @@ pub mod model;
 pub mod palette;
 pub mod panes;
 pub mod perf;
+pub mod session;
 pub mod term;
 pub mod theme;
 pub mod tree;
@@ -57,6 +58,10 @@ pub enum Hit {
     Undo(UndoKind),
     Machine(usize),
     BoardBg,
+    WBack,
+    WTab(usize),
+    StateAnswer(bool),
+    QlBox,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -95,6 +100,8 @@ pub enum Input {
 pub enum ViewKind {
     Panes,
     Agents,
+    /// a run opened from the Agents board
+    Session,
 }
 
 pub struct Notice {
@@ -166,6 +173,17 @@ pub struct App {
     next_dot: f64,
     pub frames: u64,
     pub narrow: bool,
+    // session view (SPEC-v2 §6)
+    pub view_area: Rect,
+    pub exp: Option<session::Expander>,
+    pub sess_card: Option<u32>,
+    pub pending_open: Option<u32>,
+    press_card: Option<u32>,
+    pub wcur: usize,
+    pub wprev: usize,
+    pub wtab: Tween,
+    pub ql: Tween,
+    pub ql_open: bool,
 }
 
 impl App {
@@ -215,6 +233,16 @@ impl App {
             next_dot: 0.32,
             frames: 0,
             narrow: false,
+            view_area: Rect::default(),
+            exp: None,
+            sess_card: None,
+            pending_open: None,
+            press_card: None,
+            wcur: 0,
+            wprev: 0,
+            wtab: Tween::linear(1.0),
+            ql: Tween::linear(0.0),
+            ql_open: false,
         }
     }
 
@@ -241,7 +269,7 @@ impl App {
     /// Is a UI animation (not data ticks) running? Used by the bench's anim block.
     pub fn ui_animating(&self) -> bool {
         let n = self.now;
-        self.seg_x.active(n) || self.view_fade.active(n) || self.mthumb_y.active(n) || self.sh.animating(n) || self.board.animating(n)
+        self.seg_x.active(n) || self.view_fade.active(n) || self.mthumb_y.active(n) || self.sh.animating(n) || self.board.animating(n) || self.exp.is_some() || self.wtab.active(n) || self.ql.active(n)
     }
 
     /// Anything still moving? (drives continuous redraw vs. idle ticks)
@@ -275,6 +303,11 @@ impl App {
             self.view_fade = Tween { from: 0.0, to: 1.0, start: self.now, dur: dur::VIEW, linear: false };
             self.drag = None;
             self.menu = None;
+            match v {
+                ViewKind::Panes => self.sh.switch_ctx(tree::WS_PANES),
+                ViewKind::Session => self.sh.switch_ctx(self.wcur as u8 + 1),
+                ViewKind::Agents => {}
+            }
             if v == ViewKind::Panes {
                 // stagger in: each pane 55 ms after the previous
                 for (i, id) in self.sh.visible_panes().into_iter().enumerate() {
@@ -288,11 +321,11 @@ impl App {
         let now = self.now;
         self.mfocus = k;
         self.menu = None;
-        if k > 0 && !self.sh.sections.iter().any(|s| s.machine == k - 1) {
+        if k > 0 && !self.sh.sections.iter().any(|s| s.ws == tree::WS_PANES && s.machine == k - 1) {
             self.sh.add_section(k - 1, Spec::S(Dir::Col, vec![(1.0, Spec::P(Kind::Health)), (1.0, Spec::P(Kind::Btop))]), 1.0, now, true);
         }
         let mut first = None;
-        for s in self.sh.sections.iter_mut() {
+        for s in self.sh.sections.iter_mut().filter(|s| s.ws == tree::WS_PANES) {
             let show = k == 0 || s.machine == k - 1;
             s.grow.set(if show { s.base } else { 0.0001 }, now, dur::SPLIT);
             s.op.set(if show { 1.0 } else { 0.0 }, now, dur::SPLIT);
@@ -407,19 +440,42 @@ impl App {
                 }
             }
             ActionId::Machine(k) => self.focus_machine(k),
+            ActionId::QuickLook => self.toggle_ql(),
+            ActionId::Open(id) => {
+                if self.view == ViewKind::Session {
+                    self.sh.unzoom_now();
+                }
+                self.set_view(ViewKind::Agents);
+                self.pending_open = Some(id);
+            }
         }
     }
 
     /// Make sure a chart pane exists (the v1 pan bench needs one): split cthulhu's Health.
     pub fn ensure_chart(&mut self) -> Pid {
-        if let Some(p) = self.sh.panes.iter().find(|p| p.kind == Kind::Chart && p.closing.is_none()) {
-            return p.id;
+        let sh = &self.sh;
+        if let Some(p) = sh.panes.iter().find(|p| p.kind == Kind::Chart && p.closing.is_none() && sh.sections[p.sec].ws == tree::WS_PANES) {
+            let id = p.id;
+            self.active_chart = Some(id);
+            return id;
         }
         let root = self.sh.sections[0].root;
         let h = self.sh.first_pane(root);
         let id = self.sh.split(h, Dir::Row, Kind::Chart, self.now);
         self.active_chart = Some(id);
         id
+    }
+
+    /// Open the palette with the agent sessions as `~` items.
+    pub fn open_palette(&mut self) {
+        self.palette.extra = self
+            .board
+            .cards
+            .iter()
+            .filter(|c| c.col != board::Col::Settled && c.deleting.is_none())
+            .map(|c| (c.q.clone(), format!("agent · {}", c.loop_name), c.id))
+            .collect();
+        self.palette.open(self.now);
     }
 
     pub fn toggle_perf(&mut self) {
@@ -536,8 +592,13 @@ impl App {
         match h {
             Some(Hit::SegPanes) => self.set_view(ViewKind::Panes),
             Some(Hit::Machine(i)) => self.focus_machine(i),
+            Some(Hit::SegAgents) if self.view == ViewKind::Session => self.close_session(),
             Some(Hit::SegAgents) => self.set_view(ViewKind::Agents),
-            Some(Hit::Search) => self.palette.open(self.now),
+            Some(Hit::WBack) => self.close_session(),
+            Some(Hit::WTab(i)) => self.go_tab(i),
+            Some(Hit::StateAnswer(yes)) => self.answer_ask(yes),
+            Some(Hit::QlBox) => {}
+            Some(Hit::Search) => self.open_palette(),
             Some(Hit::Gear) => self.toggle_perf(),
             Some(Hit::ChartPlot(id)) => {
                 self.sh.set_focus(id, now);
@@ -608,7 +669,12 @@ impl App {
                 }
             }
             Some(Hit::Undo(UndoKind::Close)) => self.undo_close(),
-            Some(Hit::Card(_)) | Some(Hit::BoardBg) => {
+            Some(Hit::Card(id)) => {
+                // a click without a drag opens the run; a drag still scrolls the board
+                self.press_card = Some(id);
+                self.drag = Some(Drag::Board { last: p });
+            }
+            Some(Hit::BoardBg) => {
                 self.drag = Some(Drag::Board { last: p });
             }
             _ => {}
@@ -642,6 +708,11 @@ impl App {
     fn on_up(&mut self, p: [f32; 2]) {
         self.mouse = p;
         self.drag = None;
+        if let Some(id) = self.press_card.take() {
+            if dist(p, self.down_at) < 5.0 && self.view == ViewKind::Agents {
+                self.open_session(id);
+            }
+        }
     }
 
     fn on_wheel(&mut self, p: [f32; 2], dy: f32) {
@@ -662,7 +733,7 @@ impl App {
             return;
         }
         // scroll a Runs pane
-        let target = self.sh.panes.iter().find(|x| x.kind == Kind::Runs && x.rect.contains(p) && x.closing.is_none()).map(|x| x.id);
+        let target = self.sh.panes.iter().find(|x| x.kind == Kind::Runs && x.rect.contains(p) && x.closing.is_none() && self.sh.section_visible(x.sec)).map(|x| x.id);
         if let Some(id) = target {
             self.sh.pane_mut(id).scroll -= dy * 30.0;
         }
@@ -678,7 +749,7 @@ impl App {
             return;
         }
         if ctrl && lower == K::Char('k') {
-            if self.palette.open { self.palette.close(self.now) } else { self.palette.open(self.now) }
+            if self.palette.open { self.palette.close(self.now) } else { self.open_palette() }
             return;
         }
         if self.palette.open {
@@ -719,8 +790,12 @@ impl App {
         }
         let now = self.now;
         if ctrl {
-            let panes = self.view == ViewKind::Panes;
+            let panes = self.view == ViewKind::Panes || self.view == ViewKind::Session;
+            let sess = self.view == ViewKind::Session;
             match lower {
+                K::Char('y') => self.toggle_ql(),
+                K::Char('[') | K::Char('{') if sess => self.go_tab(self.wcur.saturating_sub(1)),
+                K::Char(']') | K::Char('}') if sess => self.go_tab(self.wcur + 1),
                 K::Char('1') => self.set_view(ViewKind::Panes),
                 K::Char('2') => self.set_view(ViewKind::Agents),
                 K::Char('z') => {
@@ -740,7 +815,7 @@ impl App {
             }
             return;
         }
-        if self.view == ViewKind::Panes {
+        if self.view == ViewKind::Panes || self.view == ViewKind::Session {
             // typing goes to a focused terminal
             let f = self.sh.focus;
             let is_term = self.sh.try_pane(f).map(|p| p.kind == Kind::Term && p.closing.is_none()).unwrap_or(false);
@@ -767,7 +842,11 @@ impl App {
         }
         if key == K::Escape {
             self.drag = None;
-            self.sh.unzoom(now);
+            if self.ql_open {
+                self.toggle_ql();
+            } else if !self.sh.unzoom(now) && self.view == ViewKind::Session {
+                self.close_session();
+            }
         }
     }
 
@@ -856,6 +935,7 @@ impl App {
             }
         }
         self.sh.update(now);
+        self.update_session(now);
         for ev in self.board.update(now) {
             match ev {
                 board::Event::Approved(yes) => {
@@ -870,6 +950,7 @@ impl App {
     /// Build the whole frame into the painter.
     pub fn build(&mut self, p: &mut Painter) {
         self.hits.clear();
+        self.sh.dividers.clear();
         self.chart_settling = false;
         self.frames += 1;
         let now = self.now;
@@ -882,6 +963,7 @@ impl App {
         }
         self.draw_top_bar(p, w);
         let area = Rect::new(mbar_w + if self.narrow { 10.0 } else { 0.0 }, 46.0, w - mbar_w - if self.narrow { 20.0 } else { 10.0 }, h - 46.0 - 10.0);
+        self.view_area = area;
         // pane hover (tools fade in, 90 ms)
         let hover_pane = {
             let sh = &self.sh;
@@ -892,7 +974,7 @@ impl App {
                 _ => sh.panes.iter().filter(|p| p.rect.contains(m) && p.closing.is_none() && sh.section_visible(p.sec)).map(|p| p.id).last(),
             }
         };
-        let in_panes = self.view == ViewKind::Panes;
+        let in_panes = self.view == ViewKind::Panes || self.view == ViewKind::Session;
         for pn in self.sh.panes.iter_mut() {
             let on = in_panes && hover_pane == Some(pn.id);
             pn.hover_f.set(if on { 1.0 } else { 0.0 }, now, 0.09);
@@ -918,6 +1000,8 @@ impl App {
         let v = self.view;
         self.draw_view(p, v, area);
         p.restore();
+        self.draw_expander(p);
+        self.draw_ql(p);
         self.draw_notices(p);
         self.draw_menu(p);
         self.draw_palette(p);
@@ -930,6 +1014,7 @@ impl App {
         match v {
             ViewKind::Panes => self.draw_panes(p, area),
             ViewKind::Agents => self.draw_board(p, Rect::new(area.x, area.y - 2.0, area.w + 10.0, area.h + 12.0)),
+            ViewKind::Session => self.draw_session(p, area),
         }
     }
 
@@ -944,7 +1029,7 @@ impl App {
         p.rect(seg, 9.0, H4);
         let (tx, tw) = match self.view {
             ViewKind::Panes => (seg.x + 2.0, pw),
-            ViewKind::Agents => (seg.x + 2.0 + pw, aw),
+            ViewKind::Agents | ViewKind::Session => (seg.x + 2.0 + pw, aw),
         };
         if self.seg_x.to < 0.0 {
             self.seg_x.snap(tx);
@@ -959,7 +1044,7 @@ impl App {
         let ar = Rect::new(seg.x + 2.0 + pw, seg.y + 2.0, aw, seg.h - 4.0);
         let hov = |h: Hit, s: &Self| s.hover == Some(h);
         let pc = if self.view == ViewKind::Panes || hov(Hit::SegPanes, self) { FG } else { MUTE };
-        let ac = if self.view == ViewKind::Agents || hov(Hit::SegAgents, self) { FG } else { MUTE };
+        let ac = if self.view != ViewKind::Panes || hov(Hit::SegAgents, self) { FG } else { MUTE };
         p.text_mid(pr.x + 12.0, pr.cy(), "Panes", &T13M, pc, Align::Left);
         let aw0 = p.text_mid(ar.x + 12.0, ar.cy(), "Agents", &T13M, ac, Align::Left)[0];
         if need > 0 {
@@ -969,6 +1054,7 @@ impl App {
         }
         self.hits.push((pr, Hit::SegPanes));
         self.hits.push((ar, Hit::SegAgents));
+        self.draw_crumb(p, seg.r() + 10.0, seg.cy());
         // right: search pill + gear
         let label = if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl K" };
         let lw = p.measure(label, &M10)[0];

@@ -20,7 +20,15 @@ pub mod dur {
     pub const VIEW: f32 = 0.22;
     pub const IN: f32 = 0.52;
     pub const STAG: f64 = 0.055;
+    pub const TAB: f32 = 0.14;
+    pub const FLOAT: f32 = 0.13;
+    pub const EXPAND: f32 = 0.48;
 }
+
+/// Which area a section belongs to: the Panes view, a session tab, or the quick look.
+pub const WS_PANES: u8 = 0;
+pub const WS_QL: u8 = 4;
+
 
 pub const DIV: f32 = 8.0;
 
@@ -37,6 +45,8 @@ pub enum Kind {
     Chart,
     Btop,
     Term,
+    State,
+    Batch,
 }
 
 impl Kind {
@@ -47,6 +57,8 @@ impl Kind {
             Kind::Chart => "Chart",
             Kind::Btop => "btop",
             Kind::Term => "Terminal",
+            Kind::State => "State",
+            Kind::Batch => "Batch",
         }
     }
 }
@@ -108,6 +120,8 @@ pub struct Section {
     pub area: Rect,
     pub head: Rect,
     pub removing: bool,
+    /// WS_PANES, 1..=3 = session tab, WS_QL
+    pub ws: u8,
 }
 
 pub struct Undo {
@@ -128,6 +142,10 @@ pub struct Shell {
     pub zoom_fade: Tween,
     pub undo: Vec<Undo>,
     pub dividers: Vec<(Rect, Nid, usize, Dir)>,
+    /// the area that has the keyboard (WS_PANES or a session tab)
+    pub ctx: u8,
+    /// remembered focus per area
+    pub ctx_focus: [Pid; 5],
     next_pid: Pid,
 }
 
@@ -148,15 +166,58 @@ impl Shell {
             zoom_fade: Tween::linear(0.0),
             undo: Vec::new(),
             dividers: Vec::new(),
+            ctx: WS_PANES,
+            ctx_focus: [0; 5],
             next_pid: 1,
         };
         use Spec::*;
         s.add_section(0, S(Dir::Col, vec![(1.0, P(Kind::Health)), (1.25, P(Kind::Runs))]), 1.15, 0.0, false);
         s.add_section(1, S(Dir::Col, vec![(1.0, P(Kind::Health)), (1.0, P(Kind::Btop))]), 1.0, 0.0, false);
         s.add_section(2, P(Kind::Term), 0.9, 0.0, false);
+        // the session view's tabs (the mockup's WTABS) and the quick look, all on cthulhu
+        let tabs = [
+            S(Dir::Col, vec![(0.42, P(Kind::State)), (1.0, S(Dir::Row, vec![(1.7, P(Kind::Chart)), (1.0, P(Kind::Runs))]))]),
+            S(Dir::Row, vec![(1.25, P(Kind::Batch)), (1.0, P(Kind::Chart))]),
+            S(Dir::Row, vec![(1.0, P(Kind::Runs)), (1.5, S(Dir::Col, vec![(1.7, P(Kind::Chart)), (1.0, P(Kind::Term))]))]),
+            P(Kind::Chart),
+        ];
+        for (i, spec) in tabs.into_iter().enumerate() {
+            let si = s.add_section(0, spec, 1.0, 0.0, false);
+            s.sections[si].ws = i as u8 + 1;
+            s.ctx_focus[i + 1] = s.first_pane(s.sections[si].root);
+        }
+        let ql = s.ctx_focus[WS_QL as usize];
+        s.pane_mut(ql).focus_f.snap(1.0);
         s.focus = s.first_pane(s.sections[0].root);
+        s.ctx_focus[0] = s.focus;
         s.pane_mut(s.focus).focus_f.snap(1.0);
         s
+    }
+
+    /// The section of a session tab (1..=3) or the quick look.
+    pub fn ws_section(&self, ws: u8) -> usize {
+        self.sections.iter().position(|s| s.ws == ws).unwrap()
+    }
+
+    /// Move the keyboard to another area; each area remembers its own focused pane.
+    pub fn switch_ctx(&mut self, c: u8) {
+        if c == self.ctx {
+            return;
+        }
+        self.unzoom_now();
+        self.ctx_focus[self.ctx as usize] = self.focus;
+        if let Some(p) = self.panes.iter_mut().find(|p| p.id == self.focus) {
+            p.focus_f.snap(0.0);
+        }
+        self.ctx = c;
+        let mut f = self.ctx_focus[c as usize];
+        if !self.try_pane(f).map(|p| p.closing.is_none() && self.section_visible(p.sec)).unwrap_or(false) {
+            f = self.visible_panes().first().copied().unwrap_or(f);
+        }
+        self.focus = f;
+        if let Some(p) = self.panes.iter_mut().find(|p| p.id == f) {
+            p.focus_f.snap(1.0);
+        }
     }
 
     pub fn add_section(&mut self, machine: usize, spec: Spec, base: f32, now: f64, entering: bool) -> usize {
@@ -168,7 +229,7 @@ impl Shell {
             grow = Tween { from: 0.0001, to: base, start: now, dur: dur::SPLIT, linear: false };
             op = Tween { from: 0.0, to: 1.0, start: now, dur: dur::CLOSE, linear: true };
         }
-        self.sections.push(Section { machine, root, base, grow, op, area_op: Tween::linear(1.0), swap: None, area: Rect::default(), head: Rect::default(), removing: false });
+        self.sections.push(Section { machine, root, base, grow, op, area_op: Tween::linear(1.0), swap: None, area: Rect::default(), head: Rect::default(), removing: false, ws: WS_PANES });
         si
     }
 
@@ -259,7 +320,7 @@ impl Shell {
 
     pub fn section_visible(&self, si: usize) -> bool {
         let s = &self.sections[si];
-        s.op.to > 0.5 && !s.removing
+        s.ws == self.ctx && s.op.to > 0.5 && !s.removing
     }
 
     /// Visible panes (for focus moves, stagger).
@@ -318,6 +379,10 @@ impl Shell {
 
     pub fn set_focus(&mut self, id: Pid, now: f64) {
         if self.try_pane(id).is_none() || id == self.focus {
+            return;
+        }
+        // panes outside the active area (the quick look) don't take focus
+        if self.sections[self.pane(id).sec].ws != self.ctx {
             return;
         }
         let old = self.focus;

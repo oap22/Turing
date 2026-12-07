@@ -47,3 +47,4 @@ pub const T125M: TStyle = TStyle::new(Font::SansMed, 12.5).lh(16.0);
 pub const T115: TStyle = TStyle::new(Font::Sans, 11.5).lh(15.0);
 pub const M15: TStyle = TStyle::new(Font::Mono, 15.0).lh(17.0);
 pub const M26: TStyle = TStyle::new(Font::Mono, 26.0).lh(28.0);
+pub const T19M: TStyle = TStyle::new(Font::SansMed, 19.0).lh(25.0);

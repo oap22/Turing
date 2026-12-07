@@ -59,6 +59,8 @@ pub struct Board {
     pub undo: Option<(Card, usize)>,
     pub scroll: f32,
     pub max_scroll: f32,
+    /// a card whose copy is flying to/from the session view: its slot stays empty
+    pub hidden: Option<u32>,
     rng: u64,
 }
 
@@ -111,7 +113,7 @@ impl Board {
             card(12, Settled, "mem-carry", "", "b00 smoke test", "cthulhu", "", "4d", &[], None),
         ];
         cards[7].unread = true;
-        Board { cards, ghosts: Vec::new(), undo: None, scroll: 0.0, max_scroll: 0.0, rng: 0x1234_5678_9abc_def1 }
+        Board { cards, ghosts: Vec::new(), undo: None, scroll: 0.0, max_scroll: 0.0, hidden: None, rng: 0x1234_5678_9abc_def1 }
     }
 
     pub fn needs_count(&self) -> usize {
@@ -254,7 +256,7 @@ fn spark_color(c: &Card) -> Rgba {
 }
 
 /// Draw one card at r. `hits` is Some for the live (interactive) copy.
-fn draw_card(p: &mut Painter, c: &Card, r: Rect, hover: Option<Hit>, dot_step: usize, now: f64, hits: Option<&mut Vec<(Rect, Hit)>>) {
+pub(super) fn draw_card(p: &mut Painter, c: &Card, r: Rect, hover: Option<Hit>, dot_step: usize, now: f64, hits: Option<&mut Vec<(Rect, Hit)>>) {
     let hovered = matches!(hover, Some(Hit::Card(i)) | Some(Hit::Approve(i)) | Some(Hit::Deny(i)) | Some(Hit::Delete(i)) if i == c.id);
     let settled = c.col == Col::Settled;
     p.save();
@@ -509,7 +511,7 @@ impl App {
         for (i, _) in &targets {
             let c = &self.board.cards[*i];
             let r = Rect::new(c.ax.get(now), c.ay.get(now), c.rect.w, c.ah.get(now));
-            if c.deleting.is_some() {
+            if c.deleting.is_some() || self.board.hidden == Some(c.id) {
                 continue;
             }
             if c.lift.is_some() || c.enter.is_some() {
@@ -561,4 +563,9 @@ impl App {
         }
         p.restore();
     }
+}
+
+/// Card height for a given width (the session expander's copy is drawn at the card's size).
+pub(super) fn height_of(p: &mut Painter, c: &Card, w: f32) -> f32 {
+    card_height(p, c, w)
 }

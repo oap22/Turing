@@ -21,6 +21,9 @@ pub enum ActionId {
     Zoom,
     Btop,
     Machine(usize),
+    QuickLook,
+    /// open an agent session (a `~` item)
+    Open(u32),
 }
 
 pub struct Action {
@@ -48,6 +51,7 @@ pub const ACTIONS: &[Action] = &[
     Action { title: "Focus cthulhu", sub: "machine.focus cthulhu", keys: "Alt 2", id: ActionId::Machine(1) },
     Action { title: "Focus rosie", sub: "machine.focus rosie", keys: "Alt 3", id: ActionId::Machine(2) },
     Action { title: "Focus nyarlathotep", sub: "machine.focus nyarlathotep", keys: "Alt 4", id: ActionId::Machine(3) },
+    Action { title: "Quick Look", sub: "client.quick_look", keys: "Ctrl Y", id: ActionId::QuickLook },
 ];
 
 pub struct Palette {
@@ -56,6 +60,8 @@ pub struct Palette {
     pub t_close: f64,
     pub query: String,
     pub sel: usize,
+    /// `~` items: (question, "agent · loop", card id), filled when the palette opens
+    pub extra: Vec<(String, String, u32)>,
 }
 
 /// Score a query against a title: substring beats subsequence; None = no match.
@@ -88,7 +94,7 @@ fn score(q: &str, title: &str) -> Option<i32> {
 
 impl Palette {
     pub fn new() -> Self {
-        Palette { open: false, t_open: -10.0, t_close: -10.0, query: String::new(), sel: 0 }
+        Palette { open: false, t_open: -10.0, t_close: -10.0, query: String::new(), sel: 0, extra: Vec::new() }
     }
     pub fn open(&mut self, now: f64) {
         self.open = true;
@@ -105,10 +111,28 @@ impl Palette {
     pub fn animating(&self, now: f64) -> bool {
         now - self.t_open < 0.12 || now - self.t_close < 0.12
     }
+    /// Indices: < ACTIONS.len() are actions, the rest are `~` agent items.
+    /// A query starting with `~` lists only agents.
     pub fn items(&self) -> Vec<usize> {
-        let mut v: Vec<(i32, usize)> = ACTIONS.iter().enumerate().filter_map(|(i, a)| score(&self.query, a.title).map(|s| (s, i))).collect();
+        let (agents_only, q) = match self.query.strip_prefix('~') {
+            Some(r) => (true, r.trim_start()),
+            None => (false, self.query.as_str()),
+        };
+        let n = ACTIONS.len();
+        let mut v: Vec<(i32, usize)> = if agents_only { Vec::new() } else { ACTIONS.iter().enumerate().filter_map(|(i, a)| score(q, a.title).map(|s| (s, i))).collect() };
+        v.extend(self.extra.iter().enumerate().filter_map(|(j, e)| score(q, &e.0).map(|s| (s - 1, n + j))));
         v.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
         v.into_iter().map(|x| x.1).collect()
+    }
+    /// (title, sub, keys, id) of an item index.
+    pub fn entry(&self, i: usize) -> (String, String, &'static str, ActionId) {
+        if i < ACTIONS.len() {
+            let a = &ACTIONS[i];
+            (a.title.to_string(), a.sub.to_string(), a.keys, a.id)
+        } else {
+            let e = &self.extra[i - ACTIONS.len()];
+            (e.0.clone(), e.1.clone(), "", ActionId::Open(e.2))
+        }
     }
     pub fn move_sel(&mut self, d: i32) {
         let n = self.items().len() as i32;
@@ -117,7 +141,7 @@ impl Palette {
         }
     }
     pub fn selected_action(&self) -> Option<ActionId> {
-        self.items().get(self.sel).map(|&i| ACTIONS[i].id)
+        self.items().get(self.sel).map(|&i| self.entry(i).3)
     }
 }
 
@@ -176,7 +200,7 @@ impl App {
             p.text_mid(lr.cx(), lr.y + 24.0, "No matching actions", &T13, MUTE, Align::Center);
         }
         for (k, &i) in items.iter().enumerate() {
-            let act = &ACTIONS[i];
+            let (title, sub, keys, aid) = pal.entry(i);
             let rr = Rect::new(lr.x, lr.y + k as f32 * row_h, lr.w, row_h);
             let sel = k == pal.sel;
             let hov = self.hover == Some(Hit::PalRow(k));
@@ -188,7 +212,7 @@ impl App {
             // icon: a small glyph per action
             let icx = rr.x + 18.0;
             let icy2 = rr.cy();
-            match act.id {
+            match aid {
                 ActionId::Panes => super::icons::grid(p, icx - 6.0, icy2 - 6.0, 12.0, MUTE),
                 ActionId::Agents => super::icons::shield(p, icx - 6.0, icy2 - 6.0, 12.0, MUTE),
                 ActionId::Perf => super::icons::gauge(p, icx - 6.0, icy2 - 6.0, 12.0, MUTE),
@@ -202,11 +226,15 @@ impl App {
                 ActionId::Zoom => super::icons::maxi(p, icx - 6.0, icy2 - 6.0, 12.0, MUTE),
                 ActionId::Btop => super::icons::term(p, icx - 6.0, icy2 - 6.0, 12.0, MUTE),
                 ActionId::Machine(_) => super::icons::server(p, icx - 6.0, icy2 - 6.0, 12.0, MUTE),
+                ActionId::QuickLook => super::icons::chart_icon(p, icx - 6.0, icy2 - 6.0, 12.0, MUTE),
+                ActionId::Open(_) => {
+                    p.text_mid(icx, icy2, "~", &M12, MUTE, Align::Center);
+                }
             }
-            p.text(rr.x + 36.0, rr.y + 7.0, act.title, &T13, FG, Align::Left);
-            p.text(rr.x + 36.0, rr.y + 26.0, act.sub, &M11, MUTE, Align::Left);
-            if !act.keys.is_empty() {
-                p.text_mid(rr.r() - 10.0, rr.cy(), act.keys, &M11, MUTE, Align::Right);
+            p.text_box(rr.x + 36.0, rr.y + 7.0, (rr.w - 36.0 - 80.0).max(10.0), 1, &title, &T13, FG);
+            p.text(rr.x + 36.0, rr.y + 26.0, &sub, &M11, MUTE, Align::Left);
+            if !keys.is_empty() {
+                p.text_mid(rr.r() - 10.0, rr.cy(), keys, &M11, MUTE, Align::Right);
             }
             if pal.open {
                 self.hits.push((rr.intersect(&lr), Hit::PalRow(k)));

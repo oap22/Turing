@@ -89,6 +89,8 @@ pub struct World {
     pub seed: usize,
     /// steps done per arm (carry4x is still running, like the mockup's len.carry4x = 150/200)
     pub len: [usize; 3],
+    /// mem-carry is waiting on Owen: "Batch cap reached. Continue?"
+    pub ask: bool,
     pub next_len_tick: f64,
     pub series: Series,
     /// btop net history per machine
@@ -143,6 +145,7 @@ impl World {
             arm: 1,
             seed: 0,
             len: [N, N, N * 3 / 4],
+            ask: true,
             next_len_tick: 0.7,
             series: Series::generate(),
             net: Vec::new(),
@@ -235,5 +238,41 @@ impl World {
                 .collect(),
             _ => Vec::new(),
         }
+    }
+}
+
+/// Smallest gain worth having (the dashed line on the Batch pane).
+pub const MDE: f32 = 0.02;
+
+/// The mockup's stats(): per-seed difference from control, mean, 95 % CI (t, 4 df), verdict.
+pub struct Stats {
+    pub d: [f32; SEEDS],
+    pub m: f32,
+    pub lo: f32,
+    pub hi: f32,
+    pub verdict: &'static str,
+    /// 0 ok, 1 running, 2 mute
+    pub tone: u8,
+}
+
+impl World {
+    pub fn stats(&self, a: usize) -> Stats {
+        let mut d = [0.0f32; SEEDS];
+        for (i, x) in d.iter_mut().enumerate() {
+            *x = self.series.score(a, i, self.len[a]) - self.series.score(0, i, self.len[0]);
+        }
+        let m = d.iter().sum::<f32>() / SEEDS as f32;
+        let sd = (d.iter().map(|x| (x - m).powi(2)).sum::<f32>() / (SEEDS - 1) as f32).sqrt();
+        let h = 2.776 * sd / (SEEDS as f32).sqrt();
+        let (verdict, tone) = if self.len[a] < N {
+            ("Running", 1)
+        } else if m - h > 0.0 {
+            ("Better", 0)
+        } else if m + h < MDE {
+            ("No real gain", 2)
+        } else {
+            ("Not sure yet", 2)
+        };
+        Stats { d, m, lo: m - h, hi: m + h, verdict, tone }
     }
 }

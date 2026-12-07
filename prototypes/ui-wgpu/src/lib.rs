@@ -523,6 +523,9 @@ pub fn headless_shot(opts: &Opts) {
         "split-mid" => 1.0 + 0.045,
         "close-mid" => 1.0 + 0.07,
         "stagger-mid" => 1.0 + 0.2,
+        "session-overview" => 2.6,
+        "session-batch" => 2.8,
+        "session-open-mid" => 1.0 + 0.12,
         _ => 1.2,
     };
     let key = |c: K, shift: bool| Input::Key { key: c, ctrl: true, alt: false, shift };
@@ -530,7 +533,7 @@ pub fn headless_shot(opts: &Opts) {
     while t <= shot_at + 1e-9 {
         if t == 0.0 {
             match view {
-                "agents" | "approve" | "approve-end" | "delete" | "hover" | "stagger-mid" => app.set_view(app::ViewKind::Agents),
+                "agents" | "approve" | "approve-end" | "delete" | "hover" | "stagger-mid" | "session-overview" | "session-batch" | "session-open-mid" => app.set_view(app::ViewKind::Agents),
                 "palette" => app.palette.open(t),
                 "perf" => app.toggle_perf(),
                 "chart-zoom" | "chart-hover" => {
@@ -554,6 +557,8 @@ pub fn headless_shot(opts: &Opts) {
                     app.sh.morph(f, app::tree::Kind::Btop, t);
                 }
                 "close-mid" => app.input(key(K::Char('d'), false), t),
+                "session-overview" | "session-batch" => app.open_session(1),
+                "quicklook" => app.input(key(K::Char('y'), false), t),
                 "chart-zoom" => {
                     if let Some(id) = app.active_chart {
                         let v = &mut app.sh.pane_mut(id).chart.view;
@@ -579,6 +584,7 @@ pub fn headless_shot(opts: &Opts) {
                 ("split-mid", _) => app.input(key(K::Char('d'), false), t),
                 ("close-mid", _) => app.input(key(K::Char('w'), false), t),
                 ("stagger-mid", _) => app.input(key(K::Char('1'), false), t),
+                ("session-open-mid", _) => app.open_session(1),
                 ("chart-hover", _) => {
                     let id = app.active_chart.unwrap();
                     let r = app.sh.pane(id).chart.plot;
@@ -586,6 +592,9 @@ pub fn headless_shot(opts: &Opts) {
                 }
                 _ => {}
             }
+        }
+        if (t - 2.0).abs() < 1e-6 && view == "session-batch" {
+            app.input(key(K::Char(']'), true), t);
         }
         p.begin_frame();
         app.build(&mut p);

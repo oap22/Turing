@@ -139,3 +139,26 @@ pub fn machine(p: &mut Painter, icon: u8, x: f32, y: f32, s: f32, c: Rgba) {
         _ => laptop(p, x, y, s, c),
     }
 }
+/// Activity line (lucide "activity"), the Overview tab and State pane.
+pub fn pulse(p: &mut Painter, x: f32, y: f32, s: f32, c: Rgba) {
+    let k = s / 24.0;
+    let q = |a: f32, b: f32| [x + a * k, y + b * k];
+    p.polyline(&[q(2.0, 12.0), q(6.0, 12.0), q(9.0, 3.0), q(15.0, 21.0), q(18.0, 12.0), q(22.0, 12.0)], W, c);
+}
+/// Chevron pointing left (back) or right (breadcrumb).
+pub fn chev_side(p: &mut Painter, cx: f32, cy: f32, s: f32, left: bool, c: Rgba) {
+    let h = s * 0.25;
+    let d = if left { h * 0.5 } else { -h * 0.5 };
+    p.polyline(&[[cx + d, cy - h], [cx - d, cy], [cx + d, cy + h]], 1.3, c);
+}
+/// Speech bubble with a question mark (lucide "message-circle-question"), roughly.
+pub fn msg(p: &mut Painter, x: f32, y: f32, s: f32, c: Rgba) {
+    let r = s * 0.42;
+    let (cx, cy) = (x + s * 0.5, y + s * 0.5);
+    p.arc(cx, cy, r, W, PI * 0.85, PI * 1.8, c);
+    p.line([cx - r * 0.75, cy + r * 0.66], [x + 0.5, y + s - 0.5], W, c);
+    p.line([x + 0.5, y + s - 0.5], [cx - r * 0.2, cy + r * 0.98], W, c);
+    p.arc(cx, cy - r * 0.15, r * 0.32, W, PI * 1.2, PI * 1.1, c);
+    p.line([cx + r * 0.05, cy + r * 0.2], [cx, cy + r * 0.3], W, c);
+    p.circle(cx, cy + r * 0.58, 0.9, c);
+}
