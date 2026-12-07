@@ -252,7 +252,7 @@ Regenerate them with `tools/shots-v2.sh`.
    The mockup has the same behaviour for most of its anims, so this is a small gap.
 6. Not built: the section `+`/`×` actions, the "add section" column (drawn, click does nothing), the
    mouse-cursor trail, terminal line wrapping (long lines are clipped), a real pty (that is `prototypes/term`).
-7. **The Chart pane is not in the starting layout** (the reference shows Health + Runs). Split Runs, then the
+7. *(Fixed in v2.1, see below.)* **The Chart pane was not in the starting layout** (the reference shows Health + Runs). Split Runs, then the
    new pane is a Chart; the benches and `chart-hover.png` do this.
 8. **Layout-derived positions are one frame late.** Zoom start rects, `focusDir`, divider drag, Health's narrow
    mode and btop's size all use bounds recorded during the previous frame's prepaint (see "hard" below).
@@ -319,3 +319,68 @@ wall-clock loop, because there is no vsync headless.
 The v1 pan p50 was 0.43 ms; the v2 frame draws far more (three sections, btop text grids, five panes), so the
 v1 fields are higher. Real numbers need a live display: Owen's `bench-all.cmd` on Windows, or `run.sh --bench`
 on WSLg once the compositor works.
+
+
+---
+
+# v2.1: open a run (the session view)
+
+Commits: `1ac0adf` (code), `100b938` (screenshots + bench). Spec: `SPEC-v2.md` section 6.
+New screenshots in `results/v2/`: `session-overview.png`, `session-batch.png`, `session-open-mid.png`
+(about halfway through the expand), `quicklook.png`. The v2 shots were re-taken with the new starting layout.
+
+**What works.** Click a card on the Agents board (or pick it from the palette: type `~`). A copy of the card
+springs from the card's rect to the session area (`expand` 480). Its contents fade as it grows. At 55 % the
+session view fades in and its panes stagger in, then the copy fades (`fast` 160). The card's slot stays empty
+while the copy flies. Esc or the `‹` button runs it backwards into the card's current rect, and then the card
+comes back. The breadcrumb "› mem-carry" fades in next to the view switch, and the machine bar fades out.
+The workspace bar has Overview / Batch / Runs. Ctrl+Shift+[ and ] (or a click, or Alt+1..3) switch tabs: the old
+area slides 20 px out and fades, the new one slides 20 px in (`tab` 140). Each tab is a real split tree, built
+from the mockup's `WTABS` specs. The code treats a tab as one more `Section` with `ws = Some(tab)`, so split,
+close, undo close, zoom, Ctrl+arrow focus and divider drag all work inside a session unchanged. The model has
+a "scope" (Panes view or tab t), and focus is remembered per scope. New panes: **State** (headline with the
+number in `ok`, sub-line, and the "Batch cap reached. Continue?" box. Continue or Stop here clears the ask,
+changes the card's state line on the board, and shows a notice) and **Batch** (the mockup's `stats()`: per seed
+the difference from control, mean tick, 95 % CI bar, dashed MDE line at 0.02, verdict chip, axis labels,
+caption). Runs and Chart in the session show cthulhu's runs; the chart follows the Runs selection. **Ctrl+Y**
+toggles the quick look from any view: a floating Chart at inset 10 % / 12 %, fading and growing from 0.96
+(`float` 130). Esc closes it first.
+
+**Starting layout (v2 gap fixed).** cthulhu is now column [Health, row [Runs, Chart]] (Health 1 : row 1.1),
+and the cthulhu section is a bit wider (flex 1.3 instead of 1.15), so the chart has room. This keeps the
+reference's Health-over-Runs order, with the chart beside Runs (`panes.png`).
+
+**Faked or missing.** As in v2, scale is faked with size (the copy's rect, the quick look's 0.96), and there is no
+blur. The view's `scale(.985)` on enter is skipped. The card copy keeps the card's own width inside, like the
+mockup's `--cw`, so its text does not reflow. The v1 board never had card dragging, so "a click without a
+drag" is simply a click. Interrupting a tab slide mid-flight drops the outgoing area at once (the new one
+still slides). Opening or closing is ignored while the copy is in flight, as in the mockup. carry4x is fixed at
+75 %, so the State sub-line does not count down.
+
+**Hard in GPUI.** Mostly easy, because v2's work paid off. The tree model and flex-grow animation took the
+three layouts with no new layout code (about 870 new lines in total). The card expand needed the card's rect.
+The board already computes card rects itself (v1 does its own layout for FLIP), so no prepaint bounds were
+needed here. The expander is one absolutely placed div whose box we lerp every frame. One GPUI quirk: the
+Batch track uses `left(relative(x))` percentages for its dots and lines. That works, but centring a label on a
+point needs a zero-width wrapper with a negative-offset child, because there is no `translateX(-50%)`.
+
+**Bench** (`results/v2/bench-v2.json`, the same headless llvmpipe setup and caveats as v2; the script now also
+opens the session, switches tabs ]]\[, toggles the quick look, and closes):
+
+| metric | v2 | v2.1 |
+|---|---|---|
+| anim.frames | 480 | 793 |
+| anim.frame_ms p50 / p99 | 3.67 / 13.4 | **5.90 / 22.5** |
+| anim.dropped (late 60 Hz ticks) | 4 | **25** |
+| input_to_first_motion p50 (n) | 6.1 (36) | **12.5 (52)** |
+| iteration p50 / p99 | 3.49 / 10.2 | 5.76 / 14.6 |
+| pan p50 / p99 (Panes view now always has a chart) | 1.95 / 3.76 | 2.53 / 4.61 |
+
+The session steps are heavier on the CPU rasteriser: a full-window chart (session and quick look) and the
+board, session and expander drawn together during the flight. I did not measure which step causes the 21
+extra late ticks (unknown). Real numbers need a display.
+
+**Lines:** `loc` 6259, so **868 added** in v2.1 (`view_session.rs` 575 of them). **Build:** incremental release
+66 s Linux, 27 s wasm, 30 s Windows cross-build. Sizes: wasm 18.0 MB, Windows .exe 13.2 MB. Wasm rebuilt into
+`web/pkg` (served on 8093); `.exe` copied to `TuringPrototypes\gpui`. As before, there is no live window check
+(WSLg compositor down, not opened in a browser, exe not launched).
