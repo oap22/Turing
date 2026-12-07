@@ -146,7 +146,7 @@ fn main() {
 
     let t = web_time::Instant::now();
     let series = Arc::new(chart::Series::generate());
-    eprintln!("generated {} points + min/max pyramid in {:.0} ms", chart::N, t.elapsed().as_secs_f64() * 1000.0);
+    eprintln!("generated {} points (2 arms x 5 seeds, prefix sums) in {:.0} ms", chart::POINTS, t.elapsed().as_secs_f64() * 1000.0);
 
     #[cfg(feature = "shot")]
     if let Some(out) = a.bench_headless.clone() {

@@ -31,6 +31,17 @@ pub const BAD: u32 = 0xc4746e;
 pub const WAIT: u32 = 0x8ba4b0;
 pub const SERIES: [u32; 6] = [0x8ba4b0, 0xc4b28a, 0xa292a3, 0x8ea4a2, 0x8a9a7b, 0xc4746e];
 
+/// Chart arm colours: control, carry2x. Brighter than the mockup's greys so the lines pop.
+pub const ARM_COL: [u32; 2] = [0x7fb4ca, 0xe6c384];
+
+/// What the chart canvas learned this frame, for next frame's text labels.
+#[derive(Clone, Copy, Default)]
+pub struct ChartMarks {
+    pub end_y: [f32; 2],
+    pub end_v: [f32; 2],
+    pub hover: Option<(f64, [f32; 2])>,
+}
+
 pub fn c(hex: u32) -> Hsla {
     rgb(hex).into()
 }
@@ -146,7 +157,9 @@ pub struct Shell {
     pub chart_view: chart::View,
     pub chart_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub drag: Option<(f32, chart::View)>,
-    cols: Rc<RefCell<Vec<(f32, f32)>>>,
+    cols: Rc<RefCell<Vec<chart::Col>>>,
+    chart_marks: Rc<Cell<ChartMarks>>,
+    pub chart_hover: Option<f32>,
     pub board: Board,
     rng: u64,
     pub palette: Option<Palette>,
@@ -208,6 +221,8 @@ impl Shell {
             chart_bounds: Rc::new(Cell::new(Bounds::default())),
             drag: None,
             cols: Rc::new(RefCell::new(Vec::new())),
+            chart_marks: Rc::new(Cell::new(ChartMarks::default())),
+            chart_hover: None,
             board: Board::new(),
             rng: 0xA5A5_1234_5555_7777,
             palette: None,
@@ -652,7 +667,7 @@ impl Shell {
                     .flex()
                     .gap(px(10.))
                     .child(self.pane_shell("health", 0, "Health", op(0), cx).w(px(481.)).h(px(356.)).child(self.render_health(op(0))))
-                    .child(self.pane_shell("chart", 1, "Loss · 10,000,000 points", op(1), cx).flex_1().h_full().child(self.render_chart(op(1), cx))),
+                    .child(self.pane_shell("chart", 1, "carry2x vs control · 5 seeds each · 10,000,000 points", op(1), cx).flex_1().h_full().child(self.render_chart(op(1), cx))),
             )
     }
 
@@ -797,54 +812,50 @@ impl Shell {
         let v = self.chart_view;
         let bounds_cell = self.chart_bounds.clone();
         let cols = self.cols.clone();
+        let marks_cell = self.chart_marks.clone();
+        let hover = self.chart_hover;
         let b = self.chart_bounds.get();
-        // tick labels (positioned from last frame's bounds; the plot itself is exact)
+        let marks = self.chart_marks.get();
+        // labels are positioned from last frame's layout; the plot itself is exact
         let (w, hgt) = (f32::from(b.size.width), f32::from(b.size.height));
+        let mono = |s: String, col: u32| div().font_family(MONO).text_size(px(11.)).text_color(c(col)).child(s);
         let mut labels: Vec<AnyElement> = vec![];
         if w > 10.0 {
-            let step = chart::nice_step(v.span(), 6.0);
+            let step = chart::nice_step(v.span(), 5.0);
             let mut x = (v.x0 / step).ceil() * step;
             while x <= v.x1 {
                 let fx = ((x - v.x0) / v.span()) as f32 * w;
-                labels.push(
-                    div()
-                        .absolute()
-                        .left(px(PLOT_L + fx - 30.))
-                        .bottom(px(4.))
-                        .w(px(60.))
-                        .flex()
-                        .justify_center()
-                        .font_family(MONO)
-                        .text_size(px(11.))
-                        .text_color(c(MUTE))
-                        .child(chart::fmt_count(x))
-                        .into_any_element(),
-                );
+                labels.push(div().absolute().left(px(PLOT_L + fx - 30.)).bottom(px(4.)).w(px(60.)).flex().justify_center()
+                    .child(mono(chart::fmt_count(x), MUTE)).into_any_element());
                 x += step;
             }
             let (lo, hi) = self.y_range.get();
             if hi > lo {
-                let ys = chart::nice_step((hi - lo) as f64, 4.0);
-                let mut y = ((lo as f64) / ys).ceil() * ys;
-                while y <= hi as f64 {
-                    let fy = (1.0 - (y as f32 - lo) / (hi - lo)) * hgt;
-                    labels.push(
-                        div()
-                            .absolute()
-                            .left(px(0.))
-                            .top(px(PLOT_T + fy - 7.))
-                            .w(px(PLOT_L - 8.))
-                            .flex()
-                            .justify_end()
-                            .font_family(MONO)
-                            .text_size(px(11.))
-                            .text_color(c(MUTE))
-                            .child(format!("{:.2}", y))
-                            .into_any_element(),
-                    );
-                    y += ys;
+                for i in 0..=3 {
+                    let y = lo + (hi - lo) * i as f32 / 3.0;
+                    let fy = (1.0 - i as f32 / 3.0) * hgt;
+                    labels.push(div().absolute().left(px(0.)).top(px(PLOT_T + fy - 7.)).w(px(PLOT_L - 8.)).flex().justify_end()
+                        .child(mono(format!("{:.2}", y), MUTE)).into_any_element());
                 }
             }
+            // arm names at the right end of each line, nudged apart if they collide
+            let mut ys = marks.end_y;
+            if (ys[0] - ys[1]).abs() < 16.0 {
+                let mid = (ys[0] + ys[1]) / 2.0;
+                let up = if ys[1] < ys[0] { 1 } else { 0 };
+                ys[up] = mid - 9.0;
+                ys[1 - up] = mid + 9.0;
+            }
+            for (k, name) in chart::ARMS.iter().enumerate() {
+                labels.push(div().absolute().right(px(PLOT_R + 2.)).top(px(PLOT_T + ys[k] - 22.)).text_size(px(12.))
+                    .font_weight(FontWeight::MEDIUM).text_color(c(ARM_COL[k])).child(*name).into_any_element());
+            }
+            // step and delta readout, top-left (the cursor's, else the run's end)
+            let (step_at, vals) = match marks.hover { Some((s, v)) => (s, v), None => (v.x1, marks.end_v) };
+            labels.push(div().absolute().left(px(PLOT_L)).top(px(2.)).flex().gap(px(14.)).font_family(MONO).text_size(px(12.))
+                .child(div().text_color(c(MUTE)).child(chart::fmt_count(step_at.round())))
+                .child(div().text_color(c(FG)).child(format!("Δ {}{:.3}", if vals[1] >= vals[0] { "+" } else { "−" }, (vals[1] - vals[0]).abs())))
+                .into_any_element());
         }
         let y_range = self.y_range.clone();
         div()
@@ -852,7 +863,7 @@ impl Shell {
             .flex_1()
             .relative()
             .opacity(op)
-            .cursor_grab()
+            .cursor_crosshair()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|s, ev: &MouseDownEvent, _, cx| {
@@ -866,6 +877,22 @@ impl Shell {
                     cx.notify();
                 }),
             )
+            .on_mouse_move(cx.listener(|s, ev: &MouseMoveEvent, _, cx| {
+                let b = s.chart_bounds.get();
+                let x = f32::from(ev.position.x) - f32::from(b.origin.x);
+                let inside = x >= 0.0 && x <= f32::from(b.size.width) && ev.position.y >= b.origin.y - px(PLOT_T) && ev.position.y <= b.origin.y + b.size.height + px(PLOT_B);
+                let h = if inside { Some(x) } else { None };
+                if h != s.chart_hover {
+                    s.chart_hover = h;
+                    cx.notify();
+                }
+            }))
+            .on_hover(cx.listener(|s, hovered: &bool, _, cx| {
+                if !*hovered {
+                    s.chart_hover = None;
+                    cx.notify();
+                }
+            }))
             .on_scroll(cx.listener(|s, ev: &ScrollEvent, _, cx| {
                 let b = s.chart_bounds.get();
                 let dy = match ev.delta {
@@ -884,7 +911,6 @@ impl Shell {
                 canvas(
                     move |bounds, _, _| bounds,
                     move |bounds, _, window, _| {
-                        // plot area inside the pane body
                         let plot = Bounds {
                             origin: point(bounds.origin.x + px(PLOT_L), bounds.origin.y + px(PLOT_T)),
                             size: size(bounds.size.width - px(PLOT_L + PLOT_R), bounds.size.height - px(PLOT_T + PLOT_B)),
@@ -896,54 +922,56 @@ impl Shell {
                         let oy = f32::from(plot.origin.y);
                         let mut cols = cols.borrow_mut();
                         let (lo, hi) = chart::decimate(&series, v, pw, &mut cols);
-                        let pad = (hi - lo).max(1e-3) * 0.06;
+                        let pad = (hi - lo).max(1e-3) * 0.04;
                         let (lo, hi) = (lo - pad, hi + pad);
                         y_range.set((lo, hi));
                         let ymap = |y: f32| oy + (1.0 - (y - lo) / (hi - lo)) * ph;
-                        // grid
-                        let ys = chart::nice_step((hi - lo) as f64, 4.0);
-                        let mut y = ((lo as f64) / ys).ceil() * ys;
-                        while y <= hi as f64 {
-                            let py = ymap(y as f32);
-                            window.paint_quad(fill(Bounds { origin: point(px(ox), px(py.round())), size: size(plot.size.width, px(1.)) }, c(LINE)));
-                            y += ys;
+                        // four quiet grid lines, like the mockup
+                        for i in 0..=3 {
+                            let py = (oy + ph * i as f32 / 3.0).round();
+                            window.paint_quad(fill(Bounds { origin: point(px(ox), px(py)), size: size(plot.size.width, px(1.)) }, ca(LINE, 0.7)));
                         }
-                        window.paint_quad(fill(Bounds { origin: point(px(ox), px(oy + ph)), size: size(plot.size.width, px(1.)) }, c(LINE)));
-                        let color = c(SERIES[0]);
-                        let per_px = v.span() / pw as f64;
-                        if per_px <= 1.5 {
-                            // zoomed in: real line through the samples
-                            let a = v.x0.floor().max(0.0) as usize;
-                            let b = (v.x1.ceil() as usize + 1).min(chart::N);
-                            let mut pb = PathBuilder::stroke(px(1.5));
-                            for i in a..b {
-                                let x = ox + ((i as f64 - v.x0) / per_px) as f32;
-                                let p = point(px(x), px(ymap(series.y[i])));
-                                if i == a { pb.move_to(p) } else { pb.line_to(p) }
-                            }
-                            if let Ok(path) = pb.build() {
-                                window.with_content_mask(Some(gpui::ContentMask { bounds: plot }), |window| window.paint_path(path, color));
-                            }
-                        } else {
-                            // decimated: one min/max bar per pixel column, joined to the previous column
-                            let mut prev: Option<(f32, f32)> = None;
-                            for (i, &(mn, mx)) in cols.iter().enumerate() {
-                                if mn > mx {
-                                    continue;
+                        let n = cols.len();
+                        let xs = |i: usize| ox + i as f32 + 0.5;
+                        window.with_content_mask(Some(gpui::ContentMask { bounds: plot }), |window| {
+                            for k in 0..chart::ARMS.len() {
+                                let col = ARM_COL[k];
+                                // band: min..max across seeds
+                                let mut pb = PathBuilder::fill();
+                                for i in 0..n { let p = point(px(xs(i)), px(ymap(cols[i].arm[k].1))); if i == 0 { pb.move_to(p) } else { pb.line_to(p) } }
+                                for i in (0..n).rev() { pb.line_to(point(px(xs(i)), px(ymap(cols[i].arm[k].0)))); }
+                                pb.close();
+                                if let Ok(path) = pb.build() { window.paint_path(path, ca(col, 0.16)); }
+                                // mean line: a soft glow under a crisp 2 px stroke
+                                for (wid, alpha) in [(7.0, 0.10), (2.0, 1.0)] {
+                                    let mut pb = PathBuilder::stroke(px(wid));
+                                    for i in 0..n { let p = point(px(xs(i)), px(ymap(cols[i].arm[k].2))); if i == 0 { pb.move_to(p) } else { pb.line_to(p) } }
+                                    if let Ok(path) = pb.build() { window.paint_path(path, ca(col, alpha)); }
                                 }
-                                let (mut top, mut bot) = (ymap(mx), ymap(mn));
-                                if let Some((pt, pbm)) = prev {
-                                    if top > pbm { top = pbm; }
-                                    if bot < pt { bot = pt; }
+                            }
+                        });
+                        let mut m = ChartMarks::default();
+                        if n > 0 {
+                            for k in 0..2 {
+                                m.end_y[k] = ymap(cols[n - 1].arm[k].2) - oy;
+                                m.end_v[k] = cols[n - 1].arm[k].2;
+                            }
+                            if let Some(hx) = hover {
+                                let i = (hx.max(0.0) as usize).min(n - 1);
+                                let x = xs(i).round() + 0.5;
+                                window.paint_quad(fill(Bounds { origin: point(px(x - 0.5), px(oy)), size: size(px(1.), px(ph)) }, ca(FG, 0.4)));
+                                let mut vals = [0.0; 2];
+                                for k in 0..2 {
+                                    let val = cols[i].arm[k].2;
+                                    vals[k] = val;
+                                    let y = ymap(val);
+                                    window.paint_quad(fill(Bounds { origin: point(px(x - 5.5), px(y - 5.5)), size: size(px(11.), px(11.)) }, c(PANE)).corner_radii(px(5.5)));
+                                    window.paint_quad(fill(Bounds { origin: point(px(x - 3.5), px(y - 3.5)), size: size(px(7.), px(7.)) }, c(ARM_COL[k])).corner_radii(px(3.5)));
                                 }
-                                prev = Some((ymap(mx), ymap(mn)));
-                                let hgt = (bot - top).max(1.5);
-                                window.paint_quad(fill(
-                                    Bounds { origin: point(px(ox + i as f32), px(top - 0.25)), size: size(px(1.0), px(hgt + 0.5)) },
-                                    color,
-                                ));
+                                m.hover = Some((v.x0 + (i as f64 + 0.5) * v.span() / n as f64, vals));
                             }
                         }
+                        marks_cell.set(m);
                     },
                 )
                 .size_full(),
@@ -1397,7 +1425,7 @@ impl Shell {
 
 pub const PLOT_L: f32 = 52.;
 pub const PLOT_R: f32 = 14.;
-pub const PLOT_T: f32 = 10.;
+pub const PLOT_T: f32 = 30.;
 pub const PLOT_B: f32 = 24.;
 
 // ---------------- small drawn pieces ----------------

@@ -1,92 +1,87 @@
-//! 10,000,000-point loss curve with a min/max pyramid for per-pixel decimation.
+//! Loss curves in the mockup's style: two arms (control, carry2x) x 5 seeds x 1M steps = 10,000,000 points.
+//! Each series is stored as an f64 prefix sum, so the mean of any step range is O(1).
+//! Per pixel column we take each seed's mean over the column, then draw the band (min..max across
+//! seeds) and the line (mean across seeds), like `drawChart` in docs/design/mockups/shell.html.
 
-pub const N: usize = 10_000_000;
-const BLOCK: usize = 64;
+pub const ARMS: [&str; 2] = ["control", "carry2x"];
+pub const SEEDS: usize = 5;
+/// Steps per series.
+pub const N: usize = 1_000_000;
+/// Total points held in memory.
+pub const POINTS: usize = ARMS.len() * SEEDS * N;
+const EFF: [f64; 2] = [0.0, 0.034];
 
 pub struct Series {
-    pub y: Vec<f32>,
-    /// levels[0][k] = (min,max) of y[k*64 .. k*64+64]; levels[l+1][k] merges levels[l][2k..2k+2].
-    levels: Vec<Vec<(f32, f32)>>,
+    /// pre[arm][seed][i] = sum of y[0..i]
+    pre: Vec<Vec<Vec<f64>>>,
+}
+
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> f64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 11) as f64 / (1u64 << 53) as f64 - 0.5
+    }
 }
 
 impl Series {
     pub fn generate() -> Self {
-        let mut s: u64 = 0x9E3779B97F4A7C15;
-        let mut y = Vec::with_capacity(N);
-        for i in 0..N {
-            // xorshift64
-            s ^= s << 13;
-            s ^= s >> 7;
-            s ^= s << 17;
-            let u = (s >> 11) as f64 / (1u64 << 53) as f64; // [0,1)
-            let x = i as f64;
-            let v = 2.5 * (-x / 2e6).exp() + 0.3 + (u * 2.0 - 1.0) * 0.05 + 0.03 * (x / 3e5).sin();
-            y.push(v as f32);
-        }
-        let mut levels = Vec::new();
-        let mut base: Vec<(f32, f32)> = y
-            .chunks(BLOCK)
-            .map(|c| c.iter().fold((f32::MAX, f32::MIN), |(a, b), &v| (a.min(v), b.max(v))))
-            .collect();
-        loop {
-            let next: Vec<(f32, f32)> = base
-                .chunks(2)
-                .map(|c| c.iter().fold((f32::MAX, f32::MIN), |(a, b), &(lo, hi)| (a.min(lo), b.max(hi))))
-                .collect();
-            let done = next.len() <= 1;
-            levels.push(base);
-            if done {
-                levels.push(next);
-                break;
+        let mut r = Rng(0x9E3779B97F4A7C15);
+        let s_off: Vec<f64> = (0..SEEDS).map(|_| r.next() * 0.05).collect();
+        // The mockup has 200 steps; one mockup step = 5000 of ours. Coarse noise is an AR(1) on that
+        // grid (interpolated), fine noise is per step so zooming in still shows texture.
+        const K: usize = 5000;
+        let mut pre = Vec::new();
+        for (a, eff) in EFF.iter().enumerate() {
+            let mut arm = Vec::new();
+            for seed in 0..SEEDS {
+                let o = r.next() * 0.016;
+                let knots = N / K + 2;
+                let mut w = 0.0;
+                let coarse: Vec<f64> = (0..knots).map(|_| { w = w * 0.9 + r.next() * 0.012; w }).collect();
+                let mut fine = 0.0;
+                let mut p = Vec::with_capacity(N + 1);
+                let mut acc = 0.0f64;
+                p.push(0.0);
+                for i in 0..N {
+                    let t = i as f64 / K as f64; // mockup step units, 0..200
+                    let k = i / K;
+                    let f = (i % K) as f64 / K as f64;
+                    fine = fine * 0.97 + r.next() * 0.006;
+                    let v = 0.22 + 0.5 * (1.0 - (-t / 55.0).exp())
+                        + eff * (1.0 - (-t / 70.0).exp())
+                        + s_off[seed] * (1.0 - (-t / 30.0).exp())
+                        + o * t / 200.0
+                        + coarse[k] * (1.0 - f) + coarse[k + 1] * f
+                        + fine;
+                    acc += v;
+                    p.push(acc);
+                }
+                let _ = a;
+                arm.push(p);
             }
-            base = next;
+            pre.push(arm);
         }
-        Self { y, levels }
+        Self { pre }
     }
 
-    /// (min,max) of y[a..b], O(log n) plus at most 126 raw reads.
-    pub fn minmax(&self, mut a: usize, b: usize) -> (f32, f32) {
-        let b = b.min(N);
-        let (mut lo, mut hi) = (f32::MAX, f32::MIN);
-        if a >= b {
-            return (lo, hi);
-        }
-        let mut e = b;
-        while a < e && a % BLOCK != 0 {
-            let v = self.y[a];
-            lo = lo.min(v);
-            hi = hi.max(v);
-            a += 1;
-        }
-        while e > a && e % BLOCK != 0 {
-            e -= 1;
-            let v = self.y[e];
-            lo = lo.min(v);
-            hi = hi.max(v);
-        }
-        let (mut i, mut j) = (a / BLOCK, e / BLOCK);
-        let mut l = 0;
-        while i < j && l < self.levels.len() {
-            let lvl = &self.levels[l];
-            if i & 1 == 1 {
-                lo = lo.min(lvl[i].0);
-                hi = hi.max(lvl[i].1);
-                i += 1;
-            }
-            if j & 1 == 1 {
-                j -= 1;
-                lo = lo.min(lvl[j].0);
-                hi = hi.max(lvl[j].1);
-            }
-            i >>= 1;
-            j >>= 1;
-            l += 1;
-        }
-        (lo, hi)
+    /// Mean of arm/seed over steps [a, b).
+    pub fn mean(&self, arm: usize, seed: usize, a: usize, b: usize) -> f32 {
+        let (a, b) = (a.min(N - 1), b.min(N).max(a.min(N - 1) + 1));
+        let p = &self.pre[arm][seed];
+        ((p[b] - p[a]) / (b - a) as f64) as f32
     }
 }
 
-/// Visible x range in sample units.
+/// One pixel column: per arm (band low, band high, mean line).
+#[derive(Clone, Copy, Default)]
+pub struct Col {
+    pub arm: [(f32, f32, f32); 2],
+}
+
+/// Visible x range in steps.
 #[derive(Clone, Copy, Debug)]
 pub struct View {
     pub x0: f64,
@@ -127,20 +122,28 @@ impl View {
     }
 }
 
-/// Per-pixel-column decimation: (min,max) per column, plus y range.
-pub fn decimate(s: &Series, v: View, cols: usize, out: &mut Vec<(f32, f32)>) -> (f32, f32) {
+/// Per-pixel-column band and mean for both arms. Returns the y range covered.
+pub fn decimate(s: &Series, v: View, cols: usize, out: &mut Vec<Col>) -> (f32, f32) {
     out.clear();
     let (mut lo, mut hi) = (f32::MAX, f32::MIN);
     let per = v.span() / cols as f64;
     for c in 0..cols {
         let a = (v.x0 + c as f64 * per).floor() as usize;
-        let b = ((v.x0 + (c + 1) as f64 * per).ceil() as usize).max(a + 1);
-        let mm = s.minmax(a, b);
-        if mm.0 <= mm.1 {
-            lo = lo.min(mm.0);
-            hi = hi.max(mm.1);
+        let b = ((v.x0 + (c + 1) as f64 * per).floor() as usize).max(a + 1);
+        let mut col = Col::default();
+        for arm in 0..ARMS.len() {
+            let (mut mn, mut mx, mut sum) = (f32::MAX, f32::MIN, 0.0f32);
+            for seed in 0..SEEDS {
+                let m = s.mean(arm, seed, a, b);
+                mn = mn.min(m);
+                mx = mx.max(m);
+                sum += m;
+            }
+            lo = lo.min(mn);
+            hi = hi.max(mx);
+            col.arm[arm] = (mn, mx, sum / SEEDS as f32);
         }
-        out.push(mm);
+        out.push(col);
     }
     (lo, hi)
 }
@@ -170,11 +173,18 @@ pub fn nice_step(range: f64, n: f64) -> f64 {
 mod tests {
     use super::*;
     #[test]
-    fn minmax_matches_brute_force() {
+    fn mean_matches_brute_force() {
         let s = Series::generate();
-        for &(a, b) in &[(0, 1), (3, 200), (63, 64), (64, 128), (1000, 999_999), (5, N), (N - 70, N), (12345, 12345 + 64 * 37 + 5)] {
-            let bf = s.y[a..b].iter().fold((f32::MAX, f32::MIN), |(x, y), &v| (x.min(v), y.max(v)));
-            assert_eq!(s.minmax(a, b), bf, "{a}..{b}");
+        for &(a, b) in &[(0, 1), (3, 200), (1000, 999_999), (N - 70, N)] {
+            let p = &s.pre[1][2];
+            let bf: f64 = (a..b).map(|i| p[i + 1] - p[i]).sum::<f64>() / (b - a) as f64;
+            assert!((s.mean(1, 2, a, b) as f64 - bf).abs() < 1e-5, "{a}..{b}");
         }
+    }
+    #[test]
+    fn carry2x_ends_above_control() {
+        let s = Series::generate();
+        let m = |arm| (0..SEEDS).map(|k| s.mean(arm, k, N - 50_000, N)).sum::<f32>() / SEEDS as f32;
+        assert!(m(1) > m(0));
     }
 }
