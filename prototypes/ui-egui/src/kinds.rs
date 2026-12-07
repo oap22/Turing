@@ -166,6 +166,8 @@ pub fn plot_rect_c(body: Rect, cls: u8) -> Rect {
 #[derive(Default)]
 pub struct ChartOut {
     pub seeds_toggle: Option<Rect>,
+    /// the y range is still easing (keep repainting)
+    pub easing: bool,
 }
 
 /// The v2 chart look, ported from `render_chart` in prototypes/ui-gpui/src/shell.rs, with the
@@ -189,6 +191,7 @@ pub fn chart(out: &mut Vec<Shape>, p: &Painter, body: Rect, s: &Series, arms: [u
             let nb = *b + (target.1 - *b) * 0.25;
             let snap = (na - target.0).abs() < 1e-4 && (nb - target.1).abs() < 1e-4;
             let v = if snap { target } else { (na, nb) };
+            res.easing = !snap;
             *yr = Some(v);
             v
         }
@@ -288,8 +291,17 @@ pub fn chart(out: &mut Vec<Shape>, p: &Painter, body: Rect, s: &Series, arms: [u
     }
     // hover crosshair + readout; else the shared cursor (CHT-08), else the end
     let mut readout = (v.x1, [end[0].1, end[1].1]);
+    // CHT-08: the crosshair sits at this chart's eased cursor (hover sets the shared step);
+    // without one, at the hover position
     let mut at: Option<usize> = None;
-    if let Some(hp) = hover
+    if let Some(c) = cursor
+        && !cols.is_empty()
+    {
+        let fx = ((c as f64 - v.x0) / v.span()) as f32;
+        if (0.0..=1.0).contains(&fx) {
+            at = Some(((fx * plot.width()) as usize).min(cols.len() - 1));
+        }
+    } else if let Some(hp) = hover
         && hp.x >= plot.left()
         && hp.x <= plot.right()
         && hp.y >= plot.top() - PLOT_T
@@ -297,13 +309,6 @@ pub fn chart(out: &mut Vec<Shape>, p: &Painter, body: Rect, s: &Series, arms: [u
         && !cols.is_empty()
     {
         at = Some(((hp.x - plot.left()).max(0.0) as usize).min(cols.len() - 1));
-    } else if let Some(c) = cursor
-        && !cols.is_empty()
-    {
-        let fx = ((c as f64 - v.x0) / v.span()) as f32;
-        if (0.0..=1.0).contains(&fx) {
-            at = Some(((fx * plot.width()) as usize).min(cols.len() - 1));
-        }
     }
     if let Some(i) = at {
         let x = xs(i).round() + 0.5;

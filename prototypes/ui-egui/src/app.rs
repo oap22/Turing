@@ -66,6 +66,8 @@ pub struct Args {
     pub headless: bool,
     pub ppp: f32,
     pub set: Vec<String>,
+    /// `--size WxH` for offscreen screenshots (default 1440x900)
+    pub size: Option<(f32, f32)>,
 }
 
 impl Args {
@@ -94,6 +96,12 @@ impl Args {
                     a.bench = it.next();
                 }
                 "--set" => a.set.extend(it.next()),
+                "--size" => {
+                    a.size = it.next().and_then(|x| {
+                        let (w, h) = x.split_once('x')?;
+                        Some((w.parse().ok()?, h.parse().ok()?))
+                    })
+                }
                 "--ppp" => a.ppp = it.next().and_then(|x| x.parse().ok()).unwrap_or(1.0),
                 "--shot-frames" => a.shot_frames = it.next().and_then(|x| x.parse().ok()).unwrap_or(90),
                 _ => eprintln!("unknown arg {s}"),
@@ -437,6 +445,12 @@ impl App {
         }
         if !crate::settings::flag("onboarded") {
             app.start_onb(0.0);
+        }
+        // the machine-bar insets start where the saved position puts them
+        app.panes.settings_changed(0.0);
+        for t in app.panes.inset.iter_mut() {
+            let v = t.to;
+            t.snap(v);
         }
         app
     }
@@ -935,7 +949,9 @@ impl eframe::App for App {
         }
 
         // views: opacity crossfades linearly, scale .985 <-> 1 on the spring (the mockup's .view)
-        let area = Rect::from_min_max(pos2(88.0, 46.0), pos2(screen.right() - 10.0, screen.bottom() - 10.0));
+        // insets follow the machine-bar position and animate when it moves (MBR-03)
+        let ins: [f32; 4] = std::array::from_fn(|i| self.panes.inset[i].get(now));
+        let area = Rect::from_min_max(pos2(ins[0].max(10.0), 46.0 + ins[2]), pos2(screen.right() - ins[1].max(10.0), screen.bottom() - ins[3].max(10.0)));
         let sess_view = Rect::from_min_max(pos2(0.0, 46.0), screen.max);
         let scale_about = |r: Rect, s: f32| {
             let c = r.center();
@@ -949,6 +965,7 @@ impl eframe::App for App {
         let ql_op = self.ql.get(now).clamp(0.0, 1.0);
         self.panes.block = if self.ql.to > 0.5 { Some(ql_rect) } else { None };
         self.panes.begin_frame();
+        self.panes.ring_hidden = self.expand.is_some() || self.onb.is_some();
         #[cfg(not(target_arch = "wasm32"))]
         if let Some((sh, _)) = &self.bench {
             let t = self.panes.targets;
@@ -1242,6 +1259,36 @@ impl App {
                 }
                 if step(self, 1) {
                     self.panes.set_machine(0, 2, now);
+                }
+                return;
+            }
+            "sec-hover" => {
+                if step(self, 0) {
+                    self.scene_ptr = Some(pos2(300.0, 62.0));
+                }
+                if step(self, 1) {
+                    self.scene_ptr = self.panes.targets.sec_add;
+                }
+                return;
+            }
+            "ring-draw" | "ring-glide" => {
+                if step(self, 0) {
+                    self.panes.focus_dir(0.0, 1.0, now);
+                }
+                return;
+            }
+            "mbar-tip" => {
+                if step(self, 0) {
+                    self.scene_ptr = self.panes.mbar_rects.get(1).map(|r| r.center());
+                }
+                return;
+            }
+            "tool-tip" => {
+                if step(self, 0) {
+                    self.scene_ptr = self.panes.targets.health_title.map(|p| p + vec2(0.0, 120.0));
+                }
+                if step(self, 1) {
+                    self.scene_ptr = self.panes.targets.health_tool;
                 }
                 return;
             }
@@ -1574,7 +1621,9 @@ impl App {
         }
         // crumb: "› loop" in the session view (opacity `fast`, 6 px slide)
         let ck = self.crumb.get(now).clamp(0.0, 1.0);
+        // NAR-04: the crumb is hidden on narrow windows
         if ck > 0.001
+            && screen.width() > 760.0
             && let Some(c) = self.open_card.or(self.expand.as_ref().map(|e| e.card.id)).and_then(|id| self.cards.iter().find(|c| c.id == id))
         {
             let mut cp = vec![];

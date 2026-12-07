@@ -170,6 +170,8 @@ pub struct Targets {
     pub ask: Option<Pos2>,
     /// "Pick a run ▾" button (scenes)
     pub pick: Option<Pos2>,
+    /// a section's "+" header action (scenes)
+    pub sec_add: Option<Pos2>,
 }
 
 struct Div {
@@ -199,7 +201,11 @@ pub struct Panes {
     pub focus: Pid,
     next: Pid,
     pub mfocus: usize,
-    mthumb: (Tween, Tween),
+    /// machine-bar thumb rect (x, y, w, h), slides over `fast` (MBR-04)
+    mt: [Tween; 4],
+    mt_go: bool,
+    /// machine-bar item rects this frame (All, machines, +)
+    pub mbar_rects: Vec<Rect>,
     pending_focus: Option<(f64, usize)>,
     undo: Vec<Closed>,
     /// the arm the chart compares with control (1 = carry2x, 2 = carry4x) and the selected seed
@@ -252,6 +258,17 @@ pub struct Panes {
     pub ring_t0: f64,
     pub ring_jump: bool,
     pub ring_vis: Tween,
+    /// the pane the ring is on (a change restarts Draw / Fade)
+    ring_id: Pid,
+    /// the app hides the ring (card expand, onboarding)
+    pub ring_hidden: bool,
+    ring_anim: bool,
+    /// a terminal cursor is still gliding (keep repainting)
+    pub cursor_moving: bool,
+    /// NAR-02: horizontal scroll of the sections on a narrow window
+    hscroll: f32,
+    /// each machine section's clip this frame (the ring is clipped like its pane)
+    sec_clip: HashMap<usize, Rect>,
     /// section close in progress: (section, t0)
     sec_closing: Vec<(usize, f64)>,
     /// machine-bar inset tweens (left, right, top, bottom)
@@ -278,7 +295,9 @@ impl Panes {
             focus: 0,
             next: 1,
             mfocus: 0,
-            mthumb: (Tween::fixed(50.0), Tween::fixed(64.0)),
+            mt: [Tween::fixed(14.0), Tween::fixed(50.0), Tween::fixed(60.0), Tween::fixed(64.0)],
+            mt_go: false,
+            mbar_rects: vec![],
             pending_focus: None,
             undo: vec![],
             arm: 1,
@@ -313,6 +332,12 @@ impl Panes {
             ring_t0: 0.0,
             ring_jump: true,
             ring_vis: Tween::lin(1.0),
+            ring_id: 0,
+            ring_hidden: false,
+            ring_anim: false,
+            cursor_moving: false,
+            hscroll: 0.0,
+            sec_clip: HashMap::new(),
             sec_closing: vec![],
             inset: [Tween::fixed(88.0), Tween::fixed(0.0), Tween::fixed(0.0), Tween::fixed(0.0)],
             dt: 0.016,
@@ -331,7 +356,7 @@ impl Panes {
         self.secs.clear();
         self.undo.clear();
         self.mfocus = 0;
-        self.mthumb = (Tween::fixed(50.0), Tween::fixed(64.0));
+        self.mt_go = false;
         let h0 = self.new_pane(Kind::Health, 0);
         let r0 = self.new_pane(Kind::Runs, 0);
         let h1 = self.new_pane(Kind::Health, 1);
@@ -622,6 +647,7 @@ impl Panes {
     // ---------------- the session view ----------------
     /// Show the session workspace (the caller runs the card expand around this).
     pub fn open_session(&mut self, now: f64) {
+        self.ring_jump = true;
         self.sess = true;
         let f = self.tab_focus(self.wcur);
         self.set_focus(f, now);
@@ -629,6 +655,7 @@ impl Panes {
 
     /// Back to the Panes/Agents views: unzoom the workspace, restore the Panes focus.
     pub fn close_session(&mut self, now: f64) {
+        self.ring_jump = true;
         if !self.sess {
             return;
         }
@@ -654,6 +681,7 @@ impl Panes {
 
     /// The mockup's `goW`: the old area slides 20 px out and fades, the new one slides in (`tab`).
     pub fn go_tab(&mut self, i: usize, now: f64) {
+        self.ring_jump = true;
         if !self.sess || i == self.wcur || i >= WTABS.len() {
             return;
         }
@@ -856,9 +884,11 @@ impl Panes {
             return;
         }
         self.mfocus = k;
-        let (y, hgt) = mbar_item(k);
-        self.mthumb.0.set(y, now, T_FOCUS());
-        self.mthumb.1.set(hgt, now, T_FOCUS());
+        self.mt_go = true;
+        // MBR-09: a machine with no section gets one ([Health, btop]) growing in from flex 0
+        if k > 0 && !(0..self.ws0).any(|i| self.secs[i].machine == k - 1 && !self.sec_closing.iter().any(|c| c.0 == i)) {
+            self.push_section(k - 1, Kind::Btop, now);
+        }
         for i in 0..self.secs.len() {
             if self.secs[i].ws {
                 continue;
@@ -1179,11 +1209,12 @@ impl Panes {
             || self.secs.iter().any(|s| {
                 s.vis.active(now) || s.op.active(now) || s.area.active(now) || s.swap_to.is_some() || s.zt.active(now) || s.zf.active(now) || tree_active(&s.root, now)
             })
-            || self.mthumb.0.active(now)
-            || self.mthumb.1.active(now)
+            || self.mt.iter().any(|t| t.active(now))
             || self.pending_focus.is_some()
             || self.wslide.is_some()
             || self.ring_vis.active(now)
+            || self.ring_anim
+            || self.cursor_moving
             || self.inset.iter().any(|t| t.active(now))
             || !self.sec_closing.is_empty()
     }
@@ -1197,7 +1228,7 @@ impl Panes {
                 || p.enter_t0.is_some_and(|t| now > t)
                 || p.stag_t0.is_some_and(|t| now > t && ease(((now - t) / T_IN()) as f32) > 0.002)
         }) || self.secs.iter().any(|s| s.vis.moved(now) || s.op.moved(now) || s.area.moved(now) || s.zt.moved(now) || s.zf.moved(now) || tree_moved(&s.root, now))
-            || self.mthumb.0.moved(now)
+            || self.mt[1].moved(now)
             || self.wslide.is_some_and(|w| now > w.1)
     }
 
@@ -1275,39 +1306,121 @@ impl Panes {
 
 
     // ---------------- machine bar ----------------
+    /// The machine bar at `S.mbar` (MBR-01..07, 11): left/right columns of 60×64 items, or a
+    /// 42 px row of 34 px items at the top or bottom; hidden when off.
     pub fn mbar(&mut self, ui: &Ui, p: &Painter, screen: Rect, now: f64, live: bool) {
-        let mut out = vec![];
-        let x = 14.0;
-        let thumb = Rect::from_min_size(pos2(x, self.mthumb.0.get(now)), vec2(60.0, self.mthumb.1.get(now)));
-        out.push(Shape::Rect(RectShape::filled(thumb, 10.0, h(6.0))));
-        let hover = ui.ctx().input(|i| i.pointer.hover_pos());
-        let mut clicked = None;
-        for k in 0..=self.ms.len() {
-            let (y, hh) = mbar_item(k);
-            let r = Rect::from_min_size(pos2(x, y), vec2(60.0, hh));
-            let on = self.mfocus == k;
-            let hov = hover.is_some_and(|q| r.contains(q));
-            let col = if on || hov { FG() } else { MUTE() };
-            if k == 0 {
-                icon_grid(&mut out, pos2(r.center().x, r.top() + 24.0), col);
-                txt(&mut out, p, pos2(r.center().x, r.top() + 41.0), Align2::CENTER_CENTER, "All", f(10.5), col);
-                out.push(Shape::line_segment([pos2(24.0, r.bottom() + 5.0), pos2(64.0, r.bottom() + 5.0)], Stroke::new(1.0, LINE())));
-            } else {
-                let m = &self.ms[k - 1];
-                icon_machine(&mut out, m.icon, pos2(r.center().x, r.top() + 17.0), col);
-                out.push(Shape::circle_filled(pos2(r.right() - 12.0, r.top() + 11.0), 3.0, OK()));
-                let nm = txt_clip(p, m.key, f(10.5), col, 54.0, 1, None);
-                let nw = nm.size().x;
-                out.push(Shape::galley(pos2(r.center().x - nw / 2.0, r.top() + 29.0), nm, col));
-                txt(&mut out, p, pos2(r.center().x, r.top() + 51.0), Align2::CENTER_CENTER, &m.short(), mono(10.5), MUTE());
+        let pos = crate::settings::get("mbar");
+        if pos == "off" {
+            self.mbar_rects.clear();
+            return;
+        }
+        let vert = pos != "top" && pos != "bottom";
+        let n = self.ms.len();
+        let mut rects: Vec<Rect> = vec![];
+        let mut seps: Vec<[Pos2; 2]> = vec![];
+        let views_top = 46.0;
+        if vert {
+            let x = if pos == "right" { screen.right() - 10.0 - 68.0 + 4.0 } else { 14.0 };
+            for k in 0..=n {
+                let (y, hh) = mbar_item(k);
+                rects.push(Rect::from_min_size(pos2(x, y), vec2(60.0, hh)));
             }
-            if live && ui.interact(r, Id::new(("mbar", k)), Sense::click()).clicked() {
-                clicked = Some(k);
+            let (y0, h0) = mbar_item(0);
+            seps.push([pos2(x + 10.0, y0 + h0 + 5.0), pos2(x + 50.0, y0 + h0 + 5.0)]);
+            rects.push(Rect::from_min_size(pos2(x, screen.bottom() - 10.0 - 4.0 - 40.0), vec2(60.0, 40.0)));
+        } else {
+            let y = if pos == "top" { views_top + 4.0 } else { screen.bottom() - 10.0 - 42.0 + 4.0 };
+            let mut x = 14.0;
+            for k in 0..=n {
+                let w = if k == 0 {
+                    12.0 + 18.0 + 7.0 + p.layout_no_wrap("All".into(), f(12.5), FG()).size().x + 12.0
+                } else {
+                    let m = &self.ms[k - 1];
+                    12.0 + 18.0 + 7.0 + p.layout_no_wrap(m.key.into(), f(12.5), FG()).size().x + 7.0 + p.layout_no_wrap(m.short(), mono(10.5), FG()).size().x + 7.0 + 6.0 + 12.0
+                };
+                rects.push(Rect::from_min_size(pos2(x, y), vec2(w, 34.0)));
+                x += w + 2.0;
+                if k == 0 {
+                    seps.push([pos2(x + 3.0, y + 8.0), pos2(x + 3.0, y + 26.0)]);
+                    x += 8.0;
+                }
+            }
+            rects.push(Rect::from_min_size(pos2(screen.right() - 14.0 - 34.0, y), vec2(34.0, 34.0)));
+        }
+        // thumb: slides on a focus change, follows layout changes (resize, position) at once
+        let tr = rects[self.mfocus.min(n)];
+        let tv = [tr.left(), tr.top(), tr.width(), tr.height()];
+        let go = std::mem::take(&mut self.mt_go);
+        for (t, v) in self.mt.iter_mut().zip(tv) {
+            if go {
+                t.set(v, now, T_FAST());
+            } else if !t.active(now) && (t.get(now) - v).abs() > 0.01 {
+                t.snap(v);
             }
         }
-        icon_plus(&mut out, pos2(44.0, screen.bottom() - 34.0), MUTE(), 5.5);
+        let thumb = Rect::from_min_size(pos2(self.mt[0].get(now), self.mt[1].get(now)), vec2(self.mt[2].get(now), self.mt[3].get(now)));
+        let mut out = vec![Shape::Rect(RectShape::filled(thumb, 10.0, mix(PANE(), BG(), 0.2)))];
+        let (hover, pressed) = ui.ctx().input(|i| (i.pointer.hover_pos(), if i.pointer.primary_pressed() { i.pointer.interact_pos() } else { None }));
+        let mut clicked = None;
+        for s in &seps {
+            out.push(Shape::line_segment(*s, Stroke::new(1.0, LINE())));
+        }
+        for (k, r) in rects.iter().enumerate() {
+            let r = *r;
+            let add = k == n + 1;
+            let on = self.mfocus == k && !add;
+            let hov = hover.is_some_and(|q| r.contains(q));
+            let col = if on || hov { FG() } else { MUTE() };
+            let tipk = |i: usize| crate::keys::show(&format!("⌃{}", i + 1));
+            if add {
+                icon_plus(&mut out, r.center(), col, 5.5);
+                if live {
+                    crate::tip::tip(hover, r, "Add a machine");
+                }
+            } else if k == 0 {
+                if vert {
+                    icon_grid(&mut out, pos2(r.center().x, r.top() + 24.0), col);
+                    txt(&mut out, p, pos2(r.center().x, r.top() + 41.0), Align2::CENTER_CENTER, "All", f(10.5), col);
+                } else {
+                    icon_grid(&mut out, pos2(r.left() + 21.0, r.center().y), col);
+                    txt(&mut out, p, pos2(r.left() + 37.0, r.center().y), Align2::LEFT_CENTER, "All", f(12.5), col);
+                }
+                if live {
+                    crate::tip::tip(hover, r, &format!("All machines|{}", tipk(0)));
+                }
+            } else {
+                let m = &self.ms[k - 1];
+                if vert {
+                    icon_machine(&mut out, m.icon, pos2(r.center().x, r.top() + 17.0), col);
+                    out.push(Shape::circle_filled(pos2(r.right() - 11.0, r.top() + 12.0), 3.0, OK()));
+                    let nm = txt_clip(p, m.key, f(10.5), col, 54.0, 1, None);
+                    let nw = nm.size().x;
+                    out.push(Shape::galley(pos2(r.center().x - nw / 2.0, r.top() + 29.0), nm, col));
+                    txt(&mut out, p, pos2(r.center().x, r.top() + 51.0), Align2::CENTER_CENTER, &m.short(), mono(10.5), MUTE());
+                } else {
+                    icon_machine(&mut out, m.icon, pos2(r.left() + 21.0, r.center().y), col);
+                    let nr = txt(&mut out, p, pos2(r.left() + 37.0, r.center().y), Align2::LEFT_CENTER, m.key, f(12.5), col);
+                    let vr = txt(&mut out, p, pos2(nr.right() + 7.0, r.center().y), Align2::LEFT_CENTER, &m.short(), mono(10.5), MUTE());
+                    out.push(Shape::circle_filled(pos2(vr.right() + 10.0, r.center().y), 3.0, OK()));
+                }
+                if live {
+                    crate::tip::tip(hover, r, &format!("{} · {} · {}|{}", m.key, m.sub, model::rtt(m.key), tipk(k)));
+                }
+            }
+            // actions on pointerdown (GEN-06)
+            if live && pressed.is_some_and(|q| r.contains(q)) {
+                if add {
+                    self.menu_req = Some(MenuReq::MbarAdd(r));
+                } else {
+                    clicked = Some(k);
+                }
+            }
+        }
         p.extend(out);
-        if let Some(k) = clicked {
+        self.mbar_rects = rects;
+        if let Some(k) = clicked
+            && k != self.mfocus
+        {
             self.focus_machine(k, now);
         }
     }
@@ -1316,6 +1429,8 @@ impl Panes {
     /// Once per frame, before `ui` / `ui_session`.
     pub fn begin_frame(&mut self) {
         self.prev_rects = std::mem::take(&mut self.rects);
+        self.cursor_moving = false;
+        self.sec_clip.clear();
         self.divs.clear();
         self.targets = Targets::default();
     }
@@ -1337,21 +1452,53 @@ impl Panes {
         let avail = (area.width() - add_w - gaps).max(0.0);
         let effs: Vec<f32> = self.secs[..ns].iter().map(|s| s.grow * s.vis.get(now).max(1e-4)).collect();
         let denom = effs.iter().sum::<f32>().max(1.0);
-        let mut x = area.left();
+        // NAR-02: on a narrow window each section is at least 86 % of the window wide and the
+        // row scrolls sideways (wheel or trackpad)
+        let screen_w = ui.ctx().content_rect().width();
+        let narrow = screen_w <= 760.0;
+        let mut x = area.left() - if narrow { self.hscroll } else { 0.0 };
         let mut sec_rects = vec![];
         for (i, s) in self.secs[..ns].iter().enumerate() {
-            let w = avail * effs[i] / denom;
+            let mut w = avail * effs[i] / denom;
+            if narrow {
+                w = w.max(screen_w * 0.86 * s.vis.get(now).clamp(0.0, 1.0));
+            }
             sec_rects.push(Rect::from_min_max(pos2(x, area.top()), pos2(x + w, area.bottom())));
             x += w + 10.0 * s.vis.get(now).clamp(0.0, 1.0);
         }
+        if narrow {
+            let total = x + self.hscroll - area.left();
+            let max_hs = (total - (area.width() - add_w)).max(0.0);
+            if live && ui.ctx().input(|i| i.pointer.hover_pos()).is_some_and(|q| area.contains(q)) {
+                let d = ui.ctx().input(|i| i.smooth_scroll_delta);
+                // horizontal wheel, or a vertical wheel over the section headers
+                let over_head = ui.ctx().input(|i| i.pointer.hover_pos()).is_some_and(|q| q.y < area.top() + AREA_TOP);
+                self.hscroll -= d.x + if over_head { d.y } else { 0.0 };
+            }
+            self.hscroll = self.hscroll.clamp(0.0, max_hs);
+        } else {
+            self.hscroll = 0.0;
+        }
         // the dashed "add section" column
         let addr = Rect::from_min_max(pos2(area.right() - add_w, area.top() + AREA_TOP), area.max);
+        let (hover, pressed) = self.pointer(ui);
+        // SEC-08: hover h6 and fg, tooltip, opens the machine menu on pointerdown
+        let add_hv = live && hover.is_some_and(|q| addr.contains(q));
+        if add_hv {
+            p.add(RectShape::filled(addr, 12.0, h(6.0)));
+        }
         dashed_rect(p, addr, alpha(LINE(), 1.0));
         let mut o = vec![];
-        icon_plus(&mut o, addr.center(), MUTE(), 5.5);
+        icon_plus(&mut o, addr.center(), if add_hv { FG() } else { MUTE() }, 5.5);
         p.extend(o);
+        self.addsec_rect = addr;
+        if live {
+            crate::tip::tip(hover, addr, "Add a machine section");
+            if pressed.is_some_and(|q| addr.contains(q)) {
+                self.menu_req = Some(MenuReq::AddSec(addr));
+            }
+        }
 
-        let (hover, pressed) = self.pointer(ui);
         let mut actions: Vec<Action> = vec![];
 
         for si in 0..ns {
@@ -1360,7 +1507,12 @@ impl Panes {
             if s_op < 0.002 || sr.width() < 1.0 {
                 continue;
             }
-            let sp = p.with_clip_rect(sr.expand2(vec2(2.0, 0.0)).intersect(p.clip_rect()));
+            let mut clip = sr.expand2(vec2(2.0, 0.0)).intersect(p.clip_rect());
+            if narrow {
+                clip = clip.intersect(Rect::from_min_max(pos2(area.left() - 2.0, area.top()), pos2(area.right() - add_w - 4.0, area.bottom() + 2.0)));
+            }
+            self.sec_clip.insert(si, clip);
+            let sp = p.with_clip_rect(clip);
             let mut sp = sp;
             sp.multiply_opacity(s_op);
             let slive = live && self.visible_sec(si) && s_op > 0.5;
@@ -1381,14 +1533,137 @@ impl Panes {
             }
             txt(&mut out, &sp, pos2(chip.right() + 8.0, hy), Align2::LEFT_CENTER, &m.head(), mono(12.0), MUTE());
             sp.extend(out);
-            if slive && ui.interact(chip, Id::new(("chip", si)), Sense::click()).clicked() {
+            if slive && pressed.is_some_and(|q| chip.contains(q)) {
                 self.menu_req = Some(MenuReq::Chip(si, chip));
+            }
+            // SEC-04: "+" and "×" appear on section hover (opacity over 90 ms)
+            let sec_hv = slive && hover.is_some_and(|q| sr.contains(q));
+            let acts_a = ui.ctx().animate_bool_with_time(Id::new(("sec-acts", si)), sec_hv, 0.09);
+            if acts_a > 0.0 {
+                let xr = Rect::from_center_size(pos2(sr.right() - 4.0 - 13.0, hy), vec2(26.0, 26.0));
+                let pr = xr.translate(vec2(-28.0, 0.0));
+                let mut ao = vec![];
+                for (r, plus) in [(pr, true), (xr, false)] {
+                    let hv = hover.is_some_and(|q| r.contains(q));
+                    if hv {
+                        ao.push(Shape::Rect(RectShape::filled(r, 7.0, h(8.0))));
+                    }
+                    let col = if hv { FG() } else { MUTE() };
+                    if plus {
+                        icon_plus(&mut ao, r.center(), col, 5.0);
+                    } else {
+                        icon_x(&mut ao, r.center(), col, 3.8);
+                    }
+                }
+                let mut ap = sp.clone();
+                ap.multiply_opacity(acts_a);
+                ap.extend(ao);
+                if sec_hv {
+                    if self.targets.sec_add.is_none() {
+                        self.targets.sec_add = Some(pr.center());
+                    }
+                    crate::tip::tip(hover, pr, &format!("Add pane|{}", crate::keys::show("⌘D")));
+                    crate::tip::tip(hover, xr, "Close section");
+                    if pressed.is_some_and(|q| pr.contains(q)) {
+                        let mut v = vec![];
+                        leaves(&self.secs[si].root, &mut v);
+                        if let Some(&first) = v.iter().find(|p| self.panes.get(p).is_some_and(|q| q.closing.is_none())) {
+                            self.split(first, true, Kind::Term, now);
+                        }
+                    } else if pressed.is_some_and(|q| xr.contains(q)) {
+                        self.close_section(si, now);
+                    }
+                }
             }
             // tree
             let ar = Rect::from_min_max(pos2(sr.left(), sr.top() + AREA_TOP), sr.max);
             self.draw_tree(ui, &sp, si, ar, now, slive, hover, pressed, series, &mut actions);
         }
         self.finish(ui, p, now, live, actions);
+        self.draw_ring(p, now, false);
+    }
+
+    /// The focus ring (PAN-07..09): one 1.5 px overlay stroke that follows the focused pane.
+    /// Glide follows exponentially (tau = focus / 2.4); Draw jumps and draws its stroke on over
+    /// `draw`; Fade jumps and fades in over `focus`; Instant jumps.
+    fn draw_ring(&mut self, p: &Painter, now: f64, session: bool) {
+        let f = self.focus;
+        let on_view = self.sec_of(f).is_some_and(|si| self.secs[si].ws == session && self.visible_sec(si));
+        if !on_view {
+            if self.sess == session {
+                self.ring_jump = true;
+            }
+            return;
+        }
+        let Some(target) = self.rects.get(&f).copied() else { return };
+        let closing = self.panes.get(&f).is_none_or(|q| q.closing.is_some());
+        let show = !self.ring_hidden && !closing;
+        if (self.ring_vis.to > 0.5) != show {
+            self.ring_vis.set(if show { 1.0 } else { 0.0 }, now, T_FOCUS());
+            if !show {
+                self.ring_jump = true;
+            }
+        }
+        let vis = self.ring_vis.get(now).clamp(0.0, 1.0);
+        let mode = crate::settings::get("focus");
+        if f != self.ring_id {
+            self.ring_id = f;
+            self.ring_t0 = now;
+        }
+        let cur = match self.ring {
+            Some(r) if !self.ring_jump && mode == "glide" => {
+                let tau = (T_FOCUS() / 2.4).max(1e-6) as f32;
+                let k = 1.0 - (-self.dt / tau).exp();
+                let nr = lerp_rect(r, target, k.clamp(0.0, 1.0));
+                if (nr.min - target.min).length() + (nr.max - target.max).length() < 0.3 { target } else { nr }
+            }
+            _ => target,
+        };
+        if self.ring_jump {
+            self.ring_t0 = now;
+        }
+        self.ring_jump = false;
+        self.ring = Some(cur);
+        self.ring_anim = cur != target || (mode == "draw" && now - self.ring_t0 < dur("draw")) || (mode == "fade" && now - self.ring_t0 < T_FOCUS());
+        if vis <= 0.001 {
+            return;
+        }
+        let col = FOCUS();
+        let since = now - self.ring_t0;
+        let clipped;
+        let p = match self.sec_of(f).and_then(|si| self.sec_clip.get(&si)) {
+            Some(c) if !session => {
+                clipped = p.with_clip_rect(c.expand(1.0));
+                &clipped
+            }
+            _ => p,
+        };
+        match mode.as_str() {
+            "draw" => {
+                let k = ease((since / dur("draw").max(1e-6)) as f32).clamp(0.0, 1.0);
+                let pts = rrect_path(cur.shrink(0.75), 12.0);
+                let total: f32 = pts.windows(2).map(|w| w[0].distance(w[1])).sum();
+                let mut left = total * k;
+                let mut out = vec![pts[0]];
+                for w in pts.windows(2) {
+                    let d = w[0].distance(w[1]);
+                    if left >= d {
+                        out.push(w[1]);
+                        left -= d;
+                    } else {
+                        out.push(w[0] + (w[1] - w[0]) * (left / d.max(1e-6)));
+                        break;
+                    }
+                }
+                if out.len() >= 2 {
+                    p.add(Shape::line(out, Stroke::new(1.5, alpha(col, vis))));
+                }
+            }
+            m => {
+                let a = if m == "fade" { ((since / T_FOCUS().max(1e-6)) as f32).clamp(0.0, 1.0) } else { 1.0 };
+                p.add(RectShape::stroke(cur, 12.0, Stroke::new(1.5, alpha(col, vis * a)), StrokeKind::Inside));
+            }
+        }
     }
 
     /// The session view (`#vSession`): the `.wbar` tabs bar and the current tab's split tree.
@@ -1461,6 +1736,7 @@ impl Panes {
         let ar = stage.translate(vec2(20.0 * d * (1.0 - e), 0.0));
         self.draw_tree(ui, &sp, self.ws0 + self.wcur, ar, now, live, hover, pressed, series, &mut actions);
         self.finish(ui, p, now, live, actions);
+        self.draw_ring(p, now, true);
         back_clicked
     }
 
@@ -1686,7 +1962,38 @@ impl Panes {
                 }
             }
             Kind::Term => {
-                kinds::term(&mut bs, sp, body, &pane.lines, &pane.buf, m.key, pane.agent, foc, true);
+                let cr = kinds::term(&mut bs, sp, body, &pane.lines, &pane.buf, m.key, pane.agent, foc, false);
+                // CUR-02..06: the cursor is an overlay that follows its cell. Smooth: lead and
+                // tail chase the target (tau 26 ms × mult); Trail: the tail lags (95 ms) and the
+                // box is drawn at .75 while moving; Off or motion Off: it jumps.
+                let mode = crate::settings::get("tcursor");
+                let mult = (T_FOCUS() / 120.0) as f32;
+                let target = cr.min;
+                let (mut lead, mut tail) = match pane.tc {
+                    Some(v) if !pane.tc_jump && mode != "off" && mult > 0.0 => v,
+                    _ => (target, target),
+                };
+                pane.tc_jump = false;
+                if live || foc < 1.0 {
+                    let dt = self.dt.max(1e-4);
+                    let kl = 1.0 - (-dt / (0.026 * mult).max(1e-4)).exp();
+                    let kt = 1.0 - (-dt / (if mode == "trail" { 0.095 } else { 0.026 } * mult).max(1e-4)).exp();
+                    lead += (target - lead) * kl;
+                    tail += (target - tail) * kt;
+                    if (lead - target).length() < 0.2 && (tail - target).length() < 0.2 {
+                        lead = target;
+                        tail = target;
+                    }
+                }
+                pane.tc = Some((lead, tail));
+                let sz = cr.size();
+                let bx = Rect::from_min_size(lead, sz).union(Rect::from_min_size(tail, sz));
+                let moving = lead != target || tail != target;
+                if moving {
+                    self.cursor_moving = true;
+                }
+                let op = if mode == "trail" { if moving { 0.75 } else { 0.92 } } else { 1.0 };
+                kinds::cursor_shapes(&mut bs, bx, foc, op);
             }
             Kind::Batch => {
                 if tiny {
@@ -1913,7 +2220,33 @@ impl Panes {
                         self.targets.chart = Some(plot.center());
                     }
                 }
-                let out = kinds::chart(&mut bs, sp, body, series, [0, arm], pane.cview, &mut self.cols, hv, cls, pane.seeds_on, &mut pane.yr, self.step_t);
+                // CHT-08: hovering sets the shared step; each chart's cursor eases toward it
+                if live
+                    && let Some(hp) = hover
+                    && hp.x >= plot.left()
+                    && hp.x <= plot.right()
+                    && hp.y >= plot.top() - kinds::PLOT_T
+                    && hp.y <= plot.bottom() + kinds::PLOT_B
+                {
+                    let fx = ((hp.x - plot.left()) / plot.width().max(1.0)).clamp(0.0, 1.0) as f64;
+                    self.step_t = Some((pane.cview.x0 + fx * pane.cview.span()) as f32);
+                    self.kstep = None;
+                }
+                if let Some(t) = self.step_t {
+                    let c = pane.cur_step.unwrap_or(t);
+                    let k = 1.0 - (-self.dt as f64 / (T_FOCUS() * 0.9).max(1e-6)).exp();
+                    let mut nc = c + (t - c) * k as f32;
+                    if (nc - t).abs() < chart::N as f32 * 1e-4 {
+                        nc = t;
+                    } else {
+                        self.cursor_moving = true;
+                    }
+                    pane.cur_step = Some(nc);
+                }
+                let out = kinds::chart(&mut bs, sp, body, series, [0, arm], pane.cview, &mut self.cols, hv, cls, pane.seeds_on, &mut pane.yr, pane.cur_step);
+                if out.easing {
+                    self.cursor_moving = true;
+                }
                 if live
                     && let Some(t) = out.seeds_toggle
                     && pressed.is_some_and(|q| t.contains(q))
@@ -1978,7 +2311,9 @@ impl Panes {
             actions.push(Action::Focus(id));
         }
         let hovered = hover.is_some_and(|q| r.contains(q));
-        let child_op = lerp(0.5, 1.0, foc);
+        // PAN-10: unfocused children at the inactive level (Strong .5, Light .7, None 1)
+        let inactive = crate::settings::get("inactive").parse::<f32>().unwrap_or(0.5).clamp(0.0, 1.0);
+        let child_op = lerp(inactive, 1.0, foc);
         // frame
         let fill = mix(PANE(), BG(), 0.3 * (1.0 - foc));
         emit(r.expand(2.0), op, vec![Shape::Rect(RectShape::new(r, 12.0, fill, Stroke::new(1.0, LINE()), StrokeKind::Inside))]);
@@ -2069,13 +2404,23 @@ impl Panes {
         if pane.kind == Kind::Btop && m.key == "cthulhu" && self.targets.health_tool.is_none() {
             self.targets.health_tool = tools.iter().find(|t| t.1 == Tool::Health).map(|t| t.0.center());
         }
-        // focus edge: 1.5 px, inside the pane edge, crossfades with focus
-        if foc > 0.0 {
+        // the quick look is always shown focused (the ring overlay covers the views)
+        if foc > 0.0 && id == self.ql {
             emit(r.expand(2.0), op, vec![Shape::Rect(RectShape::stroke(r, 12.0, Stroke::new(1.5, alpha(FOCUS(), foc)), StrokeKind::Inside))]);
         }
         // tool clicks (registered last so they sit above the body)
         if live && tools_a > 0.05 {
             for (tr, t) in &tools {
+                let ks = crate::keys::show;
+                let tip = match t {
+                    Tool::Close => format!("Close|{}", ks("⌘W")),
+                    Tool::Zoom => format!("Zoom|{}", ks("⇧⌘↩")),
+                    Tool::SplitD => format!("Split down|{}", ks("⇧⌘D")),
+                    Tool::SplitR => format!("Split right|{}", ks("⌘D")),
+                    Tool::Btop => "Open btop on this machine".into(),
+                    Tool::Health => "Back to Health".into(),
+                };
+                crate::tip::tip(hover, *tr, &tip);
                 if ui.interact(*tr, Id::new(("tool", id, *t as u8)), Sense::click()).clicked() {
                     actions.push(match t {
                         Tool::Close => Action::Close(id),
@@ -2118,6 +2463,27 @@ enum Action {
 /// Machine bar item k (0 = All): (top y, height). 60 x 64 items, 2 px gap, a 6 px separator after All.
 pub fn mbar_item(k: usize) -> (f32, f32) {
     if k == 0 { (50.0, 64.0) } else { (50.0 + 64.0 + 10.0 + (k - 1) as f32 * 66.0, 64.0) }
+}
+
+/// A rounded rect outline as one polyline, clockwise from the top-left corner's end.
+fn rrect_path(r: Rect, rad: f32) -> Vec<Pos2> {
+    use std::f32::consts::{FRAC_PI_2, PI};
+    let mut v = vec![];
+    let corners = [
+        (pos2(r.right() - rad, r.top() + rad), -FRAC_PI_2),
+        (pos2(r.right() - rad, r.bottom() - rad), 0.0),
+        (pos2(r.left() + rad, r.bottom() - rad), FRAC_PI_2),
+        (pos2(r.left() + rad, r.top() + rad), PI),
+    ];
+    v.push(pos2(r.left() + rad, r.top()));
+    for (c, a0) in corners {
+        for i in 0..=8 {
+            let a = a0 + i as f32 / 8.0 * FRAC_PI_2;
+            v.push(c + vec2(a.cos(), a.sin()) * rad);
+        }
+    }
+    v.push(pos2(r.left() + rad, r.top()));
+    v
 }
 
 fn lerp_rect(a: Rect, b: Rect, t: f32) -> Rect {

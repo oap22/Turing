@@ -11,8 +11,9 @@ use egui_kittest::Harness;
 pub fn run(mut args: Args) {
     let out = args.screenshot.take().expect("--screenshot");
     let t = args.shot_at.unwrap_or(1.5);
+    let (sw, sh) = args.size.unwrap_or((1440.0, 900.0));
     let mut h = Harness::builder()
-        .with_size(egui::vec2(1440.0, 900.0))
+        .with_size(egui::vec2(sw, sh))
         .with_pixels_per_point(args.ppp)
         .with_step_dt(1.0 / 60.0)
         .with_max_steps(100_000)
