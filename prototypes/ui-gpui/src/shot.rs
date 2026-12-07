@@ -41,7 +41,7 @@ pub fn run(series: Arc<Series>, out: PathBuf, view: &str, w: f32, h: f32) {
     cx.update(|app| crate::load_fonts(app));
     let metrics = Rc::new(RefCell::new(crate::metrics::Metrics::default()));
     let win = cx
-        .open_window(size(px(w), px(h)), |window, app| app.new(|cx| Shell::new(series.clone(), metrics.clone(), window, cx)))
+        .open_window(size(px(w), px(h)), |window, app| app.new(|cx| Shell::new(series.clone(), metrics.clone(), crate::shot::shot_settings(), window, cx)))
         .expect("open headless window");
     cx.run_until_parked();
     let view = view.to_string();
@@ -59,8 +59,8 @@ pub fn run(series: Arc<Series>, out: PathBuf, view: &str, w: f32, h: f32) {
                     s.view_slide.set(1.0);
                     s.seg_t.set(1.0);
                 }
-                "palette" => s.palette = Some(Palette { query: String::new(), sel: 0, opened: old }),
-                "palette-res" => s.palette = Some(Palette { query: "res".into(), sel: 0, opened: old }),
+                "palette" => s.palette = Some({ let mut p = Palette::new(crate::palette::Picker::Root, ""); p.opened = old; p }),
+                "palette-res" => s.palette = Some({ let mut p = Palette::new(crate::palette::Picker::Root, "res"); p.opened = old; p }),
                 "approve" => {
                     s.view = ViewKind::Agents;
                     s.view_op.set(1.0);
@@ -186,7 +186,7 @@ pub fn bench_headless(series: Arc<Series>, out: PathBuf, w: f32, h: f32, scale: 
     cx.update(|app| crate::load_fonts(app));
     let metrics = Rc::new(RefCell::new(crate::metrics::Metrics::default()));
     let win = cx
-        .open_window(size(px(w), px(h)), |window, app| app.new(|cx| Shell::new(series.clone(), metrics.clone(), window, cx)))
+        .open_window(size(px(w), px(h)), |window, app| app.new(|cx| Shell::new(series.clone(), metrics.clone(), crate::shot::shot_settings(), window, cx)))
         .expect("open headless window");
     cx.simulate_window_scale_factor_change(win.into(), scale);
     cx.run_until_parked();
@@ -306,4 +306,9 @@ pub fn bench_headless(series: Arc<Series>, out: PathBuf, w: f32, h: f32, scale: 
     let s = serde_json::to_string_pretty(&json).unwrap();
     println!("{s}");
     std::fs::write(&out, s).ok();
+}
+
+/// Shots and the headless bench: dark Kanagawa Dragon, onboarding done, nothing saved.
+pub fn shot_settings() -> crate::settings::Settings {
+    crate::settings::Settings { onboarded: true, appearance: "dark".into(), ..Default::default() }
 }

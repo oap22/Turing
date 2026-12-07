@@ -95,7 +95,7 @@ impl Shell {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |s, _, _, cx| {
-                            s.menu = if s.menu == Some(i) { None } else { Some(i) };
+                            s.open_menu(crate::shell::MenuKind::Section(i), crate::shell::Anchor::Hit(format!("chip-{sid}")));
                             cx.notify();
                         }),
                     )
@@ -103,7 +103,8 @@ impl Shell {
                     .child(m.name)
                     .child(div().size(px(13.)).rounded(px(7.)).bg(ca(OK, 0.18)).flex().items_center().justify_center().child(div().size(px(7.)).rounded(px(4.)).bg(c(OK))))
                     .child(icon(Icon::Chev, 12., c(MUTE)))
-                    .child(rec(&self.bounds, BKey::Chip(sid))),
+                    .child(rec(&self.bounds, BKey::Chip(sid)))
+                    .child(rec(&self.hits, format!("chip-{sid}"))),
             )
             .child(div().font_family(MONO).text_size(px(12.)).text_color(c(MUTE)).font_features(tnum()).child(m.head()));
         let area = self.render_area(i, now, cx);

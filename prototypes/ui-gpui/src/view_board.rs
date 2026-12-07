@@ -85,7 +85,7 @@ impl Shell {
     pub(crate) fn card_el(&self, card: &board::Card, lines: u32, r: Rect, opacity: f32, lift: f32, live: bool, cx: &mut Context<Self>) -> AnyElement {
         let id = card.id;
         let hovered = live && self.board.hovered == Some(id);
-        let spark_color = if card.col == Col::Needs { WAIT } else { SERIES[2] };
+        let spark_color = if card.col == Col::Needs { WAIT } else { C2 };
         let status_icon = if card.col == Col::Needs { icon(Icon::Shield, 14., c(WAIT)).into_any_element() } else { icon_dots() };
         let mut el = div()
             .id(SharedString::from(format!("card-{id}{}", if live { "" } else { "-ghost" })))

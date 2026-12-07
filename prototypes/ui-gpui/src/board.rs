@@ -16,6 +16,8 @@ use web_time::Instant;
 pub enum Col {
     Working,
     Needs,
+    Review,
+    Settled,
 }
 
 #[derive(Clone, Debug)]

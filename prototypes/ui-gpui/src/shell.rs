@@ -46,81 +46,8 @@ pub enum BKey {
     Chip(u32),
 }
 
-// ---- palette ----
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Act {
-    Panes,
-    Agents,
-    Overlay,
-    ResetBoard,
-    ResetChart,
-    FocusNext,
-    PanBench,
-    SplitRight,
-    SplitDown,
-    ClosePane,
-    UndoClose,
-    Zoom,
-    Btop,
-    Machine(usize),
-    ResetPanes,
-    AnimBench,
-    QuickLook,
-    /// open a run from the palette (`~` items)
-    Open(&'static str),
-}
-pub fn actions() -> Vec<(Act, &'static str, &'static str, String)> {
-    vec![
-        (Act::Panes, "Switch to Panes", "view.panes", format!("{VMOD}1")),
-        (Act::Agents, "Switch to Agents", "view.agents", format!("{VMOD}2")),
-        (Act::SplitRight, "Split right", "pane.split_right", format!("{MOD}D")),
-        (Act::SplitDown, "Split down", "pane.split_down", format!("{MOD}Shift D")),
-        (Act::ClosePane, "Close pane", "pane.close", format!("{MOD}W")),
-        (Act::UndoClose, "Reopen closed pane", "pane.undo_close", format!("{MOD}Shift T")),
-        (Act::Zoom, "Zoom pane", "pane.zoom", format!("{MOD}Shift ↵")),
-        (Act::Btop, "Health ⇄ btop", "pane.morph", String::new()),
-        (Act::QuickLook, "Quick look", "client.quick_look", format!("{MOD}Y")),
-        (Act::FocusNext, "Focus next pane", "pane.focus_next", format!("{MOD}→")),
-        (Act::Machine(0), "Show all machines", "machine.all", "Ctrl 1".into()),
-        (Act::Machine(1), "Show cthulhu", "machine.cthulhu", "Ctrl 2".into()),
-        (Act::Machine(2), "Show rosie", "machine.rosie", "Ctrl 3".into()),
-        (Act::Machine(3), "Show nyarlathotep", "machine.nyarlathotep", "Ctrl 4".into()),
-        (Act::Overlay, "Toggle perf overlay", "debug.perf_overlay", "F12".into()),
-        (Act::ResetBoard, "Reset board", "board.reset", String::new()),
-        (Act::ResetPanes, "Reset panes", "panes.reset", String::new()),
-        (Act::ResetChart, "Reset chart view", "chart.reset", "dbl-click".into()),
-        (Act::PanBench, "Run chart pan benchmark", "bench.pan", String::new()),
-        (Act::AnimBench, "Run animation benchmark", "bench.anim", String::new()),
-    ]
-}
-fn matches(q: &str, s: &str) -> bool {
-    let q = q.to_lowercase();
-    let s = s.to_lowercase();
-    if s.contains(&q) {
-        return true;
-    }
-    let mut it = s.chars();
-    q.chars().all(|ch| it.any(|c| c == ch))
-}
-
-pub struct Palette {
-    pub query: String,
-    pub sel: usize,
-    pub opened: Instant,
-}
-
-pub enum Undo {
-    Card(board::Card, usize),
-    Pane,
-}
-
-pub struct Notice {
-    pub text: String,
-    pub undo: Option<Undo>,
-    pub start: Instant,
-    #[allow(dead_code)]
-    pub dur: Duration,
-}
+pub use crate::overlays::{Anchor, Menu, MenuKind, Notice, Tip, Undo};
+pub use crate::palette::{Act, Palette, Picker};
 
 /// Per chart pane: what the canvas learned this frame, for next frame's labels and input.
 #[derive(Default)]
@@ -166,12 +93,26 @@ pub struct Shell {
     pub panes: Panes,
     pub bounds: BoundsMap<BKey>,
     pub dv_drag: Option<DvDrag>,
-    pub menu: Option<usize>,
+    pub menu: Option<Menu>,
     pub board: Board,
     pub rng: u64,
     pub palette: Option<Palette>,
     pub overlay: bool,
-    pub notice: Option<Notice>,
+    pub notices: Vec<Notice>,
+    pub notice_seq: u64,
+    pub tip: Option<Tip>,
+    // ---- v3 ----
+    pub settings: crate::settings::Settings,
+    /// reconnect demo: (start, end)
+    pub ghost: Option<(Instant, Option<Instant>)>,
+    /// window lost focus (BLR-01), with the dim's animation start
+    pub blurred: Option<(bool, Instant)>,
+    pub sheet: Option<crate::settings_view::Sheet>,
+    pub onb: Option<crate::onboarding::Onb>,
+    /// terminal cursor must jump (first render, theme or setting change)
+    pub cursor_jump: bool,
+    /// the shared chart step (CHT-08), in data x units
+    pub step_t: Option<f64>,
     pub metrics: SharedMetrics,
     pub adapter: String,
     pub rss: f64,
@@ -198,8 +139,24 @@ pub struct Shell {
 }
 
 impl Shell {
-    pub fn new(series: Arc<Series>, metrics: SharedMetrics, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// `settings`: loaded from disk by the real app; shots and benches pass fixed ones.
+    pub fn new(series: Arc<Series>, metrics: SharedMetrics, settings: crate::settings::Settings, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
+        // System appearance follows the OS live (TOK-10), with the theme crossfade.
+        cx.observe_window_appearance(window, |s: &mut Self, window, cx| {
+            if s.settings.appearance == "system" {
+                s.apply_all(true, window);
+                cx.notify();
+            }
+        })
+        .detach();
+        // Window blur state (BLR-01): Owen asked for a subtle dim.
+        cx.observe_window_activation(window, |s: &mut Self, window, cx| {
+            let active = window.is_window_active();
+            s.blurred = Some((!active, Instant::now()));
+            cx.notify();
+        })
+        .detach();
         window.focus(&focus, cx);
         let adapter = window
             .gpu_specs()
@@ -238,7 +195,7 @@ impl Shell {
         for _ in 0..data::HIST {
             data::drift(&mut machines, &mut rnd);
         }
-        Self {
+        let mut s = Self {
             focus,
             view: ViewKind::Panes,
             view_op: Anim::new(0.0),
@@ -259,7 +216,16 @@ impl Shell {
             rng: 0xA5A5_1234_5555_7777,
             palette: None,
             overlay: false,
-            notice: None,
+            notices: vec![],
+            notice_seq: 0,
+            tip: None,
+            settings,
+            ghost: None,
+            blurred: None,
+            sheet: None,
+            onb: None,
+            cursor_jump: true,
+            step_t: None,
             metrics,
             adapter,
             rss: metrics::rss_mb(),
@@ -278,7 +244,13 @@ impl Shell {
             ql_op: Anim::new(0.0),
             ql_sc: Anim::new(0.0),
             viewport: (1440.0, 900.0),
+        };
+        data::set_mnames(&s.machines);
+        s.apply_all(false, window);
+        if !s.settings.onboarded {
+            s.start_onboarding();
         }
+        s
     }
 
     pub fn input(&self) {
@@ -309,22 +281,6 @@ impl Shell {
         if v == ViewKind::Panes {
             self.panes.stagger(now);
         }
-    }
-
-    pub fn notify_text(&mut self, text: String, undo: Option<Undo>, dur: Duration, cx: &mut Context<Self>) {
-        let start = Instant::now();
-        self.notice = Some(Notice { text, undo, start, dur });
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(dur).await;
-            this.update(cx, |s, cx| {
-                if s.notice.as_ref().is_some_and(|n| n.start == start) {
-                    s.notice = None;
-                    cx.notify();
-                }
-            })
-            .ok();
-        })
-        .detach();
     }
 
     // ---- pane actions (keys, tools, palette) ----
@@ -404,62 +360,6 @@ impl Shell {
         self.panes.visible().into_iter().filter(|p| self.panes.panes[p].kind == Kind::Chart).find_map(|p| c.get(&p).map(|c| c.plot))
     }
 
-    pub fn run(&mut self, a: Act, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(a, Act::Overlay | Act::ResetBoard | Act::PanBench | Act::AnimBench) {
-            self.motion();
-        }
-        let in_panes = self.panes_live();
-        match a {
-            Act::Panes => self.set_view(ViewKind::Panes),
-            Act::Agents => self.set_view(ViewKind::Agents),
-            Act::Overlay => self.overlay = !self.overlay,
-            Act::ResetBoard => {
-                self.board = Board::new();
-                self.notice = None;
-            }
-            Act::ResetPanes => self.reset_panes(),
-            Act::ResetChart => self.chart.view = chart::View::default(),
-            Act::FocusNext => {
-                let v = self.panes.visible();
-                if let Some(i) = v.iter().position(|p| *p == self.panes.focus) {
-                    self.panes.set_focus(v[(i + 1) % v.len()], Instant::now());
-                }
-            }
-            Act::SplitRight if in_panes => self.split(Dir::Row, Kind::Chart),
-            Act::SplitDown if in_panes => self.split(Dir::Col, Kind::Term),
-            Act::ClosePane if in_panes => self.close_focused(cx),
-            Act::UndoClose if in_panes => {
-                self.panes.undo_close(Instant::now());
-            }
-            Act::Zoom if in_panes => self.panes.toggle_zoom(Instant::now()),
-            Act::Btop if in_panes => {
-                let f = self.panes.focus;
-                self.toggle_btop(f)
-            }
-            Act::Machine(k) if self.view != ViewKind::Session => self.focus_machine(k),
-            Act::QuickLook => self.toggle_quick_look(),
-            Act::Open(id) => {
-                if self.view == ViewKind::Session {
-                    // like the mockup: back to the board first, then open the other run
-                    self.leave_session_quiet();
-                    self.view = ViewKind::Agents;
-                }
-                self.open_session(id, cx);
-            }
-            Act::PanBench => {
-                self.set_view(ViewKind::Panes);
-                self.ensure_chart();
-                crate::bench::start_pan_only(window, cx);
-            }
-            Act::AnimBench => {
-                self.set_view(ViewKind::Panes);
-                crate::bench::start_anim_only(window, cx);
-            }
-            _ => {}
-        }
-        cx.notify();
-    }
-
     // ---- board actions ----
     pub fn approve(&mut self, id: &'static str, cx: &mut Context<Self>) {
         let Some(card) = self.board.cards.iter_mut().find(|c| c.id == id) else { return };
@@ -470,7 +370,7 @@ impl Shell {
         cx.notify();
         // Mockup: the button shows "Approved" for fast+180 ms, then the card flies.
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(T_FAST + Duration::from_millis(180)).await;
+            cx.background_executor().timer(crate::motion::dur(T_FAST + Duration::from_millis(180))).await;
             this.update(cx, |s, cx| {
                 let now = Instant::now();
                 s.board.flip(now, Some(id), |b| {
@@ -530,7 +430,7 @@ impl Shell {
         self.board.hovered = None;
         self.hidden.push(id);
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(board::Ghost::dur().mul_f32(0.24)).await;
+            cx.background_executor().timer(crate::motion::dur(board::Ghost::dur().mul_f32(0.24))).await;
             this.update(cx, |s, cx| {
                 s.board.flip(Instant::now(), None, |b| b.cards.retain(|c| c.id != id));
                 s.hidden.retain(|h| *h != id);
@@ -542,200 +442,174 @@ impl Shell {
         cx.notify();
     }
 
-    pub fn undo(&mut self, cx: &mut Context<Self>) {
-        let Some(n) = self.notice.take() else { return };
-        match n.undo {
-            Some(Undo::Card(card, idx)) => {
-                if self.board.cards.iter().any(|c| c.id == card.id) {
-                    return;
-                }
-                let id = card.id;
-                let now = Instant::now();
-                self.board.flip(now, None, |b| {
-                    let i = idx.min(b.cards.len());
-                    b.cards.insert(i, card);
-                });
-                self.board.anims.insert(id, board::Anim { kind: board::AnimKind::DropIn, start: now, from: board::Rect::default() });
-            }
-            Some(Undo::Pane) => {
-                self.motion();
-                self.panes.undo_close(Instant::now());
-            }
-            None => {}
-        }
-        cx.notify();
+    /// `,` / `.` move the shared chart step (CHT-09).
+    pub fn scrub(&mut self, d: f32) {
+        let v = self.chart.view;
+        let span = v.span();
+        let cur = self.step_t.unwrap_or(v.x0 + span * 0.75);
+        // one "step" = 1/200 of the full run, like the mockup's 200 steps
+        let step = crate::chart::N as f64 / 200.0;
+        self.step_t = Some((cur + d as f64 * step).clamp(0.0, crate::chart::N as f64 - 1.0));
     }
+    pub fn term_typed(&mut self, _pane: PaneId) {}
 
     // ---- input ----
     fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
         let m = k.modifiers;
         let key = k.key.to_lowercase();
-        let cmd = m.control || m.platform;
+        let mac = cfg!(target_os = "macos");
+        // Mod = ⌘ on Mac, Ctrl elsewhere. The machine-bar modifier is ⌃ on Mac, Alt elsewhere.
+        let md = if mac { m.platform } else { m.control };
+        let mmod = if mac { m.control && !m.platform && !m.alt } else { m.alt && !m.control && !m.platform };
         self.input();
-        let list = self.filtered();
-        if let Some(p) = &mut self.palette {
-            match key.as_str() {
-                "escape" => self.palette = None,
-                "up" => p.sel = p.sel.saturating_sub(1),
-                "down" => p.sel += 1,
-                "enter" => {
-                    if let Some(a) = list.get(p.sel.min(list.len().saturating_sub(1))) {
-                        let a = a.0;
-                        self.palette = None;
-                        self.run(a, window, cx);
-                    }
-                }
-                "backspace" => {
-                    p.query.pop();
-                    p.sel = 0;
-                }
-                "k" if cmd => self.palette = None,
-                _ => {
-                    if !cmd && !m.alt {
-                        if let Some(ch) = &k.key_char {
-                            if !ch.chars().any(|c| c.is_control()) {
-                                p.query.push_str(ch);
-                                p.sel = 0;
-                            }
-                        }
-                    }
-                }
-            }
-            cx.notify();
+        self.tip = None;
+        if self.onb.is_some() {
+            self.onb_key(&key, window, cx);
             return;
         }
-        if self.menu.is_some() && key == "escape" {
+        if self.palette.is_some() {
+            self.palette_key(&key, k.key_char.as_deref(), m, window, cx);
+            return;
+        }
+        if key == "escape" && self.menu.is_some() {
             self.menu = None;
             cx.notify();
             return;
         }
-        // view switch: ⌘1/⌘2 on Mac, Alt+1/Alt+2 elsewhere (Ctrl+digit is the machine bar, as in the mockup)
-        let vmod = if cfg!(target_os = "macos") { m.platform && !m.control } else { m.alt && !m.control };
+        if key == "escape" && self.sheet.is_some() {
+            self.close_settings();
+            cx.notify();
+            return;
+        }
         let digit = key.parse::<usize>().ok().filter(|d| (1..=9).contains(d));
-        // in a session the same keys pick the workspace tab (mockup: ⌘1..3 -> goW)
-        if vmod && self.view == ViewKind::Session && matches!(digit, Some(1..=3)) {
-            self.motion();
-            self.go_tab(digit.unwrap() - 1);
-            cx.notify();
+        // ⌃1..⌃9 (Alt elsewhere): machine-bar items, All first (MBR-08)
+        if mmod && !m.shift {
+            if let Some(d) = digit {
+                if d <= self.machines.len() + 1 {
+                    self.motion();
+                    self.pick_machine(d - 1);
+                    cx.notify();
+                }
+                return;
+            }
+        }
+        // ⌃⌘C (Ctrl+Alt+C elsewhere): open the default agent (TRM-08)
+        let agent_chord = if mac { m.control && m.platform } else { m.control && m.alt };
+        if agent_chord && key == "c" {
+            self.exec(Act::OpenAgent(None), window, cx);
             return;
         }
-        if vmod && matches!(digit, Some(1 | 2)) {
-            self.motion();
-            self.set_view(if digit == Some(1) { ViewKind::Panes } else { ViewKind::Agents });
-            cx.notify();
-            return;
-        }
-        if m.control && !m.alt && !m.shift && self.view != ViewKind::Session {
-            if let Some(d @ 1..=4) = digit {
-                self.motion();
-                self.focus_machine(d - 1);
+        let in_panes = self.panes_live();
+        let in_sess = self.view == ViewKind::Session && self.ex.is_none();
+        if md && !m.alt && !m.shift {
+            if let Some(d) = digit {
+                // in a session Mod+1..3 pick the workspace tab, else Mod+1/2 switch views
+                if self.view == ViewKind::Session && d <= 3 {
+                    self.motion();
+                    self.go_tab(d - 1);
+                } else if d == 1 {
+                    self.exec(Act::Panes, window, cx);
+                } else if d == 2 {
+                    self.exec(Act::Agents, window, cx);
+                }
                 cx.notify();
                 return;
             }
         }
-        let in_panes = self.panes_live();
-        let in_sess = self.view == ViewKind::Session && self.ex.is_none();
-        let handled = match (cmd, m.shift, key.as_str()) {
-            (true, false, "y") => {
-                self.motion();
-                self.toggle_quick_look();
-                true
-            }
-            (true, true, "[" | "{") if in_sess => {
-                self.motion();
-                self.tab_step(-1);
-                true
-            }
-            (true, true, "]" | "}") if in_sess => {
-                self.motion();
-                self.tab_step(1);
-                true
-            }
-            (false, _, "escape") if self.ql_open => {
-                self.motion();
-                self.toggle_quick_look();
-                true
-            }
-            (true, false, "k") => {
-                self.palette = Some(Palette { query: String::new(), sel: 0, opened: Instant::now() });
-                true
-            }
-            (true, false, "z") => {
-                self.undo(cx);
-                true
-            }
-            (_, _, "f12") => {
-                self.overlay = !self.overlay;
-                true
-            }
-            (true, sh, "d") if in_panes => {
-                self.motion();
-                if sh { self.split(Dir::Col, Kind::Term) } else { self.split(Dir::Row, Kind::Chart) }
-                true
-            }
-            (true, false, "w") if in_panes => {
-                self.motion();
-                self.close_focused(cx);
-                true
-            }
-            (true, true, "t") if in_panes => {
-                self.motion();
-                self.panes.undo_close(Instant::now());
-                true
-            }
-            (true, true, "enter") if in_panes => {
-                self.motion();
-                self.panes.toggle_zoom(Instant::now());
-                true
-            }
-            (true, _, "left" | "right" | "up" | "down") if in_panes => {
-                self.motion();
-                match key.as_str() {
-                    "left" => self.focus_dir(-1.0, 0.0),
-                    "right" => self.focus_dir(1.0, 0.0),
-                    "up" => self.focus_dir(0.0, -1.0),
-                    _ => self.focus_dir(0.0, 1.0),
+        let a = if md && !m.alt {
+            match (m.shift, key.as_str()) {
+                (false, "k") => Some(Act::Picker(Picker::Root)),
+                (false, "p") => {
+                    self.open_palette(Picker::Root, "~");
+                    None
                 }
-                true
+                (true, "p") => Some(Act::Picker(Picker::Root)),
+                (sh, "n") => Some(Act::NewPane(if sh { Dir::Col } else { Dir::Row })),
+                (false, "y") => Some(Act::QuickLook),
+                (false, ",") => Some(Act::Settings),
+                (false, "z") => {
+                    self.undo(cx);
+                    None
+                }
+                (true, "[" | "{") if in_sess => {
+                    self.motion();
+                    self.tab_step(-1);
+                    None
+                }
+                (true, "]" | "}") if in_sess => {
+                    self.motion();
+                    self.tab_step(1);
+                    None
+                }
+                (false, "d") => Some(Act::SplitRight),
+                (true, "d") => Some(Act::SplitDown),
+                (false, "w") => Some(Act::ClosePane),
+                (true, "t") => Some(Act::UndoClose),
+                (true, "enter") => Some(Act::Zoom),
+                (_, "left" | "right" | "up" | "down") if in_panes => {
+                    self.motion();
+                    match key.as_str() {
+                        "left" => self.focus_dir(-1.0, 0.0),
+                        "right" => self.focus_dir(1.0, 0.0),
+                        "up" => self.focus_dir(0.0, -1.0),
+                        _ => self.focus_dir(0.0, 1.0),
+                    }
+                    None
+                }
+                _ => {
+                    cx.notify();
+                    return;
+                }
             }
-            (false, _, "escape") if in_panes && self.panes.zoomed() => {
-                self.motion();
-                self.panes.unzoom(Instant::now());
-                true
-            }
-            (false, _, "escape") if in_sess => {
-                self.motion();
-                self.close_session(cx);
-                true
-            }
-            _ => false,
+        } else {
+            None
         };
-        if handled {
+        if let Some(a) = a {
+            self.exec(a, window, cx);
+            return;
+        }
+        if md && !m.alt {
+            cx.notify();
+            return;
+        }
+        if key == "f12" {
+            self.overlay = !self.overlay;
+            cx.notify();
+            return;
+        }
+        if key == "escape" {
+            self.motion();
+            if self.ql_open {
+                self.toggle_quick_look();
+            } else if in_panes && self.panes.zoomed() {
+                self.panes.unzoom(Instant::now());
+            } else if in_sess {
+                self.close_session(cx);
+            }
+            cx.notify();
+            return;
+        }
+        if self.sheet.is_some() {
+            return;
+        }
+        let f = self.panes.focus;
+        let term_focused = in_panes && self.panes.panes.get(&f).is_some_and(|p| p.kind == Kind::Term && p.closing.is_none()) && self.panes.visible().contains(&f);
+        // , / . scrub the shared chart step (CHT-09), when the focused pane is not a terminal
+        if !term_focused && !m.control && !m.platform && !m.alt && matches!(key.as_str(), "," | "." | "<" | ">") {
+            let d = if matches!(key.as_str(), "," | "<") { -1.0 } else { 1.0 };
+            self.scrub(if m.shift { d * 10.0 } else { d });
             cx.notify();
             return;
         }
         // typing into a focused terminal
-        if in_panes && !cmd && !m.alt {
-            let f = self.panes.focus;
-            if self.panes.panes.get(&f).is_some_and(|p| p.kind == Kind::Term && p.closing.is_none()) {
-                if let Some(to) = self.panes.term_key(f, &key, k.key_char.as_deref()) {
-                    self.panes.morph(f, to, Instant::now());
-                }
-                cx.notify();
+        if term_focused && !m.control && !m.platform && !m.alt {
+            if let Some(to) = self.panes.term_key(f, &key, k.key_char.as_deref()) {
+                self.panes.morph(f, to, Instant::now());
             }
+            self.term_typed(f);
+            cx.notify();
         }
-    }
-
-    pub fn filtered(&self) -> Vec<(Act, &'static str, &'static str, String)> {
-        let q = self.palette.as_ref().map(|p| p.query.clone()).unwrap_or_default();
-        // `~` lists the runs (the mockup's agent items); the board's cards open as sessions
-        let runs = self.board.cards.iter().map(|c| (Act::Open(c.id), c.q, c.loop_name, "~".to_string()));
-        if let Some(rest) = q.strip_prefix('~') {
-            let rest = rest.trim();
-            return runs.filter(|a| rest.is_empty() || matches(rest, a.1)).collect();
-        }
-        actions().into_iter().chain(runs).filter(|a| q.is_empty() || matches(&q, a.1)).collect()
     }
 }
 
@@ -852,8 +726,9 @@ impl Render for Shell {
             .children(self.render_session(now, cx))
             .children(self.render_expander(now, cx))
             .children(self.render_quick_look(now, window, cx))
-            .children(self.render_menu(cx))
-            .children(self.render_notice(now, &mut animating, cx))
+            .children(self.render_menu(now, &mut animating, cx))
+            .children(self.render_notices(now, &mut animating, cx))
+            .children(self.render_tip(now, &mut animating))
             .children(self.render_palette(now, &mut animating, cx))
             .children(self.render_overlay());
 
@@ -970,7 +845,7 @@ impl Shell {
                     .hover(|s| s.bg(ca(FG, 0.08)).text_color(c(FG)))
                     .cursor_pointer()
                     .on_click(cx.listener(|s, _, _, cx| {
-                        s.palette = Some(Palette { query: String::new(), sel: 0, opened: Instant::now() });
+                        s.open_palette(Picker::Root, "");
                         cx.notify();
                     }))
                     .child(icon(Icon::Search, 14., c(MUTE)))
@@ -1052,240 +927,6 @@ impl Shell {
             bar = bar.child(item(i + 1, m.icon, m.name, Some(m.short()), cx));
         }
         bar.child(div().flex_1()).child(div().flex_none().h(px(40.)).flex().items_center().justify_center().child(icon(Icon::Plus, 18., c(MUTE))))
-    }
-
-    // ---------------- overlays ----------------
-    fn render_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let sec = self.menu?;
-        let s = self.panes.sections.get(sec)?;
-        let chip = self.bounds.borrow().get(&BKey::Chip(s.id)).copied()?;
-        let items = self.machines.iter().enumerate().map(|(m, mach)| {
-            let sub = match m {
-                0 => "RTX Spark · 128 GB",
-                1 => "Slurm · 8 nodes",
-                _ => "MacBook · no GPU",
-            };
-            div()
-                .id(SharedString::from(format!("menu-{m}")))
-                .h(px(40.))
-                .px(px(10.))
-                .rounded(px(7.))
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .hover(|s| s.bg(ca(FG, 0.08)))
-                .cursor_pointer()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |s, _, _, cx| {
-                        cx.stop_propagation();
-                        s.motion();
-                        s.menu = None;
-                        if s.panes.set_section_machine(sec, m, Instant::now()) {
-                            s.notify_text(format!("Section now shows {} · section.set_machine", NAMES[m]), None, Duration::from_millis(3200), cx);
-                        }
-                        cx.notify();
-                    }),
-                )
-                .child(icon(mach.icon, 16., c(MUTE)))
-                .child(div().flex_1().flex().flex_col().child(div().child(mach.name)).child(div().text_size(px(11.5)).text_color(c(MUTE)).child(sub)))
-                .child(div().size(px(7.)).rounded(px(4.)).bg(c(OK)))
-        });
-        Some(
-            div()
-                .id("menu-scrim")
-                .absolute()
-                .size_full()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|s, _, _, cx| {
-                        s.menu = None;
-                        cx.notify();
-                    }),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .left(chip.origin.x)
-                        .top(chip.origin.y + chip.size.height + px(6.))
-                        .w(px(250.))
-                        .p(px(4.))
-                        .rounded(px(10.))
-                        .bg(c(SIDE))
-                        .border_1()
-                        .border_color(c(LINE))
-                        .shadow(vec![BoxShadow { color: gpui::hsla(0., 0., 0., 0.3), offset: point(px(0.), px(12.)), blur_radius: px(32.), spread_radius: px(0.), inset: false }])
-                        .flex()
-                        .flex_col()
-                        .children(items),
-                )
-                .into_any_element(),
-        )
-    }
-
-    fn render_notice(&self, now: Instant, animating: &mut bool, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let n = self.notice.as_ref()?;
-        let p = progress(n.start, now, Duration::from_millis(200));
-        if p < 1.0 {
-            *animating = true;
-        }
-        let e = ease(p);
-        let undo_label = match n.undo {
-            Some(Undo::Pane) => Some(format!("Undo  {MOD}Shift T")),
-            Some(Undo::Card(..)) => Some("Undo".to_string()),
-            None => None,
-        };
-        Some(
-            div()
-                .absolute()
-                .bottom(px(22. - 8. * (1. - e)))
-                .left(px(0.))
-                .right(px(0.))
-                .flex()
-                .justify_center()
-                .opacity(p)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(10.))
-                        .bg(c(SIDE))
-                        .border_1()
-                        .border_color(c(LINE))
-                        .rounded(px(12.))
-                        .py(px(7.))
-                        .pl(px(12.))
-                        .pr(px(8.))
-                        .text_size(px(12.5))
-                        .shadow(vec![BoxShadow { color: gpui::hsla(0., 0., 0., 0.25), offset: point(px(0.), px(10.)), blur_radius: px(30.), spread_radius: px(0.), inset: false }])
-                        .child(n.text.clone())
-                        .children(undo_label.map(|l| {
-                            div()
-                                .id("undo")
-                                .h(px(22.))
-                                .px(px(9.))
-                                .rounded(px(6.))
-                                .border_1()
-                                .border_color(c(LINE))
-                                .flex()
-                                .items_center()
-                                .cursor_pointer()
-                                .hover(|s| s.bg(ca(FG, 0.06)))
-                                .on_click(cx.listener(|s, _, _, cx| {
-                                    s.input();
-                                    s.undo(cx);
-                                }))
-                                .child(l)
-                        })),
-                )
-                .into_any_element(),
-        )
-    }
-
-    fn render_palette(&self, now: Instant, animating: &mut bool, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let p = self.palette.as_ref()?;
-        let t = progress(p.opened, now, T_PAL);
-        if t < 1.0 {
-            *animating = true;
-        }
-        let e = ease(t);
-        let list = self.filtered();
-        let sel = p.sel.min(list.len().saturating_sub(1));
-        let rows = list.into_iter().enumerate().take(9).map(|(i, (a, title, aid, key))| {
-            div()
-                .id(SharedString::from(format!("pal-{i}")))
-                .h(px(48.))
-                .mx(px(6.))
-                .px(px(10.))
-                .rounded(px(8.))
-                .flex()
-                .items_center()
-                .gap(px(12.))
-                .when(i == sel, |d| d.bg(ca(FG, 0.08)))
-                .hover(|s| s.bg(ca(FG, 0.06)))
-                .cursor_pointer()
-                .on_click(cx.listener(move |s, _, window, cx| {
-                    s.palette = None;
-                    s.input();
-                    s.run(a, window, cx);
-                }))
-                .child(div().w(px(16.)).flex().justify_center().text_color(c(MUTE)).child("›"))
-                .child(
-                    div()
-                        .flex_1()
-                        .flex()
-                        .flex_col()
-                        .child(div().text_size(px(13.5)).child(title))
-                        .child(div().font_family(MONO).text_size(px(11.)).text_color(c(MUTE)).child(aid)),
-                )
-                .child(div().font_family(MONO).text_size(px(11.)).text_color(c(MUTE)).child(key))
-        });
-        let q = p.query.clone();
-        Some(
-            div()
-                .id("scrim")
-                .absolute()
-                .size_full()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|s, _, _, cx| {
-                        s.palette = None;
-                        cx.notify();
-                    }),
-                )
-                .child(
-                    div()
-                        .id("palette")
-                        .absolute()
-                        .top(px(126. + 4. * (1. - e)))
-                        .left_1_2()
-                        .ml(px(-300.))
-                        .w(px(600.))
-                        .opacity(t)
-                        .bg(ca(SIDE, 0.96))
-                        .border_1()
-                        .border_color(c(LINE))
-                        .rounded(px(14.))
-                        .shadow(vec![BoxShadow { color: gpui::hsla(0., 0., 0., 0.35), offset: point(px(0.), px(20.)), blur_radius: px(60.), spread_radius: px(0.), inset: false }])
-                        .overflow_hidden()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .h(px(48.))
-                                .px(px(14.))
-                                .flex()
-                                .items_center()
-                                .text_size(px(15.))
-                                .border_b_1()
-                                .border_color(c(LINE))
-                                .child(if q.is_empty() {
-                                    div().text_color(c(MUTE)).child("Search actions, ~agents, @machines, settings").into_any_element()
-                                } else {
-                                    div().flex().items_center().child(q).child(div().w(px(1.5)).h(px(18.)).bg(c(FOCUS))).into_any_element()
-                                }),
-                        )
-                        .child(div().py(px(6.)).flex().flex_col().children(rows))
-                        .child(
-                            div()
-                                .h(px(32.))
-                                .px(px(14.))
-                                .flex()
-                                .items_center()
-                                .gap(px(14.))
-                                .border_t_1()
-                                .border_color(c(LINE))
-                                .text_size(px(11.5))
-                                .text_color(c(MUTE))
-                                .child("↑↓ move")
-                                .child("↵ run")
-                                .child(div().flex_1())
-                                .child("Esc close"),
-                        ),
-                )
-                .into_any_element(),
-        )
     }
 
     fn render_overlay(&self) -> Option<AnyElement> {

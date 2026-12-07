@@ -127,7 +127,7 @@ impl Shell {
             tab_e: Anim::new(1.0),
             open: true,
         });
-        let mid = now + T_EXPAND.mul_f32(0.55);
+        let mid = now + crate::motion::dur(T_EXPAND.mul_f32(0.55));
         let mut ex = Expand {
             lines: self.board.lines(id),
             card,
@@ -135,12 +135,12 @@ impl Shell {
             t: Anim::new(0.0),
             clone: Anim::new(1.0),
             op: Anim::new(1.0),
-            unhide_at: now + T_EXPAND + T_FAST,
-            until: now + T_EXPAND + T_FAST,
+            unhide_at: now + crate::motion::dur(T_EXPAND + T_FAST),
+            until: now + crate::motion::dur(T_EXPAND + T_FAST),
         };
         ex.t.run(0.0, 1.0, now, T_EXPAND, Ease::Spring);
         ex.clone.run(1.0, 0.0, now, T_EXPAND.mul_f32(0.5), Ease::Linear);
-        ex.op.run(1.0, 0.0, now + T_EXPAND, T_FAST, Ease::Linear);
+        ex.op.run(1.0, 0.0, now + crate::motion::dur(T_EXPAND), T_FAST, Ease::Linear);
         self.hidden.push(id);
         self.ex = Some(ex);
         self.board_off.run(0.0, 1.0, now, T_VIEW, Ease::Linear);
@@ -153,7 +153,7 @@ impl Shell {
         self.seg_t.to(1.0, now, T_FAST, Ease::Spring);
         self.panes.set_scope(Some(tab), now);
         self.panes.stagger_at(mid);
-        self.panes.busy(now + T_EXPAND + T_FAST + Duration::from_millis(20));
+        self.panes.busy(now + crate::motion::dur(T_EXPAND + T_FAST + Duration::from_millis(20)));
         cx.notify();
     }
 
@@ -168,7 +168,7 @@ impl Shell {
         self.board_off.to(0.0, now, T_VIEW, Ease::Linear);
         self.mbar_off.to(0.0, now, T_FAST, Ease::Linear);
         self.crumb.to(0.0, now, T_FAST, Ease::Spring);
-        self.panes.busy(now + T_VIEW);
+        self.panes.busy(now + crate::motion::dur(T_VIEW));
     }
 
     /// The mockup's `closeSession()`: the session rect shrinks back into the card's current board rect.
@@ -191,15 +191,15 @@ impl Shell {
             t: Anim::new(1.0),
             clone: Anim::new(0.0),
             op: Anim::new(1.0),
-            unhide_at: now + T_EXPAND,
-            until: now + T_EXPAND + T_FAST,
+            unhide_at: now + crate::motion::dur(T_EXPAND),
+            until: now + crate::motion::dur(T_EXPAND + T_FAST),
         };
         ex.t.run(1.0, 0.0, now, T_EXPAND, Ease::Spring);
-        ex.clone.run(0.0, 1.0, now + T_EXPAND.mul_f32(0.45), T_FAST, Ease::Linear);
-        ex.op.run(1.0, 0.0, now + T_EXPAND, T_FAST, Ease::Linear);
+        ex.clone.run(0.0, 1.0, now + crate::motion::dur(T_EXPAND.mul_f32(0.45)), T_FAST, Ease::Linear);
+        ex.op.run(1.0, 0.0, now + crate::motion::dur(T_EXPAND), T_FAST, Ease::Linear);
         self.hidden.push(id);
         self.ex = Some(ex);
-        self.panes.busy(now + T_EXPAND + T_FAST + Duration::from_millis(20));
+        self.panes.busy(now + crate::motion::dur(T_EXPAND + T_FAST + Duration::from_millis(20)));
         cx.notify();
     }
 
@@ -218,7 +218,7 @@ impl Shell {
         s.tab_lin.run(0.0, 1.0, now, T_TAB, Ease::Linear);
         s.tab_e.run(0.0, 1.0, now, T_TAB, Ease::Spring);
         self.panes.set_scope(Some(i), now);
-        self.panes.busy(now + T_TAB);
+        self.panes.busy(now + crate::motion::dur(T_TAB));
     }
     pub fn tab_step(&mut self, d: i32) {
         if let Some(t) = self.session.as_ref().filter(|s| s.open).map(|s| s.tab as i32 + d) {
@@ -238,7 +238,7 @@ impl Shell {
         let t = if self.ql_open { 1.0 } else { 0.0 };
         self.ql_op.to(t, now, T_FLOAT, Ease::Linear);
         self.ql_sc.to(t, now, T_FLOAT, Ease::Spring);
-        self.panes.busy(now + T_FLOAT);
+        self.panes.busy(now + crate::motion::dur(T_FLOAT));
     }
 
     /// Per frame: finish the card copy's flight.
@@ -538,7 +538,7 @@ impl Shell {
                 .relative()
                 .h(px(30.))
                 .child(div().absolute().top_0().bottom_0().left(x(0.0)).w(px(1.)).bg(c(LINE)))
-                .child(div().absolute().top_0().bottom_0().left(x(MDE)).w(px(1.)).border_l_1().border_dashed().border_color(c(SERIES[1])))
+                .child(div().absolute().top_0().bottom_0().left(x(MDE)).w(px(1.)).border_l_1().border_dashed().border_color(c(C2)))
                 .child(
                     div()
                         .absolute()
@@ -550,7 +550,7 @@ impl Shell {
                         .bg(ca(FG, 0.16)),
                 );
             for d in st.d {
-                track = track.child(div().absolute().top(px(11.5)).left(x(d)).ml(px(-3.5)).size(px(7.)).rounded(px(4.)).bg(ca(SERIES[1], 0.85)));
+                track = track.child(div().absolute().top(px(11.5)).left(x(d)).ml(px(-3.5)).size(px(7.)).rounded(px(4.)).bg(ca(C2, 0.85)));
             }
             track = track.child(div().absolute().top(px(7.)).left(x(st.m)).ml(px(-1.5)).w(px(3.)).h(px(16.)).rounded(px(2.)).bg(c(FG)));
             col = col.child(grid(

@@ -7,6 +7,36 @@ use crate::theme::{BAD, C3, Icon, OK, RUN};
 use std::collections::VecDeque;
 
 pub const NAMES: [&str; 3] = ["cthulhu", "rosie", "nyarlathotep"];
+
+thread_local! {
+    /// Machine names by index, including machines added at runtime (ADD-04).
+    static MNAMES: std::cell::RefCell<Vec<&'static str>> = std::cell::RefCell::new(NAMES.to_vec());
+}
+pub fn mname(m: usize) -> &'static str {
+    MNAMES.with(|v| v.borrow().get(m).copied().unwrap_or("?"))
+}
+pub fn set_mnames(ms: &[Machine]) {
+    MNAMES.with(|v| *v.borrow_mut() = ms.iter().map(|m| m.name).collect());
+}
+
+/// The mockup's `AGENTS` / `AGSTAT`: id, name, command, glyph, ANSI colour, install status.
+pub const AGENTS: [(&str, &str, &str, &str, usize, &str); 5] = [
+    ("claude", "Claude Code", "claude", "✻", 3, "Skill and MCP tools installed"),
+    ("codex", "Codex", "codex", ">_", 6, "Skill and MCP tools installed"),
+    ("pi", "pi", "pi", "π", 5, "Instructions and the turing CLI"),
+    ("opencode", "opencode", "opencode", "◧", 4, "AGENTS.md and MCP tools"),
+    ("antigravity", "Antigravity", "antigravity", "▲", 2, "Not found on this Mac"),
+];
+pub fn agent_idx(id: &str) -> usize {
+    AGENTS.iter().position(|a| a.0 == id).unwrap_or(0)
+}
+
+/// The mockup's `FOUND`: hosts discoverable on Tailscale and in ~/.ssh/config (name, sub, icon, gpu).
+pub const FOUND: [(&str, &str, Icon, bool); 3] = [
+    ("yog-sothoth", "Tailscale · RTX 4090 desktop", Icon::Monitor, true),
+    ("lambda-h100", "~/.ssh/config · 1× H100", Icon::Cloud, true),
+    ("pi5", "Tailscale · Raspberry Pi 5", Icon::Box, false),
+];
 pub const HIST: usize = 30;
 
 pub struct Metric {
@@ -20,6 +50,11 @@ pub struct Metric {
 pub struct Machine {
     pub name: &'static str,
     pub icon: Icon,
+    /// "RTX Spark · 128 GB" (the mockup's `MACH[k].sub`) and round-trip time
+    pub sub: &'static str,
+    pub rtt: &'static str,
+    /// init.lua host line (`MLUA`)
+    pub lua: String,
     pub m: Vec<Metric>,
     pub hist: Vec<VecDeque<f32>>,
     /// (name, where, share %, mem)
@@ -51,7 +86,12 @@ fn metric(name: &'static str, val: f32, unit: &'static str, max: f32, detail: fn
 pub fn machines() -> Vec<Machine> {
     let mk = |name, icon, m: Vec<Metric>, procs, jobs, up, mt, disk| {
         let hist = m.iter().map(|x: &Metric| std::iter::repeat_n(x.val, HIST).collect()).collect();
-        Machine { name, icon, m, hist, procs, jobs, up, mt, disk }
+        let (sub, rtt, lua) = match name {
+            "cthulhu" => ("RTX Spark · 128 GB", "9 ms", r#"host = "cthulhu", gpu = true, launch = "ask""#),
+            "rosie" => ("Slurm · 8 nodes", "24 ms", r#"host = "rosie", scheduler = "slurm", launch = "off""#),
+            _ => ("MacBook · no GPU", "local", r#"host = "localhost", launch = "off""#),
+        };
+        Machine { name, icon, sub, rtt, lua: lua.into(), m, hist, procs, jobs, up, mt, disk }
     };
     vec![
         mk(
@@ -100,6 +140,43 @@ pub fn machines() -> Vec<Machine> {
             58.,
         ),
     ]
+}
+
+/// The mockup's `addMachine()`: a new host with idle metrics.
+pub fn new_machine(name: &str, sub: &str, icon: Icon, gpu: bool) -> Machine {
+    let name: &'static str = Box::leak(name.to_string().into_boxed_str());
+    let sub_short = sub.split(" · ").skip(1).collect::<Vec<_>>().join(" · ");
+    let sub: &'static str = Box::leak(if sub_short.is_empty() { sub.to_string() } else { sub_short }.into_boxed_str());
+    let m = if gpu {
+        vec![
+            metric("GPU", 12., "%", 100., |_| "Idle, ready for jobs".into()),
+            metric("Memory", 9., "GB", 64., |v| format!("{}% of 64 GB", (v / 64. * 100.).round())),
+            metric("Temp", 41., "°C", 95., |_| "Cool".into()),
+            metric("Power", 60., "W", 450., |_| "Mostly idle".into()),
+        ]
+    } else {
+        vec![
+            metric("CPU", 8., "%", 100., |_| "4 cores".into()),
+            metric("Memory", 2., "GB", 8., |v| format!("{}% of 8 GB", (v / 8. * 100.).round())),
+            metric("Temp", 48., "°C", 90., |_| "Cool".into()),
+            metric("Disk", 30., "%", 100., |_| "64 GB SD card".into()),
+        ]
+    };
+    let hist = m.iter().map(|x: &Metric| std::iter::repeat_n(x.val, HIST).collect()).collect();
+    Machine {
+        name,
+        icon,
+        sub,
+        rtt: if gpu { "14 ms" } else { "31 ms" },
+        lua: format!(r#"host = "{name}", launch = "ask""#),
+        m,
+        hist,
+        procs: vec![("turingd", "Turing daemon", 1.)],
+        jobs: "no runs yet",
+        up: "just now",
+        mt: if gpu { 64 } else { 8 },
+        disk: 20.,
+    }
 }
 
 /// The mockup's Park-Miller generator (`seed*16807 % 2147483647`).

@@ -178,7 +178,7 @@ impl Shell {
                 .items_center()
                 .justify_center()
                 .text_color(c(MUTE))
-                .child(format!("No runs on {}", NAMES[machine]))
+                .child(format!("No runs on {}", data::mname(machine)))
                 .into_any_element();
         }
         let sel = self.panes.sel;

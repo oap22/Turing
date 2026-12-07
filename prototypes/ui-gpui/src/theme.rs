@@ -1,157 +1,381 @@
-//! Kanagawa Dragon tokens (SPEC.md), text helpers, and the mockup's icons.
+//! Colour tokens derived at runtime from a Ghostty theme (the mockup's `derive()`),
+//! text helpers, and the mockup's icons.
 //!
-//! Icons are the mockup's 24x24 stroke SVGs (`IP` in shell.html). GPUI draws an
-//! `svg()` element as a monochrome mask tinted with the text colour, so the SVGs
-//! are served from memory by a tiny `AssetSource`.
+//! The colour constants (`BG`, `PANE`, `FG`, `ANSI[i]`, ...) are **token ids**, not colours:
+//! values at or above `0x0100_0000` that `c()`, `ca()` and `mix()` resolve against the
+//! current theme. So every view picks up a theme change on its next frame, and during the
+//! theme crossfade (`theme` 200, linear) `resolve()` blends the old and new palettes. That
+//! is how the mockup's `.theming` transition on every element is done here: GPUI has no
+//! CSS transitions, but we redraw every frame while it runs.
+//!
+//! Icons are the mockup's 24x24 stroke SVGs (`IP` in shell.html, generated into
+//! `gen_data.rs`). GPUI draws an `svg()` as a monochrome mask tinted with the text colour,
+//! so the SVGs are served from memory by a tiny `AssetSource`.
 
+use crate::gen_data;
 use gpui::{AssetSource, FontFeatures, Hsla, SharedString, Styled, Svg, px, rgb, svg};
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::sync::Arc;
+use std::time::Duration;
+use web_time::Instant;
 
-pub const BG: u32 = 0x0e0d0d;
-pub const SIDE: u32 = 0x110f0f;
-pub const PANE: u32 = 0x1e1c1c;
-pub const LINE: u32 = 0x2f2d2d;
-pub const FG: u32 = 0xc5c9c5;
-pub const MUTE: u32 = 0x838683;
-pub const FOCUS: u32 = 0xc8c093;
-pub const OK: u32 = 0x8a9a7b;
-pub const RUN: u32 = 0xc4b28a;
-pub const BAD: u32 = 0xc4746e;
-pub const WAIT: u32 = 0x8ba4b0;
-pub const SERIES: [u32; 6] = [0x8ba4b0, 0xc4b28a, 0xa292a3, 0x8ea4a2, 0x8a9a7b, 0xc4746e];
-/// The mockup's `--c3` (ansi 6): Health ring, sparklines, job bars.
-pub const C3: u32 = 0x8ea4a2;
-/// Kanagawa Dragon ANSI 0..8 (terminal and btop colours).
-pub const ANSI: [u32; 9] = [0x0d0c0c, 0xc4746e, 0x8a9a7b, 0xc4b28a, 0x8ba4b0, 0xa292a3, 0x8ea4a2, 0xc8c093, 0xa6a69c];
-/// Chart arm colours: control, then the compared arm. Brighter than the mockup so the lines pop.
-pub const ARM_COL: [u32; 2] = [0x7fb4ca, 0xe6c384];
+const T0: u32 = 0x0100_0000;
+pub const BG: u32 = T0;
+pub const SIDE: u32 = T0 + 1;
+pub const PANE: u32 = T0 + 2;
+pub const LINE: u32 = T0 + 3;
+pub const FG: u32 = T0 + 4;
+pub const MUTE: u32 = T0 + 5;
+pub const FOCUS: u32 = T0 + 6;
+pub const OK: u32 = T0 + 7;
+pub const RUN: u32 = T0 + 8;
+pub const BAD: u32 = T0 + 9;
+pub const WAIT: u32 = T0 + 10;
+pub const C1: u32 = T0 + 11;
+pub const C2: u32 = T0 + 12;
+pub const C3: u32 = T0 + 13;
+pub const CURSOR: u32 = T0 + 14;
+/// Chart arm colours (SPEC-v2's #7fb4ca / #e6c384 are Kanagawa Dragon's bright blue and
+/// bright yellow, so they are taken from ansi 12 / 11 of the theme, with a 3:1 contrast floor).
+pub const ARM_COL: [u32; 2] = [T0 + 15, T0 + 16];
+/// The theme's 16 ANSI colours.
+pub const ANSI: [u32; 16] = [
+    T0 + 32,
+    T0 + 33,
+    T0 + 34,
+    T0 + 35,
+    T0 + 36,
+    T0 + 37,
+    T0 + 38,
+    T0 + 39,
+    T0 + 40,
+    T0 + 41,
+    T0 + 42,
+    T0 + 43,
+    T0 + 44,
+    T0 + 45,
+    T0 + 46,
+    T0 + 47,
+];
+const NTOK: usize = 48;
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct Palette {
+    v: [u32; NTOK],
+    pub dark: bool,
+}
+
+fn chan(v: u32, s: u32) -> f32 {
+    ((v >> s) & 0xff) as f32
+}
+/// The mockup's `mix(a, b, t)` on raw rgb.
+pub fn mix_rgb(a: u32, b: u32, t: f32) -> u32 {
+    let m = |s: u32| (chan(a, s) + (chan(b, s) - chan(a, s)) * t).round().clamp(0.0, 255.0) as u32;
+    (m(16) << 16) | (m(8) << 8) | m(0)
+}
+fn lum(h: u32) -> f32 {
+    let f = |s: u32| {
+        let v = chan(h, s) / 255.0;
+        if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * f(16) + 0.7152 * f(8) + 0.0722 * f(0)
+}
+pub fn contrast(a: u32, b: u32) -> f32 {
+    let (x, y) = (lum(a), lum(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+/// The mockup's `ensure()`: mix toward fg in 5 % steps until the contrast ratio is met.
+fn ensure(col: u32, bg: u32, fg: u32, r: f32) -> u32 {
+    let (mut t, mut o) = (0.0, col);
+    while contrast(o, bg) < r && t < 1.0 {
+        t += 0.05;
+        o = mix_rgb(col, fg, t);
+    }
+    o
+}
+
+/// One Ghostty theme from `gen_data::THEMES`.
+#[derive(Clone, Copy)]
+pub struct Theme {
+    pub name: &'static str,
+    pub dark: bool,
+    pub bg: u32,
+    pub fg: u32,
+    pub cursor: u32,
+    pub ansi: [u32; 16],
+}
+pub fn themes() -> impl Iterator<Item = Theme> {
+    gen_data::THEMES.iter().map(|t| Theme { name: t.0, dark: t.2, bg: t.3, fg: t.4, cursor: t.5, ansi: t.7 })
+}
+/// By name; unknown names fall back to `THEMES[1]` (Kanagawa Dragon), as in the mockup.
+pub fn theme(name: &str) -> Theme {
+    themes().find(|t| t.name == name).unwrap_or_else(|| themes().nth(1).unwrap())
+}
+
+/// The mockup's `derive()`.
+pub fn derive(th: &Theme) -> Palette {
+    let d = th.dark;
+    let (bg, fg, a) = (th.bg, th.fg, th.ansi);
+    let pane = if d { mix_rgb(bg, fg, 0.035) } else { mix_rgb(bg, 0xffffff, 0.55) };
+    let mut v = [0u32; NTOK];
+    v[0] = mix_rgb(bg, 0, if d { 0.4 } else { 0.07 });
+    v[1] = mix_rgb(bg, 0, if d { 0.3 } else { 0.045 });
+    v[2] = pane;
+    v[3] = mix_rgb(pane, fg, if d { 0.1 } else { 0.13 });
+    v[4] = fg;
+    v[5] = ensure(mix_rgb(fg, bg, 0.42), pane, fg, 4.5);
+    v[6] = ensure(th.cursor, pane, fg, 3.0);
+    v[7] = ensure(a[2], pane, fg, 3.0);
+    v[8] = ensure(a[3], pane, fg, 3.0);
+    v[9] = ensure(a[1], pane, fg, 3.0);
+    v[10] = ensure(a[4], pane, fg, 3.0);
+    v[11] = ensure(mix_rgb(fg, bg, 0.45), pane, fg, 2.2);
+    v[12] = ensure(a[5], pane, fg, 3.0);
+    v[13] = ensure(a[6], pane, fg, 3.0);
+    v[14] = th.cursor;
+    v[15] = ensure(a[12], pane, fg, 3.0);
+    v[16] = ensure(a[11], pane, fg, 3.0);
+    v[32..48].copy_from_slice(&a);
+    Palette { v, dark: d }
+}
+
+struct State {
+    cur: Palette,
+    prev: Palette,
+    fade: Option<(Instant, Duration)>,
+    desat: f32,
+}
+thread_local! {
+    static ST: RefCell<State> = RefCell::new({
+        let p = derive(&theme("Kanagawa Dragon"));
+        State { cur: p, prev: p, fade: None, desat: 0.0 }
+    });
+}
+
+/// Switch palettes; with `fade` the old one crossfades into the new (the mockup's `.theming`).
+pub fn set_palette(p: Palette, fade: Option<Duration>) {
+    ST.with(|s| {
+        let mut s = s.borrow_mut();
+        if s.cur == p {
+            return;
+        }
+        let now = Instant::now();
+        // start from what is on screen now, so a retarget mid-fade does not jump
+        let shown = Palette { v: std::array::from_fn(|i| resolve_in(&s, T0 + i as u32, now)), dark: s.cur.dark };
+        s.prev = shown;
+        s.cur = p;
+        s.fade = fade.filter(|d| !d.is_zero()).map(|d| (now, d));
+    });
+}
+pub fn palette_dark() -> bool {
+    ST.with(|s| s.borrow().cur.dark)
+}
+/// True while the theme crossfade runs (the view must keep drawing frames).
+pub fn fading(now: Instant) -> bool {
+    ST.with(|s| s.borrow().fade.is_some_and(|(t, d)| now.saturating_duration_since(t) < d))
+}
+/// Desaturate every resolved colour (the reconnect demo's `saturate(.4)` on the views).
+pub fn set_desat(f: f32) {
+    ST.with(|s| s.borrow_mut().desat = f);
+}
+fn resolve_in(s: &State, v: u32, now: Instant) -> u32 {
+    if v < T0 {
+        return v;
+    }
+    let i = ((v - T0) as usize).min(NTOK - 1);
+    match s.fade {
+        Some((t, d)) => {
+            let p = (now.saturating_duration_since(t).as_secs_f32() / d.as_secs_f32()).min(1.0);
+            if p >= 1.0 { s.cur.v[i] } else { mix_rgb(s.prev.v[i], s.cur.v[i], p) }
+        }
+        None => s.cur.v[i],
+    }
+}
+/// Token id (or plain 0xRRGGBB) -> 0xRRGGBB for this frame.
+pub fn resolve(v: u32) -> u32 {
+    if v < T0 {
+        return v;
+    }
+    ST.with(|s| resolve_in(&s.borrow(), v, Instant::now()))
+}
 
 pub const MONO: &str = "JetBrains Mono";
 
+// Keys (decided by Owen): on macOS exactly the mockup (⌘1/⌘2 views, ⌃1..4 machines);
+// on Windows/Linux/web Ctrl+1/2 switch views and Alt+1..4 pick machines.
 #[cfg(target_os = "macos")]
 pub const MOD: &str = "⌘";
 #[cfg(not(target_os = "macos"))]
 pub const MOD: &str = "Ctrl ";
-/// The view switch uses ⌘ on Mac. Off-Mac it is Alt, as in the mockup, because
-/// Ctrl+1..4 belongs to the machine bar (see RESULTS.md, "keys").
 #[cfg(target_os = "macos")]
-pub const VMOD: &str = "⌘";
+pub const SHIFT: &str = "⇧";
 #[cfg(not(target_os = "macos"))]
-pub const VMOD: &str = "Alt ";
+pub const SHIFT: &str = "Shift ";
+/// Machine-bar modifier label.
+#[cfg(target_os = "macos")]
+pub const MMOD: &str = "⌃";
+#[cfg(not(target_os = "macos"))]
+pub const MMOD: &str = "Alt ";
+/// The real Ctrl key (the mockup's ⌃, e.g. ⌃⌘C).
+#[cfg(target_os = "macos")]
+pub const CTRL: &str = "⌃";
+#[cfg(not(target_os = "macos"))]
+pub const CTRL: &str = "Ctrl ";
+/// A shortcut label: `k("D", true)` -> "⇧⌘D" on Mac, "Ctrl Shift D" elsewhere.
+pub fn k(key: &str, shift: bool) -> String {
+    if cfg!(target_os = "macos") {
+        format!("{}⌘{key}", if shift { "⇧" } else { "" })
+    } else {
+        format!("Ctrl {}{key}", if shift { "Shift " } else { "" })
+    }
+}
 
+fn to_hsla(hex: u32) -> Hsla {
+    let mut h: Hsla = rgb(hex).into();
+    let d = ST.with(|s| s.borrow().desat);
+    if d > 0.0 {
+        h.s *= 1.0 - d;
+    }
+    h
+}
 pub fn c(hex: u32) -> Hsla {
-    rgb(hex).into()
+    to_hsla(resolve(hex))
 }
 pub fn ca(hex: u32, a: f32) -> Hsla {
-    let mut h: Hsla = rgb(hex).into();
+    let mut h = c(hex);
     h.a = a;
     h
 }
 /// sRGB mix like CSS `color-mix(in srgb, a (1-t), b t)`.
 pub fn mix(a: u32, b: u32, t: f32) -> Hsla {
-    let ch = |v: u32, s: u32| ((v >> s) & 0xff) as f32;
-    let m = |s: u32| (ch(a, s) + (ch(b, s) - ch(a, s)) * t).round().clamp(0.0, 255.0) as u32;
-    c((m(16) << 16) | (m(8) << 8) | m(0))
+    to_hsla(mix_rgb(resolve(a), resolve(b), t))
 }
 pub fn tnum() -> FontFeatures {
     FontFeatures(Arc::new(vec![("tnum".into(), 1)]))
 }
 
+/// Every icon in the mockup's `IP` table.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Icon {
     Search,
     Chev,
+    ChevL,
+    ChevR,
+    Check,
+    Clock,
+    Undo,
     Gear,
     X,
     Max,
     Cols,
     Rows,
+    Shield,
+    Alert,
+    Done,
+    Msg,
     Term,
     Chart,
     Grid,
     List,
+    Pulse,
     Gauge,
     Server,
     Laptop,
     Cloud,
+    Phone,
+    Bot,
+    Eye,
+    Command,
     Plus,
-    #[allow(dead_code)]
-    Check,
-    Shield,
-    ChevL,
-    ChevR,
-    Pulse,
-    Msg,
+    Palette,
+    Bell,
+    App,
+    Globe,
+    Sparkle,
+    Import,
+    Arrow,
+    Flask,
+    Chip,
+    Monitor,
+    Box,
+    Rocket,
+    Zap,
 }
 
 impl Icon {
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
+        use Icon::*;
         match self {
-            Icon::Search => "search",
-            Icon::Chev => "chev",
-            Icon::Gear => "gear",
-            Icon::X => "x",
-            Icon::Max => "max",
-            Icon::Cols => "cols",
-            Icon::Rows => "rows",
-            Icon::Term => "term",
-            Icon::Chart => "chart",
-            Icon::Grid => "grid",
-            Icon::List => "list",
-            Icon::Gauge => "gauge",
-            Icon::Server => "server",
-            Icon::Laptop => "laptop",
-            Icon::Cloud => "cloud",
-            Icon::Plus => "plus",
-            Icon::Check => "check",
-            Icon::Shield => "shield",
-            Icon::ChevL => "chevl",
-            Icon::ChevR => "chevr",
-            Icon::Pulse => "pulse",
-            Icon::Msg => "msg",
+            Search => "search",
+            Chev => "chev",
+            ChevL => "chevL",
+            ChevR => "chevR",
+            Check => "check",
+            Clock => "clock",
+            Undo => "undo",
+            Gear => "gear",
+            X => "x",
+            Max => "max",
+            Cols => "cols",
+            Rows => "rows",
+            Shield => "shield",
+            Alert => "alert",
+            Done => "done",
+            Msg => "msg",
+            Term => "term",
+            Chart => "chart",
+            Grid => "grid",
+            List => "list",
+            Pulse => "pulse",
+            Gauge => "gauge",
+            Server => "server",
+            Laptop => "laptop",
+            Cloud => "cloud",
+            Phone => "phone",
+            Bot => "bot",
+            Eye => "eye",
+            Command => "command",
+            Plus => "plus",
+            Palette => "palette",
+            Bell => "bell",
+            App => "app",
+            Globe => "globe",
+            Sparkle => "sparkle",
+            Import => "import",
+            Arrow => "arrow",
+            Flask => "flask",
+            Chip => "chip",
+            Monitor => "monitor",
+            Box => "box",
+            Rocket => "rocket",
+            Zap => "zap",
         }
     }
-    fn body(name: &str) -> Option<&'static str> {
-        Some(match name {
-            "search" => r#"<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>"#,
-            "chev" => r#"<path d="m6 9 6 6 6-6"/>"#,
-            "gear" => r#"<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>"#,
-            "x" => r#"<path d="M18 6 6 18"/><path d="m6 6 12 12"/>"#,
-            "max" => r#"<path d="M15 3h6v6"/><path d="M9 21H3v-6"/><path d="m21 3-7 7"/><path d="m3 21 7-7"/>"#,
-            "cols" => r#"<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M12 3v18"/>"#,
-            "rows" => r#"<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 12h18"/>"#,
-            "term" => r#"<path d="m4 17 6-6-6-6"/><path d="M12 19h8"/>"#,
-            "chart" => r#"<path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="m19 9-5 5-4-4-3 3"/>"#,
-            "grid" => r#"<rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/>"#,
-            "list" => r#"<path d="M3 12h.01M3 18h.01M3 6h.01M8 12h13M8 18h13M8 6h13"/>"#,
-            "gauge" => r#"<path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/>"#,
-            "server" => r#"<rect width="20" height="8" x="2" y="2" rx="2"/><rect width="20" height="8" x="2" y="14" rx="2"/><path d="M6 6h.01M6 18h.01"/>"#,
-            "laptop" => r#"<path d="M20 16V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9m16 0H4m16 0 1.28 2.55a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45L4 16"/>"#,
-            "cloud" => r#"<path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>"#,
-            "plus" => r#"<path d="M5 12h14"/><path d="M12 5v14"/>"#,
-            "check" => r#"<path d="M20 6 9 17l-5-5"/>"#,
-            "shield" => r#"<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="M9.1 9a3 3 0 0 1 5.82 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>"#,
-            "chevl" => r#"<path d="m15 18-6-6 6-6"/>"#,
-            "chevr" => r#"<path d="m9 18 6-6-6-6"/>"#,
-            "pulse" => r#"<path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/>"#,
-            "msg" => r#"<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>"#,
-            _ => return None,
-        })
-    }
+    /// The mockup's `MICONS`: the 8 machine icons with labels.
+    pub const MACHINE: [(Icon, &'static str); 8] = [
+        (Icon::Server, "Server"),
+        (Icon::Chip, "GPU box"),
+        (Icon::Monitor, "Desktop"),
+        (Icon::Laptop, "Laptop"),
+        (Icon::Cloud, "Cluster or cloud"),
+        (Icon::Box, "Container or small board"),
+        (Icon::Rocket, "Rocket"),
+        (Icon::Zap, "Zap"),
+    ];
 }
 
-/// `icon(Icon::Server, 14., FG)`: the mockup's stroke icon (stroke 1.5, round caps).
+/// `icon(Icon::Server, 14., c(FG))`: the mockup's stroke icon (stroke 1.5, round caps).
 pub fn icon(i: Icon, size: f32, col: Hsla) -> Svg {
     svg().path(SharedString::from(format!("icons/{}.svg", i.name()))).size(px(size)).flex_none().text_color(col)
 }
 
-/// Serves `icons/<name>.svg` from the table above.
+/// Serves `icons/<name>.svg` from the generated table.
 pub struct Assets;
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
         let Some(name) = path.strip_prefix("icons/").and_then(|p| p.strip_suffix(".svg")) else { return Ok(None) };
-        let Some(body) = Icon::body(name) else { return Ok(None) };
+        let Some(body) = gen_data::ICONS.iter().find(|(n, _)| *n == name).map(|x| x.1) else { return Ok(None) };
         let s = format!(
             r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">{body}</svg>"##
         );

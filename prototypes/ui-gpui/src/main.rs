@@ -10,8 +10,14 @@ mod data;
 mod kinds;
 mod metrics;
 mod motion;
+mod onboarding;
+mod overlays;
+mod palette;
 mod panes;
 mod shell;
+mod gen_data;
+mod settings;
+mod settings_view;
 mod theme;
 mod view_board;
 mod view_chart;
@@ -203,7 +209,14 @@ fn run_app(app: gpui::Application, series: Arc<chart::Series>, a: &Args) {
         cx.open_window(opts, move |window, cx| {
             let m = metrics.clone();
             cx.new(|cx| {
-                let s = shell::Shell::new(series.clone(), m, window, cx);
+                // the real app loads and saves settings; the bench starts from fixed ones
+                let st = if bench.is_some() {
+                    settings::Settings { onboarded: true, appearance: "dark".into(), ..Default::default() }
+                } else {
+                    settings::enable_persistence();
+                    settings::Settings::load()
+                };
+                let s = shell::Shell::new(series.clone(), m, st, window, cx);
                 if let Some(out) = bench.clone() {
                     bench::start(out, platform.clone(), window, cx);
                 }

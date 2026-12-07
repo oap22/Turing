@@ -6,6 +6,7 @@
 //! the 41-point `linear()` CSS sample, which is the same curve.
 
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::Duration;
 use web_time::Instant;
 
@@ -31,7 +32,41 @@ fn settle_t0() -> f64 {
     })
 }
 
-/// The mockup's spring ease, p in [0,1] -> eased value (overshoots ~0.3 %).
+/// Animation style (Settings › Animation style) and slow motion: the mockup's `mult()` and `--ease`.
+/// 0 natural (spring, x1), 1 snappy (cubic-bezier(.2,.8,.2,1), x0.7), 2 off (x0, instant).
+static STYLE: AtomicU8 = AtomicU8::new(0);
+static SLOW: AtomicBool = AtomicBool::new(false);
+pub fn set_style(motion: &str, slow: bool) {
+    STYLE.store(
+        match motion {
+            "snappy" => 1,
+            "off" => 2,
+            _ => 0,
+        },
+        Ordering::Relaxed,
+    );
+    SLOW.store(slow, Ordering::Relaxed);
+}
+/// `mult()`: Natural 1, Snappy 0.7, Off 0; Slow motion x5 on top.
+pub fn mult() -> f32 {
+    let m = match STYLE.load(Ordering::Relaxed) {
+        0 => 1.0,
+        1 => 0.7,
+        _ => 0.0,
+    };
+    if SLOW.load(Ordering::Relaxed) { m * 5.0 } else { m }
+}
+pub fn motion_off() -> bool {
+    STYLE.load(Ordering::Relaxed) == 2
+}
+/// `dur(k)`: a BASE duration scaled by `mult()`. `progress()` and `Anim` already apply it;
+/// use this for timers and stagger delays.
+pub fn dur(d: Duration) -> Duration {
+    d.mul_f32(mult())
+}
+
+/// The mockup's `--ease`, p in [0,1] -> eased value: the spring (overshoots ~0.3 %) in
+/// Natural, cubic-bezier(.2,.8,.2,1) in Snappy, linear when Off.
 pub fn ease(p: f32) -> f32 {
     if p <= 0.0 {
         return 0.0;
@@ -39,7 +74,11 @@ pub fn ease(p: f32) -> f32 {
     if p >= 1.0 {
         return 1.0;
     }
-    spring_raw(settle_t0() * p as f64) as f32
+    match STYLE.load(Ordering::Relaxed) {
+        0 => spring_raw(settle_t0() * p as f64) as f32,
+        1 => cubic_bezier(0.2, 0.8, 0.2, 1.0, p),
+        _ => p,
+    }
 }
 
 /// CSS cubic-bezier(x1,y1,x2,y2) easing, solved with Newton + bisection.
@@ -105,8 +144,20 @@ pub const T_STAG: Duration = Duration::from_millis(55);
 pub const T_TAB: Duration = Duration::from_millis(140);
 pub const T_FLOAT: Duration = Duration::from_millis(130);
 
+pub const T_ACT: Duration = Duration::from_millis(200);
+pub const T_THEME: Duration = Duration::from_millis(200);
+pub const T_ONB: Duration = Duration::from_millis(520);
+pub const T_OUT: Duration = Duration::from_millis(200);
+pub const T_MORPH: Duration = Duration::from_millis(420);
+pub const T_DRAW: Duration = Duration::from_millis(440);
+
+/// Progress of a BASE-duration animation, with `mult()` applied (Off: always done).
 pub fn progress(start: Instant, now: Instant, d: Duration) -> f32 {
-    (now.saturating_duration_since(start).as_secs_f32() / d.as_secs_f32()).clamp(0.0, 1.0)
+    let d = dur(d).as_secs_f32();
+    if d <= 0.0 {
+        return if now >= start { 1.0 } else { 0.0 };
+    }
+    (now.saturating_duration_since(start).as_secs_f32() / d).clamp(0.0, 1.0)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -162,6 +213,6 @@ impl Anim {
         self.to
     }
     pub fn active(&self, now: Instant) -> bool {
-        !self.dur.is_zero() && now.saturating_duration_since(self.start) < self.dur
+        !self.dur.is_zero() && now < self.start + dur(self.dur)
     }
 }
