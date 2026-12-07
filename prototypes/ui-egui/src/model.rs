@@ -3,12 +3,6 @@
 
 use std::collections::VecDeque;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Icon {
-    Server,
-    Cloud,
-    Laptop,
-}
 
 pub struct Metric {
     pub name: &'static str,
@@ -26,7 +20,7 @@ pub struct Proc {
 
 pub struct Machine {
     pub key: &'static str,
-    pub icon: Icon,
+    pub icon: &'static str,
     pub sub: &'static str,
     pub mem_total: u32,
     pub disk: f32,
@@ -79,7 +73,7 @@ pub fn machines() -> Vec<Machine> {
     vec![
         Machine {
             key: "cthulhu",
-            icon: Icon::Server,
+            icon: "server",
             sub: "RTX Spark · 128 GB",
             mem_total: 128,
             disk: 41.0,
@@ -90,7 +84,7 @@ pub fn machines() -> Vec<Machine> {
         },
         Machine {
             key: "rosie",
-            icon: Icon::Cloud,
+            icon: "cloud",
             sub: "Slurm · 8 nodes",
             mem_total: 4096,
             disk: 71.0,
@@ -101,7 +95,7 @@ pub fn machines() -> Vec<Machine> {
         },
         Machine {
             key: "nyarlathotep",
-            icon: Icon::Laptop,
+            icon: "laptop",
             sub: "MacBook · no GPU",
             mem_total: 36,
             disk: 58.0,

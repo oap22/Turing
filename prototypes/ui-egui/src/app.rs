@@ -1091,6 +1091,7 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        crate::icons::set_ctx(&ctx);
         let now = Self::now(&ctx);
         self.frame_no += 1;
         if let Some(sys) = ctx.input(|i| i.raw.system_theme) {

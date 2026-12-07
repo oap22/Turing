@@ -311,73 +311,43 @@ pub fn fill_rect(out: &mut Vec<Shape>, r: Rect, rad: f32, c: Color32) {
 
 // ---------- small icons (hand-drawn; the mockup's icon set is not ported) ----------
 pub fn icon_laptop(out: &mut Vec<Shape>, c: Pos2, col: Color32) {
-    let s = Stroke::new(1.1, col);
-    out.push(Shape::Rect(RectShape::stroke(Rect::from_center_size(c - vec2(0.0, 1.0), vec2(10.0, 7.0)), 1.2, s, StrokeKind::Middle)));
-    out.push(Shape::line_segment([c + vec2(-6.5, 4.2), c + vec2(6.5, 4.2)], s));
+    crate::icons::icon(out, "laptop", c, 14.0, col);
 }
-pub fn icon_machine(out: &mut Vec<Shape>, icon: crate::model::Icon, c: Pos2, col: Color32) {
-    match icon {
-        crate::model::Icon::Server => icon_server(out, c, col),
-        crate::model::Icon::Cloud => icon_cloud(out, c, col),
-        crate::model::Icon::Laptop => icon_laptop(out, c, col),
-    }
+pub fn icon_machine(out: &mut Vec<Shape>, icon: &str, c: Pos2, col: Color32) {
+    crate::icons::icon(out, icon, c, 16.0, col);
 }
 pub fn icon_grid(out: &mut Vec<Shape>, c: Pos2, col: Color32) {
-    for (dx, dy) in [(-3.5, -3.5), (3.5, -3.5), (-3.5, 3.5), (3.5, 3.5)] {
-        out.push(Shape::Rect(RectShape::stroke(Rect::from_center_size(c + vec2(dx, dy), vec2(5.0, 5.0)), 1.2, Stroke::new(1.1, col), StrokeKind::Middle)));
-    }
+    crate::icons::icon(out, "grid", c, 16.0, col);
 }
 pub fn icon_gauge(out: &mut Vec<Shape>, c: Pos2, col: Color32) {
-    let pts: Vec<Pos2> = (0..=16)
-        .map(|i| {
-            let a = std::f32::consts::PI * (1.0 + i as f32 / 16.0);
-            c + vec2(0.0, 2.0) + vec2(a.cos(), a.sin()) * 5.5
-        })
-        .collect();
-    out.push(Shape::line(pts, Stroke::new(1.1, col)));
-    out.push(Shape::line_segment([c + vec2(0.0, 2.0), c + vec2(2.8, -1.2)], Stroke::new(1.1, col)));
+    crate::icons::icon(out, "gauge", c, 14.0, col);
 }
 pub fn icon_list(out: &mut Vec<Shape>, c: Pos2, col: Color32) {
-    for dy in [-3.5, 0.0, 3.5] {
-        out.push(Shape::line_segment([c + vec2(-5.5, dy), c + vec2(-4.5, dy)], Stroke::new(1.1, col)));
-        out.push(Shape::line_segment([c + vec2(-2.5, dy), c + vec2(5.5, dy)], Stroke::new(1.1, col)));
-    }
+    crate::icons::icon(out, "list", c, 14.0, col);
 }
 pub fn icon_chart(out: &mut Vec<Shape>, c: Pos2, col: Color32) {
-    out.push(Shape::line(vec![c + vec2(-6.0, 4.0), c + vec2(-2.0, -1.0), c + vec2(1.0, 2.0), c + vec2(6.0, -4.0)], Stroke::new(1.1, col)));
+    crate::icons::icon(out, "chart", c, 14.0, col);
 }
 pub fn icon_term(out: &mut Vec<Shape>, c: Pos2, col: Color32) {
-    let s = Stroke::new(1.1, col);
-    out.push(Shape::line(vec![c + vec2(-5.5, -3.5), c + vec2(-2.0, 0.0), c + vec2(-5.5, 3.5)], s));
-    out.push(Shape::line_segment([c + vec2(0.0, 4.0), c + vec2(5.5, 4.0)], s));
+    crate::icons::icon(out, "term", c, 14.0, col);
 }
 pub fn icon_cols(out: &mut Vec<Shape>, c: Pos2, col: Color32) {
-    let s = Stroke::new(1.1, col);
-    out.push(Shape::Rect(RectShape::stroke(Rect::from_center_size(c, vec2(11.0, 10.0)), 1.5, s, StrokeKind::Middle)));
-    out.push(Shape::line_segment([c + vec2(0.0, -5.0), c + vec2(0.0, 5.0)], s));
+    crate::icons::icon(out, "cols", c, 14.0, col);
 }
 pub fn icon_rows(out: &mut Vec<Shape>, c: Pos2, col: Color32) {
-    let s = Stroke::new(1.1, col);
-    out.push(Shape::Rect(RectShape::stroke(Rect::from_center_size(c, vec2(11.0, 10.0)), 1.5, s, StrokeKind::Middle)));
-    out.push(Shape::line_segment([c + vec2(-5.5, 0.0), c + vec2(5.5, 0.0)], s));
+    crate::icons::icon(out, "rows", c, 14.0, col);
 }
 pub fn icon_max(out: &mut Vec<Shape>, c: Pos2, col: Color32) {
-    let s = Stroke::new(1.1, col);
-    out.push(Shape::line(vec![c + vec2(1.0, -5.0), c + vec2(5.0, -5.0), c + vec2(5.0, -1.0)], s));
-    out.push(Shape::line(vec![c + vec2(-1.0, 5.0), c + vec2(-5.0, 5.0), c + vec2(-5.0, 1.0)], s));
+    crate::icons::icon(out, "max", c, 14.0, col);
 }
 pub fn icon_x(out: &mut Vec<Shape>, c: Pos2, col: Color32, r: f32) {
-    let s = Stroke::new(1.2, col);
-    out.push(Shape::line_segment([c + vec2(-r, -r), c + vec2(r, r)], s));
-    out.push(Shape::line_segment([c + vec2(r, -r), c + vec2(-r, r)], s));
+    crate::icons::icon(out, "x", c, (r * 2.0 + 6.0).round().clamp(12.0, 16.0), col);
 }
 pub fn icon_plus(out: &mut Vec<Shape>, c: Pos2, col: Color32, r: f32) {
-    let s = Stroke::new(1.2, col);
-    out.push(Shape::line_segment([c - vec2(r, 0.0), c + vec2(r, 0.0)], s));
-    out.push(Shape::line_segment([c - vec2(0.0, r), c + vec2(0.0, r)], s));
+    crate::icons::icon(out, "plus", c, (r * 2.0 + 6.0).round().clamp(12.0, 16.0), col);
 }
 pub fn icon_chev(out: &mut Vec<Shape>, c: Pos2, col: Color32) {
-    out.push(Shape::line(vec![c + vec2(-3.0, -1.5), c + vec2(0.0, 1.5), c + vec2(3.0, -1.5)], Stroke::new(1.1, col)));
+    crate::icons::icon(out, "chev", c, 12.0, col);
 }
 
 // ---------- painting helpers ----------
@@ -427,27 +397,16 @@ pub fn spark_shapes(out: &mut Vec<Shape>, r: Rect, vals: &[f32], col: Color32, f
 }
 
 pub fn icon_server(out: &mut Vec<Shape>, c: Pos2, col: Color32) {
-    let s = Stroke::new(1.1, col);
-    out.push(Shape::Rect(RectShape::stroke(Rect::from_center_size(c - vec2(0.0, 2.6), vec2(11.0, 4.6)), 1.2, s, StrokeKind::Middle)));
-    out.push(Shape::Rect(RectShape::stroke(Rect::from_center_size(c + vec2(0.0, 2.6), vec2(11.0, 4.6)), 1.2, s, StrokeKind::Middle)));
+    crate::icons::icon(out, "server", c, 14.0, col);
 }
 pub fn icon_cloud(out: &mut Vec<Shape>, c: Pos2, col: Color32) {
-    let s = Stroke::new(1.1, col);
-    let pts: Vec<Pos2> = (0..=24)
-        .map(|i| {
-            let a = std::f32::consts::PI * (i as f32 / 24.0);
-            c + vec2(-5.5 * a.cos(), 2.5 - 5.0 * a.sin())
-        })
-        .collect();
-    out.push(Shape::line(pts, s));
-    out.push(Shape::line_segment([c + vec2(-5.5, 2.5), c + vec2(5.5, 2.5)], s));
+    crate::icons::icon(out, "cloud", c, 14.0, col);
 }
 pub fn icon_shield(out: &mut Vec<Shape>, c: Pos2, col: Color32) {
-    let p = |x: f32, y: f32| c + vec2(x, y);
-    out.push(Shape::closed_line(vec![p(0.0, -6.0), p(5.0, -4.0), p(5.0, 0.5), p(0.0, 6.0), p(-5.0, 0.5), p(-5.0, -4.0)], Stroke::new(1.1, col)));
+    crate::icons::icon(out, "shield", c, 14.0, col);
 }
 pub fn icon_check(out: &mut Vec<Shape>, c: Pos2, col: Color32, w: f32) {
-    out.push(Shape::line(vec![c + vec2(-4.0, 0.0), c + vec2(-1.2, 2.8), c + vec2(4.0, -3.0)], Stroke::new(w, col)));
+    crate::icons::icon_w(out, "check", c, 12.0, col, w * 1.4);
 }
 pub fn ring(out: &mut Vec<Shape>, c: Pos2, r: f32, frac: f32, col: Color32, track: Color32, w: f32) {
     out.push(Shape::circle_stroke(c, r, Stroke::new(w, track)));
@@ -462,18 +421,15 @@ pub fn ring(out: &mut Vec<Shape>, c: Pos2, r: f32, frac: f32, col: Color32, trac
 }
 
 pub fn icon_pulse(out: &mut Vec<Shape>, c: Pos2, col: Color32) {
-    let p = |x: f32, y: f32| c + vec2(x, y);
-    out.push(Shape::line(vec![p(-6.0, 0.0), p(-3.0, 0.0), p(-1.5, -4.5), p(1.5, 4.5), p(3.0, 0.0), p(6.0, 0.0)], Stroke::new(1.2, col)));
+    crate::icons::icon(out, "pulse", c, 14.0, col);
 }
 pub fn icon_chev_left(out: &mut Vec<Shape>, c: Pos2, col: Color32) {
-    out.push(Shape::line(vec![c + vec2(2.0, -4.5), c + vec2(-2.5, 0.0), c + vec2(2.0, 4.5)], Stroke::new(1.3, col)));
+    crate::icons::icon(out, "chevL", c, 16.0, col);
 }
 pub fn icon_chev_right(out: &mut Vec<Shape>, c: Pos2, col: Color32) {
-    out.push(Shape::line(vec![c + vec2(-1.5, -3.5), c + vec2(2.0, 0.0), c + vec2(-1.5, 3.5)], Stroke::new(1.2, col)));
+    crate::icons::icon(out, "chevR", c, 12.0, col);
 }
 /// A 14 px grid icon (the session's Batch tab and the Batch pane title).
 pub fn icon_grid_s(out: &mut Vec<Shape>, c: Pos2, col: Color32) {
-    for (dx, dy) in [(-2.8, -2.8), (2.8, -2.8), (-2.8, 2.8), (2.8, 2.8)] {
-        out.push(Shape::Rect(RectShape::stroke(Rect::from_center_size(c + vec2(dx, dy), vec2(4.0, 4.0)), 1.0, Stroke::new(1.1, col), StrokeKind::Middle)));
-    }
+    crate::icons::icon(out, "grid", c, 14.0, col);
 }
