@@ -1,0 +1,40 @@
+{
+  "stack": "gpui",
+  "platform": "linux-headless",
+  "backend": "wgpu/vulkan",
+  "adapter": "Selected GPU adapter: \"llvmpipe (LLVM 20.1.2, 128 bits)\" (Vulkan)",
+  "note": "headless test platform + wgpu offscreen renderer (CPU rasteriser), no display: CPU frame cost only",
+  "size": "1440x900@1x",
+  "iteration_ms": {
+    "pan_p50": 1.949,
+    "pan_p99": 3.755,
+    "idle_p50": 1.852,
+    "board_p50": 2.163,
+    "board_p99": 3.027
+  },
+  "frame_ms_render_to_task": {
+    "pan_p50": 1.961,
+    "pan_p99": 4.398,
+    "n": 555
+  },
+  "rss_mb": 253.1015625,
+  "anim": {
+    "frames": 480,
+    "frame_ms_p50": 3.666,
+    "frame_ms_p99": 13.412,
+    "dropped": 4,
+    "interval_ms_p50": 16.851,
+    "refresh_ms_est": 15.384,
+    "input_to_first_motion_ms_p50": 6.111,
+    "input_to_first_motion_n": 36
+  },
+  "anim_iteration_ms": {
+    "p50": 3.492,
+    "p99": 10.217,
+    "n": 429,
+    "over_25ms": 1
+  },
+  "anim_note": "anim.* comes from the app's own frame timer (render start -> task after draw). There is no display, so frames are paced by a 60 Hz wall-clock loop and anim.dropped counts late ticks of that loop, not missed vsyncs. anim_iteration_ms is one refresh+draw+offscreen render per tick (CPU rasteriser).",
+  "loc": 5391,
+  "loc_added_v2": 2585
+}
