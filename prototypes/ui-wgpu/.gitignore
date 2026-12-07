@@ -3,3 +3,4 @@ dist/
 shots/
 *.png
 !docs/*.png
+!results/v2/*.png

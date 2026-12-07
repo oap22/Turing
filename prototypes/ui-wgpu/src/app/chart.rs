@@ -1,15 +1,27 @@
-//! 10M-point loss curve + a min/max LOD pyramid so any view is decimated per pixel column
-//! in O(columns * 16) work, independent of how many points are visible.
+//! Loss curves in the mockup's v2 style, ported from prototypes/ui-gpui/src/chart.rs (same model,
+//! same RNG order): arms x 5 seeds x 1M steps, stored as f64 prefix sums so the mean of any step
+//! range is O(1). Here we also generate carry4x (effect .012), so 3 x 5 x 1M = 15M points
+//! (120 MB of prefix sums); the chart shows control vs the arm Runs selected = 10M points at a time.
 
-pub const N: usize = 10_000_000;
-const FANOUT: usize = 8;
+pub const ARMS: [&str; 3] = ["control", "carry2x", "carry4x"];
+pub const SEEDS: usize = 5;
+/// Steps per series.
+pub const N: usize = 1_000_000;
+const EFF: [f64; 3] = [0.0, 0.034, 0.012];
 
 pub struct Series {
-    pub y: Vec<f32>,
-    /// levels[k] holds (min, max) per bucket of 8^(k+1) points
-    levels: Vec<Vec<[f32; 2]>>,
-    pub ymin: f32,
-    pub ymax: f32,
+    /// pre[(arm * SEEDS + seed) * (N + 1) + i] = sum of y[0..i]
+    pre: Vec<f64>,
+}
+
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> f64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 11) as f64 / (1u64 << 53) as f64 - 0.5
+    }
 }
 
 pub fn xorshift(s: &mut u64) -> u64 {
@@ -23,143 +35,151 @@ pub fn xorshift(s: &mut u64) -> u64 {
 
 impl Series {
     pub fn generate() -> Self {
-        let mut s = 0x9E3779B97F4A7C15u64;
-        let mut y = Vec::with_capacity(N);
-        for i in 0..N {
-            let x = i as f64;
-            let r = (xorshift(&mut s) >> 11) as f64 / (1u64 << 53) as f64; // [0,1)
-            let noise = (r * 2.0 - 1.0) * 0.05;
-            let v = 2.5 * (-x / 2e6).exp() + 0.3 + noise + 0.03 * (x / 4e5).sin();
-            y.push(v as f32);
-        }
-        let mut levels: Vec<Vec<[f32; 2]>> = Vec::new();
-        // level 0 from raw
-        let l0: Vec<[f32; 2]> = y
-            .chunks(FANOUT)
-            .map(|c| {
-                let mut mn = f32::INFINITY;
-                let mut mx = f32::NEG_INFINITY;
-                for &v in c {
-                    mn = mn.min(v);
-                    mx = mx.max(v);
+        let mut r = Rng(0x9E3779B97F4A7C15);
+        let s_off: Vec<f64> = (0..SEEDS).map(|_| r.next() * 0.05).collect();
+        // The mockup has 200 steps; one mockup step = 5000 of ours. Coarse noise is an AR(1) on that
+        // grid (interpolated), fine noise is per step so zooming in still shows texture.
+        const K: usize = 5000;
+        let mut pre = Vec::with_capacity(ARMS.len() * SEEDS * (N + 1));
+        for eff in EFF.iter() {
+            for seed in 0..SEEDS {
+                let o = r.next() * 0.016;
+                let knots = N / K + 2;
+                let mut w = 0.0;
+                let coarse: Vec<f64> = (0..knots)
+                    .map(|_| {
+                        w = w * 0.9 + r.next() * 0.012;
+                        w
+                    })
+                    .collect();
+                let mut fine = 0.0;
+                let mut acc = 0.0f64;
+                pre.push(0.0);
+                for i in 0..N {
+                    let t = i as f64 / K as f64;
+                    let k = i / K;
+                    let f = (i % K) as f64 / K as f64;
+                    fine = fine * 0.97 + r.next() * 0.006;
+                    let v = 0.22 + 0.5 * (1.0 - (-t / 55.0).exp())
+                        + eff * (1.0 - (-t / 70.0).exp())
+                        + s_off[seed] * (1.0 - (-t / 30.0).exp())
+                        + o * t / 200.0
+                        + coarse[k] * (1.0 - f)
+                        + coarse[k + 1] * f
+                        + fine;
+                    acc += v;
+                    pre.push(acc);
                 }
-                [mn, mx]
-            })
-            .collect();
-        levels.push(l0);
-        while levels.last().unwrap().len() > 64 {
-            let prev = levels.last().unwrap();
-            let next: Vec<[f32; 2]> = prev
-                .chunks(FANOUT)
-                .map(|c| c.iter().fold([f32::INFINITY, f32::NEG_INFINITY], |a, b| [a[0].min(b[0]), a[1].max(b[1])]))
-                .collect();
-            levels.push(next);
+            }
         }
-        let top = levels.last().unwrap();
-        let ymin = top.iter().map(|v| v[0]).fold(f32::INFINITY, f32::min);
-        let ymax = top.iter().map(|v| v[1]).fold(f32::NEG_INFINITY, f32::max);
-        Series { y, levels, ymin, ymax }
+        Self { pre }
     }
 
-    /// min/max of y over index range [a, b) (clamped to data). Exact: uses whole buckets in the
-    /// middle and recurses to finer levels at the ragged edges.
-    pub fn range_minmax(&self, a: usize, b: usize) -> Option<[f32; 2]> {
-        let a = a.min(N);
-        let b = b.min(N);
-        if a >= b {
-            return None;
-        }
-        let mut acc = [f32::INFINITY, f32::NEG_INFINITY];
-        self.minmax_rec(a, b, self.levels.len(), &mut acc);
-        Some(acc)
+    /// Mean of arm/seed over steps [a, b).
+    pub fn mean(&self, arm: usize, seed: usize, a: usize, b: usize) -> f32 {
+        let (a, b) = (a.min(N - 1), b.min(N).max(a.min(N - 1) + 1));
+        let base = (arm * SEEDS + seed) * (N + 1);
+        ((self.pre[base + b] - self.pre[base + a]) / (b - a) as f64) as f32
     }
 
-    fn minmax_rec(&self, a: usize, b: usize, level: usize, acc: &mut [f32; 2]) {
-        // level L means bucket size FANOUT^L (L = 0 is raw)
-        let mut lv = level;
-        loop {
-            if lv == 0 {
-                for &v in &self.y[a..b] {
-                    acc[0] = acc[0].min(v);
-                    acc[1] = acc[1].max(v);
-                }
-                return;
-            }
-            let bs = FANOUT.pow(lv as u32);
-            let first = a.div_ceil(bs);
-            let last = b / bs;
-            if first < last {
-                for m in &self.levels[lv - 1][first..last] {
-                    acc[0] = acc[0].min(m[0]);
-                    acc[1] = acc[1].max(m[1]);
-                }
-                if a < first * bs {
-                    self.minmax_rec(a, first * bs, lv - 1, acc);
-                }
-                if last * bs < b {
-                    self.minmax_rec(last * bs, b, lv - 1, acc);
-                }
-                return;
-            }
-            lv -= 1;
-        }
+    /// The Runs pane value: mean of the last 50k steps (= the mockup's last 10 steps).
+    pub fn score(&self, arm: usize, seed: usize, len: usize) -> f32 {
+        self.mean(arm, seed, len.saturating_sub(50_000), len)
     }
 }
 
-/// View state: visible x range in sample-index space and a smoothed y range.
+/// One pixel column for one arm: band low, band high, mean line. None past the arm's progress.
+pub type ColVal = Option<(f32, f32, f32)>;
+
+/// Visible x range in steps.
+#[derive(Clone, Copy, Debug)]
 pub struct View {
     pub x0: f64,
     pub x1: f64,
-    pub ylo: f32,
-    pub yhi: f32,
-    pub ylo_t: f32,
-    pub yhi_t: f32,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        Self { x0: 0.0, x1: N as f64 }
+    }
 }
 
 impl View {
-    pub fn full() -> Self {
-        View { x0: 0.0, x1: N as f64, ylo: 0.0, yhi: 3.0, ylo_t: 0.0, yhi_t: 3.0 }
-    }
     pub fn span(&self) -> f64 {
         self.x1 - self.x0
     }
-    pub fn pan_px(&mut self, dx_px: f32, width_px: f32) {
-        let d = -(dx_px as f64) * self.span() / width_px as f64;
-        let span = self.span();
-        let mut x0 = self.x0 + d;
-        // keep at least 10 % of the view on the data
-        x0 = x0.clamp(-0.9 * span, N as f64 - 0.1 * span);
+    pub fn clamp(&mut self) {
+        let span = self.span().clamp(50.0, N as f64);
+        let mut x0 = self.x0.clamp(0.0, N as f64 - span);
+        if !x0.is_finite() {
+            x0 = 0.0;
+        }
         self.x0 = x0;
         self.x1 = x0 + span;
     }
-    /// Zoom about a fraction `f` (0..1) of the width.
-    pub fn zoom(&mut self, factor: f64, f: f64) {
-        let span = self.span();
-        let new_span = (span * factor).clamp(50.0, N as f64 * 1.5);
-        let anchor = self.x0 + span * f;
-        self.x0 = anchor - new_span * f;
-        self.x1 = self.x0 + new_span;
+    pub fn pan_px(&mut self, dx_px: f64, width_px: f64) {
+        let d = dx_px / width_px * self.span();
+        self.x0 -= d;
+        self.x1 -= d;
+        self.clamp();
+    }
+    pub fn zoom_about(&mut self, factor: f64, frac: f64) {
+        let c = self.x0 + frac * self.span();
+        let span = (self.span() * factor).clamp(50.0, N as f64);
+        self.x0 = c - frac * span;
+        self.x1 = self.x0 + span;
+        self.clamp();
     }
 }
 
-/// Nice tick step for a range.
-pub fn nice_step(range: f64, target: usize) -> f64 {
-    let raw = range / target.max(1) as f64;
-    let mag = 10f64.powf(raw.log10().floor());
-    let n = raw / mag;
-    let m = if n < 1.5 { 1.0 } else if n < 3.0 { 2.0 } else if n < 7.0 { 5.0 } else { 10.0 };
-    m * mag
+/// Per-pixel-column band and mean for the given arms. `lens` = steps available per arm.
+/// Returns the y range covered.
+pub fn decimate(s: &Series, v: View, cols: usize, arms: [usize; 2], lens: [usize; 2], out: &mut Vec<[ColVal; 2]>) -> (f32, f32) {
+    out.clear();
+    let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+    let per = v.span() / cols as f64;
+    for c in 0..cols {
+        let a = (v.x0 + c as f64 * per).floor() as usize;
+        let b = ((v.x0 + (c + 1) as f64 * per).floor() as usize).max(a + 1);
+        let mut col = [None; 2];
+        for k in 0..2 {
+            if a >= lens[k] {
+                continue;
+            }
+            let b = b.min(lens[k]);
+            let (mut mn, mut mx, mut sum) = (f32::MAX, f32::MIN, 0.0f32);
+            for seed in 0..SEEDS {
+                let m = s.mean(arms[k], seed, a, b);
+                mn = mn.min(m);
+                mx = mx.max(m);
+                sum += m;
+            }
+            lo = lo.min(mn);
+            hi = hi.max(mx);
+            col[k] = Some((mn, mx, sum / SEEDS as f32));
+        }
+        out.push(col);
+    }
+    (lo, hi)
 }
 
-pub fn fmt_steps(v: f64, step: f64) -> String {
-    let a = v.abs();
-    if a >= 1e6 {
-        let dec = if step >= 1e6 { 0 } else if step >= 1e5 { 1 } else { 2 };
-        format!("{:.*}M", dec, v / 1e6)
-    } else if a >= 1e3 {
-        let dec = if step >= 1e3 { 0 } else { 1 };
-        format!("{:.*}k", dec, v / 1e3)
+pub fn fmt_count(x: f64) -> String {
+    if x >= 1e6 {
+        let v = x / 1e6;
+        if (v - v.round()).abs() < 1e-9 { format!("{}M", v.round()) } else { format!("{:.1}M", v) }
+    } else if x >= 1e3 {
+        let v = x / 1e3;
+        if (v - v.round()).abs() < 1e-9 { format!("{}k", v.round()) } else { format!("{:.1}k", v) }
     } else {
-        format!("{:.0}", v)
+        format!("{}", x.round())
     }
+}
+
+/// "Nice" tick step for a range so we get about `n` ticks.
+pub fn nice_step(range: f64, n: f64) -> f64 {
+    let raw = range / n;
+    let mag = 10f64.powf(raw.log10().floor());
+    let r = raw / mag;
+    let m = if r < 1.5 { 1.0 } else if r < 3.5 { 2.0 } else if r < 7.5 { 5.0 } else { 10.0 };
+    m * mag
 }

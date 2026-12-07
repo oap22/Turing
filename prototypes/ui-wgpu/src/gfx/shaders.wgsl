@@ -167,6 +167,7 @@ struct SpriteOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) alpha: f32,
+    @location(2) blur: f32,
 };
 @vertex
 fn vs_sprite(@builtin(vertex_index) vi: u32, s: SpriteIn) -> SpriteOut {
@@ -180,10 +181,26 @@ fn vs_sprite(@builtin(vertex_index) vi: u32, s: SpriteIn) -> SpriteOut {
     o.pos = ndc(p);
     o.uv = (c * 0.5 + vec2<f32>(0.5)) * s.uv;
     o.alpha = s.xform.z;
+    o.blur = s.xform.w;
     return o;
 }
 @fragment
 fn fs_sprite(i: SpriteOut) -> @location(0) vec4<f32> {
     // texture holds premultiplied colour
-    return textureSample(stex, ssamp, i.uv) * i.alpha;
+    if (i.blur < 0.05) {
+        return textureSampleLevel(stex, ssamp, i.uv, 0.0) * i.alpha;
+    }
+    // cheap gaussian-ish blur: 7x7 taps spread over +-blur (CSS blur(r) has sigma = r)
+    let px = vec2<f32>(1.0) / vec2<f32>(textureDimensions(stex)) * u.scale * i.blur / 3.0;
+    var acc = vec4<f32>(0.0);
+    var wsum = 0.0;
+    for (var y = -3; y <= 3; y++) {
+        for (var x = -3; x <= 3; x++) {
+            let d = vec2<f32>(f32(x), f32(y));
+            let w = exp(-dot(d, d) / 4.5);
+            acc += textureSampleLevel(stex, ssamp, i.uv + d * px, 0.0) * w;
+            wsum += w;
+        }
+    }
+    return acc / wsum * i.alpha;
 }

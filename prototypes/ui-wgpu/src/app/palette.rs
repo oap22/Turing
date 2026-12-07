@@ -14,6 +14,13 @@ pub enum ActionId {
     ResetChart,
     FocusNext,
     PanBench,
+    SplitRight,
+    SplitDown,
+    Close,
+    UndoClose,
+    Zoom,
+    Btop,
+    Machine(usize),
 }
 
 pub struct Action {
@@ -29,8 +36,18 @@ pub const ACTIONS: &[Action] = &[
     Action { title: "Toggle perf overlay", sub: "debug.perf", keys: "F12", id: ActionId::Perf },
     Action { title: "Reset board", sub: "board.reset", keys: "", id: ActionId::ResetBoard },
     Action { title: "Reset chart view", sub: "chart.reset", keys: "dbl-click", id: ActionId::ResetChart },
-    Action { title: "Focus next pane", sub: "pane.focus.next", keys: "Ctrl Alt →", id: ActionId::FocusNext },
+    Action { title: "Focus next pane", sub: "pane.focus.next", keys: "Ctrl →", id: ActionId::FocusNext },
     Action { title: "Run chart pan benchmark", sub: "debug.bench.pan", keys: "", id: ActionId::PanBench },
+    Action { title: "Split Right", sub: "pane.split_right", keys: "Ctrl D", id: ActionId::SplitRight },
+    Action { title: "Split Down", sub: "pane.split_down", keys: "Ctrl ⇧ D", id: ActionId::SplitDown },
+    Action { title: "Close Pane", sub: "pane.close", keys: "Ctrl W", id: ActionId::Close },
+    Action { title: "Undo Close", sub: "session.undo_close", keys: "Ctrl ⇧ T", id: ActionId::UndoClose },
+    Action { title: "Zoom Pane", sub: "pane.zoom", keys: "Ctrl ⇧ ↩", id: ActionId::Zoom },
+    Action { title: "Toggle btop / Health", sub: "pane.btop", keys: "", id: ActionId::Btop },
+    Action { title: "All machines", sub: "machine.focus all", keys: "Alt 1", id: ActionId::Machine(0) },
+    Action { title: "Focus cthulhu", sub: "machine.focus cthulhu", keys: "Alt 2", id: ActionId::Machine(1) },
+    Action { title: "Focus rosie", sub: "machine.focus rosie", keys: "Alt 3", id: ActionId::Machine(2) },
+    Action { title: "Focus nyarlathotep", sub: "machine.focus nyarlathotep", keys: "Alt 4", id: ActionId::Machine(3) },
 ];
 
 pub struct Palette {
@@ -178,6 +195,13 @@ impl App {
                 ActionId::ResetBoard => super::icons::list(p, icx - 6.0, icy2 - 6.0, 12.0, MUTE),
                 ActionId::ResetChart | ActionId::PanBench => super::icons::chart_icon(p, icx - 6.0, icy2 - 6.0, 12.0, MUTE),
                 ActionId::FocusNext => super::icons::plus(p, icx, icy2, 12.0, MUTE),
+                ActionId::SplitRight => super::icons::cols(p, icx - 6.0, icy2 - 6.0, 12.0, MUTE),
+                ActionId::SplitDown => super::icons::rows(p, icx - 6.0, icy2 - 6.0, 12.0, MUTE),
+                ActionId::Close => super::icons::cross(p, icx, icy2, 12.0, MUTE),
+                ActionId::UndoClose => super::icons::list(p, icx - 6.0, icy2 - 6.0, 12.0, MUTE),
+                ActionId::Zoom => super::icons::maxi(p, icx - 6.0, icy2 - 6.0, 12.0, MUTE),
+                ActionId::Btop => super::icons::term(p, icx - 6.0, icy2 - 6.0, 12.0, MUTE),
+                ActionId::Machine(_) => super::icons::server(p, icx - 6.0, icy2 - 6.0, 12.0, MUTE),
             }
             p.text(rr.x + 36.0, rr.y + 7.0, act.title, &T13, FG, Align::Left);
             p.text(rr.x + 36.0, rr.y + 26.0, act.sub, &M11, MUTE, Align::Left);

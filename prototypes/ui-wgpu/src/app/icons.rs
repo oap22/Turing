@@ -104,3 +104,38 @@ pub fn list(p: &mut Painter, x: f32, y: f32, s: f32, c: Rgba) {
         p.line([x + 4.0, yy], [x + s - 1.0, yy], W, c);
     }
 }
+/// `>_` terminal glyph (lucide "terminal").
+pub fn term(p: &mut Painter, x: f32, y: f32, s: f32, c: Rgba) {
+    let k = s / 24.0;
+    p.polyline(&[[x + 4.0 * k, y + 17.0 * k], [x + 10.0 * k, y + 11.0 * k], [x + 4.0 * k, y + 5.0 * k]], W, c);
+    p.line([x + 12.0 * k, y + 19.0 * k], [x + 20.0 * k, y + 19.0 * k], W, c);
+}
+/// Split right (lucide "columns-2").
+pub fn cols(p: &mut Painter, x: f32, y: f32, s: f32, c: Rgba) {
+    let k = s / 24.0;
+    p.rect_border(Rect::new(x + 3.0 * k, y + 3.0 * k, 18.0 * k, 18.0 * k), 2.0 * k, [0.0; 4], W, c);
+    p.line([x + 12.0 * k, y + 3.0 * k], [x + 12.0 * k, y + 21.0 * k], W, c);
+}
+/// Split down (lucide "rows-2").
+pub fn rows(p: &mut Painter, x: f32, y: f32, s: f32, c: Rgba) {
+    let k = s / 24.0;
+    p.rect_border(Rect::new(x + 3.0 * k, y + 3.0 * k, 18.0 * k, 18.0 * k), 2.0 * k, [0.0; 4], W, c);
+    p.line([x + 3.0 * k, y + 12.0 * k], [x + 21.0 * k, y + 12.0 * k], W, c);
+}
+/// Zoom (lucide "maximize-2").
+pub fn maxi(p: &mut Painter, x: f32, y: f32, s: f32, c: Rgba) {
+    let k = s / 24.0;
+    let q = |a: f32, b: f32| [x + a * k, y + b * k];
+    p.polyline(&[q(15.0, 3.0), q(21.0, 3.0), q(21.0, 9.0)], W, c);
+    p.polyline(&[q(9.0, 21.0), q(3.0, 21.0), q(3.0, 15.0)], W, c);
+    p.line(q(21.0, 3.0), q(14.0, 10.0), W, c);
+    p.line(q(3.0, 21.0), q(10.0, 14.0), W, c);
+}
+/// Machine icon by index (0 server, 1 cloud, 2 laptop).
+pub fn machine(p: &mut Painter, icon: u8, x: f32, y: f32, s: f32, c: Rgba) {
+    match icon {
+        0 => server(p, x, y, s, c),
+        1 => cloud(p, x, y, s, c),
+        _ => laptop(p, x, y, s, c),
+    }
+}

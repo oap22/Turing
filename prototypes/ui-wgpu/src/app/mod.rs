@@ -1,21 +1,36 @@
-//! The slice itself: app state, input routing, frame building.
+//! The app: state, input routing, frame building.
 
 pub mod bench;
 pub mod board;
+pub mod btop;
 pub mod chart;
 pub mod icons;
+pub mod model;
 pub mod palette;
 pub mod panes;
 pub mod perf;
+pub mod term;
 pub mod theme;
+pub mod tree;
 
-use crate::gfx::anim::Tween;
+use crate::gfx::anim::{ease, Tween};
 use crate::gfx::paint::{Painter, Rect};
 use board::Board;
+use model::World;
 use palette::{ActionId, Palette};
-use panes::Health;
 use perf::Perf;
 use theme::*;
+use tree::{dur, Dir, Kind, Pid, Shell, Spec};
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Tool {
+    Btop,
+    Health,
+    SplitRight,
+    SplitDown,
+    Zoom,
+    Close,
+}
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Hit {
@@ -23,8 +38,15 @@ pub enum Hit {
     SegAgents,
     Search,
     Gear,
-    Pane(usize),
-    ChartPlot,
+    Pane(Pid),
+    Tool(Pid, Tool),
+    Divider(usize, usize),
+    ChartPlot(Pid),
+    RunRow(Pid, usize),
+    SecChip(usize),
+    AddSec,
+    MenuItem(usize),
+    MenuScrim,
     Approve(u32),
     Deny(u32),
     Delete(u32),
@@ -32,10 +54,15 @@ pub enum Hit {
     PalRow(usize),
     PalBox,
     Scrim,
-    Undo,
+    Undo(UndoKind),
     Machine(usize),
     BoardBg,
-    RunRow(usize),
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum UndoKind {
+    Board,
+    Close,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -72,19 +99,27 @@ pub enum ViewKind {
 
 pub struct Notice {
     pub text: String,
-    pub undo: bool,
+    pub undo: Option<UndoKind>,
     pub start: f64,
     pub dur: f64,
 }
 
-enum Drag {
-    Chart { last: [f32; 2] },
+pub enum Drag {
+    Chart { pane: Pid, last: [f32; 2] },
     Board { last: [f32; 2] },
+    Divider { node: usize, k: usize, start: f32, sa: f32, tot: f32, sum: f32, row: bool },
 }
 
-pub struct ChartAnim {
-    pub from: (f64, f64),
-    pub start: f64,
+#[derive(Clone, Copy)]
+pub enum MenuFor {
+    Section(usize),
+    AddSection,
+}
+
+pub struct Menu {
+    pub anchor: Rect,
+    pub for_: MenuFor,
+    pub t_open: f64,
 }
 
 pub struct App {
@@ -92,16 +127,21 @@ pub struct App {
     pub size: [f32; 2],
     pub scale: f32,
     pub view: ViewKind,
+    pub prev_view: ViewKind,
     pub seg_x: Tween,
     pub seg_w: Tween,
     pub view_fade: Tween,
-    pub focus: usize,
-    pub focus_f: [Tween; 3],
-    pub health: Health,
-    pub series: chart::Series,
-    pub cview: chart::View,
-    pub chart_anim: Option<ChartAnim>,
-    pub chart_plot: Rect,
+    pub world: World,
+    pub sh: Shell,
+    pub mfocus: usize,
+    pub mthumb_y: Tween,
+    pub mthumb_h: Tween,
+    pub menu: Option<Menu>,
+    pub col_buf: Vec<[chart::ColVal; 2]>,
+    /// the chart pane the pointer/touch last used (pinch zoom, bench pan)
+    pub active_chart: Option<Pid>,
+    /// a chart's y range is still easing toward its target
+    pub chart_settling: bool,
     pub board: Board,
     pub palette: Palette,
     pub notices: Vec<Notice>,
@@ -110,7 +150,7 @@ pub struct App {
     pub perf_f: Tween,
     pub mouse: [f32; 2],
     pub hover: Option<Hit>,
-    drag: Option<Drag>,
+    pub drag: Option<Drag>,
     down_at: [f32; 2],
     last_click: (f64, [f32; 2]),
     pub hits: Vec<(Rect, Hit)>,
@@ -123,34 +163,34 @@ pub struct App {
     touches: Vec<(u64, [f32; 2])>,
     pinch: Option<(f32, f64, f64)>,
     pub dot_step: usize,
+    next_dot: f64,
     pub frames: u64,
     pub narrow: bool,
-    pub runs_hover: Option<usize>,
 }
 
 impl App {
     pub fn new(size: [f32; 2], scale: f32) -> Self {
         let t = web_time::Instant::now();
-        let series = chart::Series::generate();
-        log::info!("generated {} points + LOD pyramid in {:.0} ms", chart::N, t.elapsed().as_secs_f64() * 1000.0);
-        let mut cview = chart::View::full();
-        cview.ylo = series.ymin;
-        cview.yhi = series.ymax;
+        let world = World::new();
+        log::info!("generated 15M points (3 arms x 5 seeds x 1M) in {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
         App {
             now: 0.0,
             size,
             scale,
             view: ViewKind::Panes,
+            prev_view: ViewKind::Panes,
             seg_x: Tween::new(-1.0),
             seg_w: Tween::new(-1.0),
-            view_fade: Tween::linear(1.0),
-            focus: 0,
-            focus_f: [Tween::linear(1.0), Tween::linear(0.0), Tween::linear(0.0)],
-            health: Health::new(),
-            series,
-            cview,
-            chart_anim: None,
-            chart_plot: Rect::default(),
+            view_fade: Tween::new(1.0),
+            world,
+            sh: Shell::new(),
+            mfocus: 0,
+            mthumb_y: Tween::new(-1.0),
+            mthumb_h: Tween::new(-1.0),
+            menu: None,
+            col_buf: Vec::new(),
+            active_chart: None,
+            chart_settling: false,
             board: Board::new(),
             palette: Palette::new(),
             notices: Vec::new(),
@@ -172,9 +212,9 @@ impl App {
             touches: Vec::new(),
             pinch: None,
             dot_step: 0,
+            next_dot: 0.32,
             frames: 0,
             narrow: false,
-            runs_hover: None,
         }
     }
 
@@ -186,32 +226,39 @@ impl App {
     }
 
     pub fn notice(&mut self, text: impl Into<String>, undo: bool, dur: f64) {
-        self.notices.retain(|n| n.undo != undo || !undo);
+        self.notice_k(text, if undo { Some(UndoKind::Board) } else { None }, dur);
+    }
+    pub fn notice_k(&mut self, text: impl Into<String>, undo: Option<UndoKind>, dur: f64) {
+        if undo.is_some() {
+            self.notices.retain(|n| n.undo != undo);
+        }
         self.notices.push(Notice { text: text.into(), undo, start: self.now, dur });
         if self.notices.len() > 3 {
             self.notices.remove(0);
         }
     }
 
-    /// Anything still moving? (drives continuous redraw vs. 10 Hz idle ticks)
+    /// Is a UI animation (not data ticks) running? Used by the bench's anim block.
+    pub fn ui_animating(&self) -> bool {
+        let n = self.now;
+        self.seg_x.active(n) || self.view_fade.active(n) || self.mthumb_y.active(n) || self.sh.animating(n) || self.board.animating(n)
+    }
+
+    /// Anything still moving? (drives continuous redraw vs. idle ticks)
     pub fn animating(&self) -> bool {
         let n = self.now;
-        self.seg_x.active(n)
-            || self.view_fade.active(n)
-            || self.focus_f.iter().any(|t| t.active(n))
+        self.ui_animating()
             || self.perf_f.active(n)
-            || self.board.animating(n)
             || self.palette.animating(n)
-            || self.chart_anim.is_some()
-            || (self.cview.ylo - self.cview.ylo_t).abs() > 1e-4
-            || (self.cview.yhi - self.cview.yhi_t).abs() > 1e-4
+            || self.menu.as_ref().map(|m| n - m.t_open < 0.12).unwrap_or(false)
+            || self.chart_settling
             || self.notices.iter().any(|x| n - x.start < 0.25 || x.start + x.dur - n < 0.25)
             || self.show_perf
     }
 
-    /// Next time something changes without input (health tick, notice expiry...).
+    /// Next time something changes without input (data tick, notice expiry...).
     pub fn next_wake(&self) -> f64 {
-        let mut t = self.health.next_tick;
+        let mut t = self.world.next_tick.min(self.world.next_len_tick).min(self.next_dot);
         for x in &self.notices {
             t = t.min(x.start + x.dur);
         }
@@ -223,26 +270,96 @@ impl App {
 
     pub fn set_view(&mut self, v: ViewKind) {
         if self.view != v {
+            self.prev_view = self.view;
             self.view = v;
-            self.view_fade.from = 0.0;
-            self.view_fade.to = 0.0;
-            self.view_fade.set(1.0, self.now, 0.22);
+            self.view_fade = Tween { from: 0.0, to: 1.0, start: self.now, dur: dur::VIEW, linear: false };
             self.drag = None;
+            self.menu = None;
+            if v == ViewKind::Panes {
+                // stagger in: each pane 55 ms after the previous
+                for (i, id) in self.sh.visible_panes().into_iter().enumerate() {
+                    self.sh.pane_mut(id).stag = Some(self.now + i as f64 * dur::STAG);
+                }
+            }
         }
     }
 
-    pub fn set_focus(&mut self, i: usize) {
-        let n = if self.narrow { 2 } else { 3 };
-        let i = i % n;
-        if i != self.focus {
-            self.focus_f[self.focus].set(0.0, self.now, 0.12);
-            self.focus = i;
-            self.focus_f[i].set(1.0, self.now, 0.12);
+    pub fn focus_machine(&mut self, k: usize) {
+        let now = self.now;
+        self.mfocus = k;
+        self.menu = None;
+        if k > 0 && !self.sh.sections.iter().any(|s| s.machine == k - 1) {
+            self.sh.add_section(k - 1, Spec::S(Dir::Col, vec![(1.0, Spec::P(Kind::Health)), (1.0, Spec::P(Kind::Btop))]), 1.0, now, true);
+        }
+        let mut first = None;
+        for s in self.sh.sections.iter_mut() {
+            let show = k == 0 || s.machine == k - 1;
+            s.grow.set(if show { s.base } else { 0.0001 }, now, dur::SPLIT);
+            s.op.set(if show { 1.0 } else { 0.0 }, now, dur::SPLIT);
+            if show && first.is_none() {
+                first = Some(s.root);
+            }
+        }
+        if let Some(r) = first {
+            let focus_visible = self.sh.try_pane(self.sh.focus).map(|p| self.sh.section_visible(p.sec)).unwrap_or(false);
+            if !focus_visible {
+                let fp = self.sh.first_pane(r);
+                self.sh.set_focus(fp, now);
+            }
+        }
+        if self.view != ViewKind::Panes {
+            self.set_view(ViewKind::Panes);
         }
     }
 
-    pub fn reset_chart(&mut self) {
-        self.chart_anim = Some(ChartAnim { from: (self.cview.x0, self.cview.x1), start: self.now });
+    pub fn set_section_machine(&mut self, si: usize, m: usize) {
+        let s = &mut self.sh.sections[si];
+        if s.machine == m {
+            return;
+        }
+        s.area_op.set(0.25, self.now, dur::FAST);
+        s.swap = Some((m, self.now + dur::FAST as f64));
+        let name = self.world.machs[m].name;
+        self.notice(format!("Section now shows {} · section.set_machine", name), false, 2.6);
+    }
+
+    pub fn pane_split(&mut self, dir: Dir) {
+        let f = self.sh.focus;
+        let Some(fp) = self.sh.try_pane(f) else { return };
+        let kind = match dir {
+            Dir::Row => Kind::Chart,
+            Dir::Col => Kind::Term,
+        };
+        let _ = fp;
+        let id = self.sh.split(f, dir, kind, self.now);
+        if kind == Kind::Chart {
+            self.active_chart = Some(id);
+        }
+    }
+    fn pane_tool_split(&mut self, id: Pid, dir: Dir) {
+        let kind = match (dir, self.sh.pane(id).kind) {
+            (Dir::Row, Kind::Health) => Kind::Runs,
+            (Dir::Row, _) => Kind::Chart,
+            (Dir::Col, _) => Kind::Term,
+        };
+        let nid = self.sh.split(id, dir, kind, self.now);
+        if kind == Kind::Chart {
+            self.active_chart = Some(nid);
+        }
+    }
+
+    pub fn pane_close(&mut self, id: Pid) {
+        match self.sh.close(id, self.now) {
+            Ok(title) => self.notice_k(format!("Closed {}", title), Some(UndoKind::Close), 5.0),
+            Err(m) if !m.is_empty() => self.notice(m, false, 2.2),
+            _ => {}
+        }
+    }
+
+    pub fn undo_close(&mut self) {
+        if self.sh.undo_close(self.now) {
+            self.notices.retain(|n| n.undo != Some(UndoKind::Close));
+        }
     }
 
     pub fn run_action(&mut self, a: ActionId) {
@@ -252,25 +369,57 @@ impl App {
             ActionId::Perf => self.toggle_perf(),
             ActionId::ResetBoard => {
                 self.board = Board::new();
-                self.notices.retain(|n| !n.undo);
+                self.notices.retain(|n| n.undo != Some(UndoKind::Board));
                 self.notice("Board reset", false, 2.0);
             }
             ActionId::ResetChart => {
                 self.set_view(ViewKind::Panes);
-                self.reset_chart();
+                for p in self.sh.panes.iter_mut().filter(|p| p.kind == Kind::Chart) {
+                    p.chart.view = chart::View::default();
+                }
             }
             ActionId::FocusNext => {
                 self.set_view(ViewKind::Panes);
-                self.set_focus(self.focus + 1);
+                let v = self.sh.visible_panes();
+                if let Some(i) = v.iter().position(|&x| x == self.sh.focus) {
+                    self.sh.set_focus(v[(i + 1) % v.len()], self.now);
+                }
             }
             ActionId::PanBench => {
                 self.set_view(ViewKind::Panes);
+                self.ensure_chart();
                 self.bench = Some(bench::Script::pan_only(self.now));
                 if !self.show_perf {
                     self.toggle_perf();
                 }
             }
+            ActionId::SplitRight => self.pane_split(Dir::Row),
+            ActionId::SplitDown => self.pane_split(Dir::Col),
+            ActionId::Close => self.pane_close(self.sh.focus),
+            ActionId::UndoClose => self.undo_close(),
+            ActionId::Zoom => self.sh.toggle_zoom(self.now),
+            ActionId::Btop => {
+                let f = self.sh.focus;
+                match self.sh.try_pane(f).map(|p| p.kind) {
+                    Some(Kind::Health) => self.sh.morph(f, Kind::Btop, self.now),
+                    Some(Kind::Btop) => self.sh.morph(f, Kind::Health, self.now),
+                    _ => self.notice("Focus a Health or btop pane first", false, 2.0),
+                }
+            }
+            ActionId::Machine(k) => self.focus_machine(k),
         }
+    }
+
+    /// Make sure a chart pane exists (the v1 pan bench needs one): split cthulhu's Health.
+    pub fn ensure_chart(&mut self) -> Pid {
+        if let Some(p) = self.sh.panes.iter().find(|p| p.kind == Kind::Chart && p.closing.is_none()) {
+            return p.id;
+        }
+        let root = self.sh.sections[0].root;
+        let h = self.sh.first_pane(root);
+        let id = self.sh.split(h, Dir::Row, Kind::Chart, self.now);
+        self.active_chart = Some(id);
+        id
     }
 
     pub fn toggle_perf(&mut self) {
@@ -293,26 +442,57 @@ impl App {
         }
     }
 
+    fn chart_at(&self, p: [f32; 2]) -> Option<Pid> {
+        match self.hit_at(p) {
+            Some(Hit::ChartPlot(id)) => Some(id),
+            _ => None,
+        }
+    }
+
     fn on_move(&mut self, p: [f32; 2]) {
-        let prev = self.mouse;
         self.mouse = p;
         match &mut self.drag {
-            Some(Drag::Chart { last }) => {
+            Some(Drag::Chart { pane, last }) => {
                 let dx = p[0] - last[0];
                 *last = p;
-                self.chart_anim = None;
-                let w = self.chart_plot.w.max(1.0);
-                self.cview.pan_px(dx, w);
+                let id = *pane;
+                if let Some(pn) = self.sh.panes.iter_mut().find(|x| x.id == id) {
+                    let w = pn.chart.plot.w.max(1.0);
+                    pn.chart.view.pan_px(dx as f64, w as f64);
+                }
             }
             Some(Drag::Board { last }) => {
                 let dy = p[1] - last[1];
                 *last = p;
                 self.board.scroll_by(-dy);
             }
+            Some(Drag::Divider { node, k, start, sa, tot, sum, row }) => {
+                let pos = if *row { p[0] } else { p[1] };
+                let f = ((*sa + pos - *start) / tot.max(1.0)).clamp(0.12, 0.88);
+                let (node, k, sum) = (*node, *k, *sum);
+                if let tree::NodeK::Split(_, kids) = &self.sh.node(node).k {
+                    let (a, b) = (kids[k - 1], kids[k]);
+                    self.sh.node_mut(a).grow.snap(f * sum);
+                    self.sh.node_mut(b).grow.snap((1.0 - f) * sum);
+                }
+            }
             None => {}
         }
-        let _ = prev;
         self.hover = self.hit_at(p);
+        self.update_chart_hover();
+    }
+
+    fn update_chart_hover(&mut self) {
+        let h = self.chart_at(self.mouse);
+        let mx = self.mouse[0];
+        for pn in self.sh.panes.iter_mut().filter(|x| x.kind == Kind::Chart) {
+            pn.chart.hover_x = if h == Some(pn.id) && self.drag.is_none() {
+                let x = mx - pn.chart.plot.x;
+                if x >= 0.0 && x <= pn.chart.plot.w { Some(x) } else { None }
+            } else {
+                None
+            };
+        }
     }
 
     fn on_down(&mut self, p: [f32; 2]) {
@@ -333,28 +513,87 @@ impl App {
             }
             return;
         }
+        if let Some(m) = &self.menu {
+            let for_ = m.for_;
+            match h {
+                Some(Hit::MenuItem(i)) => {
+                    self.menu = None;
+                    match for_ {
+                        MenuFor::Section(si) => self.set_section_machine(si, i),
+                        MenuFor::AddSection => {
+                            let si = self.sh.add_section(i, Spec::S(Dir::Col, vec![(1.0, Spec::P(Kind::Health)), (1.0, Spec::P(Kind::Term))]), 1.0, self.now, true);
+                            let fp = self.sh.first_pane(self.sh.sections[si].root);
+                            self.sh.set_focus(fp, self.now);
+                        }
+                    }
+                }
+                Some(Hit::MenuScrim) if self.menu_box().map(|r| r.contains(p)).unwrap_or(false) => {}
+                _ => self.menu = None,
+            }
+            return;
+        }
+        let now = self.now;
         match h {
-            Some(Hit::SegPanes) | Some(Hit::Machine(_)) => self.set_view(ViewKind::Panes),
+            Some(Hit::SegPanes) => self.set_view(ViewKind::Panes),
+            Some(Hit::Machine(i)) => self.focus_machine(i),
             Some(Hit::SegAgents) => self.set_view(ViewKind::Agents),
             Some(Hit::Search) => self.palette.open(self.now),
             Some(Hit::Gear) => self.toggle_perf(),
-            Some(Hit::ChartPlot) => {
-                self.set_focus(1);
-                let dbl = self.now - self.last_click.0 < 0.35
-                    && (p[0] - self.last_click.1[0]).abs() < 6.0
-                    && (p[1] - self.last_click.1[1]).abs() < 6.0;
+            Some(Hit::ChartPlot(id)) => {
+                self.sh.set_focus(id, now);
+                self.active_chart = Some(id);
+                let dbl = self.now - self.last_click.0 < 0.35 && (p[0] - self.last_click.1[0]).abs() < 6.0 && (p[1] - self.last_click.1[1]).abs() < 6.0;
                 self.last_click = (self.now, p);
                 if dbl {
-                    self.reset_chart();
+                    self.sh.pane_mut(id).chart.view = chart::View::default();
                     self.last_click.0 = -10.0;
                 } else {
-                    self.drag = Some(Drag::Chart { last: p });
+                    self.drag = Some(Drag::Chart { pane: id, last: p });
                 }
             }
-            Some(Hit::Pane(i)) => self.set_focus(i),
-            Some(Hit::RunRow(i)) => {
-                self.set_focus(2);
-                self.runs_hover = Some(i);
+            Some(Hit::Pane(id)) => self.sh.set_focus(id, now),
+            Some(Hit::Tool(id, t)) => {
+                self.sh.set_focus(id, now);
+                match t {
+                    Tool::SplitRight => self.pane_tool_split(id, Dir::Row),
+                    Tool::SplitDown => self.pane_tool_split(id, Dir::Col),
+                    Tool::Zoom => self.sh.toggle_zoom(now),
+                    Tool::Close => self.pane_close(id),
+                    Tool::Btop => self.sh.morph(id, Kind::Btop, now),
+                    Tool::Health => self.sh.morph(id, Kind::Health, now),
+                }
+            }
+            Some(Hit::RunRow(id, i)) => {
+                self.sh.set_focus(id, now);
+                let mi = self.sh.sections[self.sh.pane(id).sec].machine;
+                if let Some(r) = self.world.runs(mi).get(i) {
+                    if let Some(a) = r.arm {
+                        if a != 0 {
+                            self.world.arm = a;
+                        }
+                        self.world.seed = r.seed;
+                    }
+                }
+            }
+            Some(Hit::Divider(node, k)) => {
+                if let tree::NodeK::Split(d, kids) = &self.sh.node(node).k {
+                    let row = *d == Dir::Row;
+                    let (a, b) = (kids[k - 1], kids[k]);
+                    let ra = self.node_rect(a);
+                    let rb = self.node_rect(b);
+                    let (sa, tot) = if row { (ra.w, ra.w + rb.w) } else { (ra.h, ra.h + rb.h) };
+                    let sum = self.sh.node(a).grow.get(now) + self.sh.node(b).grow.get(now);
+                    self.drag = Some(Drag::Divider { node, k, start: if row { p[0] } else { p[1] }, sa, tot, sum, row });
+                }
+            }
+            Some(Hit::SecChip(si)) => {
+                let r = self.hit_rect(Hit::SecChip(si)).unwrap_or_default();
+                self.menu = Some(Menu { anchor: r, for_: MenuFor::Section(si), t_open: now });
+            }
+            Some(Hit::AddSec) => {
+                let r = self.hit_rect(Hit::AddSec).unwrap_or_default();
+                let a = Rect::new(r.x, r.cy() - 14.0, r.w, 28.0);
+                self.menu = Some(Menu { anchor: a, for_: MenuFor::AddSection, t_open: now });
             }
             Some(Hit::Approve(id)) => self.board.approve(id, self.now),
             Some(Hit::Deny(id)) => self.board.deny(id, self.now),
@@ -363,16 +602,41 @@ impl App {
                     self.notice(format!("Deleted “{}” · loop.delete", name), true, 5.0);
                 }
             }
-            Some(Hit::Undo) => {
+            Some(Hit::Undo(UndoKind::Board)) => {
                 if self.board.undo(self.now) {
-                    self.notices.retain(|n| !n.undo);
+                    self.notices.retain(|n| n.undo != Some(UndoKind::Board));
                 }
             }
+            Some(Hit::Undo(UndoKind::Close)) => self.undo_close(),
             Some(Hit::Card(_)) | Some(Hit::BoardBg) => {
                 self.drag = Some(Drag::Board { last: p });
             }
             _ => {}
         }
+        self.update_chart_hover();
+    }
+
+    fn menu_box(&self) -> Option<Rect> {
+        self.hits.iter().rev().filter(|(_, h)| *h == Hit::MenuScrim).nth(0).map(|(r, _)| *r)
+    }
+
+    /// Bounding rect of a tree node (union of its panes' rects).
+    fn node_rect(&self, n: usize) -> Rect {
+        let mut ids = Vec::new();
+        self.sh.panes_in(n, &mut ids);
+        let mut r: Option<Rect> = None;
+        for id in ids {
+            let q = self.sh.pane(id).rect;
+            r = Some(match r {
+                None => q,
+                Some(a) => {
+                    let x = a.x.min(q.x);
+                    let y = a.y.min(q.y);
+                    Rect::new(x, y, a.r().max(q.r()) - x, a.b().max(q.b()) - y)
+                }
+            });
+        }
+        r.unwrap_or_default()
     }
 
     fn on_up(&mut self, p: [f32; 2]) {
@@ -382,29 +646,38 @@ impl App {
 
     fn on_wheel(&mut self, p: [f32; 2], dy: f32) {
         self.mouse = p;
-        if self.palette.open {
+        if self.palette.open || self.menu.is_some() {
             return;
         }
-        match self.hit_at(p) {
-            Some(Hit::ChartPlot) => {
-                self.chart_anim = None;
-                let f = ((p[0] - self.chart_plot.x) / self.chart_plot.w.max(1.0)).clamp(0.0, 1.0) as f64;
-                self.cview.zoom(1.2f64.powf(-dy as f64), f);
-            }
-            _ => {
-                if self.view == ViewKind::Agents {
-                    self.board.scroll_by(-dy * 40.0);
-                }
-            }
+        if self.view == ViewKind::Agents {
+            self.board.scroll_by(-dy * 40.0);
+            return;
+        }
+        if let Some(id) = self.chart_at(p) {
+            let pn = self.sh.pane_mut(id);
+            let plot = pn.chart.plot;
+            let f = ((p[0] - plot.x) / plot.w.max(1.0)).clamp(0.0, 1.0) as f64;
+            pn.chart.view.zoom_about(0.8f64.powf(dy as f64), f);
+            self.active_chart = Some(id);
+            return;
+        }
+        // scroll a Runs pane
+        let target = self.sh.panes.iter().find(|x| x.kind == Kind::Runs && x.rect.contains(p) && x.closing.is_none()).map(|x| x.id);
+        if let Some(id) = target {
+            self.sh.pane_mut(id).scroll -= dy * 30.0;
         }
     }
 
-    fn on_key(&mut self, key: K, ctrl: bool, alt: bool, _shift: bool) {
+    fn on_key(&mut self, key: K, ctrl: bool, alt: bool, shift: bool) {
+        let lower = match key {
+            K::Char(c) => K::Char(c.to_ascii_lowercase()),
+            k => k,
+        };
         if key == K::F12 {
             self.toggle_perf();
             return;
         }
-        if ctrl && key == K::Char('k') {
+        if ctrl && lower == K::Char('k') {
             if self.palette.open { self.palette.close(self.now) } else { self.palette.open(self.now) }
             return;
         }
@@ -431,28 +704,70 @@ impl App {
             }
             return;
         }
-        if ctrl && alt {
-            match key {
-                K::Right | K::Down => self.set_focus(self.focus + 1),
-                K::Left | K::Up => self.set_focus(self.focus + if self.narrow { 1 } else { 2 }),
-                _ => {}
+        if self.menu.is_some() {
+            if key == K::Escape {
+                self.menu = None;
             }
             return;
         }
+        // machine bar: Alt+1..4 (Ctrl+1/2 are taken by Panes/Agents on Windows/Linux)
+        if alt && !ctrl {
+            if let K::Char(c @ '1'..='4') = lower {
+                self.focus_machine(c as usize - '1' as usize);
+                return;
+            }
+        }
+        let now = self.now;
         if ctrl {
-            match key {
+            let panes = self.view == ViewKind::Panes;
+            match lower {
                 K::Char('1') => self.set_view(ViewKind::Panes),
                 K::Char('2') => self.set_view(ViewKind::Agents),
                 K::Char('z') => {
                     if self.board.undo(self.now) {
-                        self.notices.retain(|n| !n.undo);
+                        self.notices.retain(|n| n.undo != Some(UndoKind::Board));
                     }
                 }
+                K::Char('d') if panes => self.pane_split(if shift { Dir::Col } else { Dir::Row }),
+                K::Char('w') if panes => self.pane_close(self.sh.focus),
+                K::Char('t') if panes && shift => self.undo_close(),
+                K::Enter if panes && shift => self.sh.toggle_zoom(now),
+                K::Left if panes => self.sh.focus_dir(-1.0, 0.0, now),
+                K::Right if panes => self.sh.focus_dir(1.0, 0.0, now),
+                K::Up if panes => self.sh.focus_dir(0.0, -1.0, now),
+                K::Down if panes => self.sh.focus_dir(0.0, 1.0, now),
                 _ => {}
+            }
+            return;
+        }
+        if self.view == ViewKind::Panes {
+            // typing goes to a focused terminal
+            let f = self.sh.focus;
+            let is_term = self.sh.try_pane(f).map(|p| p.kind == Kind::Term && p.closing.is_none()).unwrap_or(false);
+            if is_term && !alt {
+                let t = &mut self.sh.pane_mut(f).term;
+                match key {
+                    K::Char(c) => {
+                        t.key_char(c);
+                        return;
+                    }
+                    K::Backspace => {
+                        t.backspace();
+                        return;
+                    }
+                    K::Enter => {
+                        if let term::TermOut::Btop = t.enter() {
+                            self.sh.morph(f, Kind::Btop, now);
+                        }
+                        return;
+                    }
+                    _ => {}
+                }
             }
         }
         if key == K::Escape {
             self.drag = None;
+            self.sh.unzoom(now);
         }
     }
 
@@ -466,12 +781,16 @@ impl App {
                     self.on_down(pos);
                 } else if self.touches.len() == 2 {
                     // second finger: switch from drag to pinch (chart only)
-                    let in_chart = self.view == ViewKind::Panes
-                        && self.touches.iter().all(|t| self.chart_plot.contains(t.1));
                     self.drag = None;
-                    if in_chart {
-                        let d = dist(self.touches[0].1, self.touches[1].1).max(1.0);
-                        self.pinch = Some((d, self.cview.x0, self.cview.x1));
+                    let c0 = self.chart_at(self.touches[0].1);
+                    let c1 = self.chart_at(self.touches[1].1);
+                    if let (Some(a), Some(b)) = (c0, c1) {
+                        if a == b {
+                            self.active_chart = Some(a);
+                            let v = self.sh.pane(a).chart.view;
+                            let d = dist(self.touches[0].1, self.touches[1].1).max(1.0);
+                            self.pinch = Some((d, v.x0, v.x1));
+                        }
                     }
                 }
             }
@@ -479,17 +798,18 @@ impl App {
                 if let Some(t) = self.touches.iter_mut().find(|t| t.0 == id) {
                     t.1 = pos;
                 }
-                if let (Some((d0, x0, x1)), 2) = (self.pinch, self.touches.len()) {
+                if let (Some((d0, x0, x1)), 2, Some(cid)) = (self.pinch, self.touches.len(), self.active_chart) {
                     let a = self.touches[0].1;
                     let b = self.touches[1].1;
                     let d = dist(a, b).max(1.0);
-                    let mid = ((a[0] + b[0]) * 0.5 - self.chart_plot.x) / self.chart_plot.w.max(1.0);
+                    let c = &mut self.sh.pane_mut(cid).chart;
+                    let mid = ((a[0] + b[0]) * 0.5 - c.plot.x) / c.plot.w.max(1.0);
                     let span0 = x1 - x0;
-                    let span = (span0 * (d0 / d) as f64).clamp(50.0, chart::N as f64 * 1.5);
+                    let span = (span0 * (d0 / d) as f64).clamp(50.0, chart::N as f64);
                     let anchor = x0 + span0 * mid as f64;
-                    self.cview.x0 = anchor - span * mid as f64;
-                    self.cview.x1 = self.cview.x0 + span;
-                    self.chart_anim = None;
+                    c.view.x0 = anchor - span * mid as f64;
+                    c.view.x1 = c.view.x0 + span;
+                    c.view.clamp();
                 } else if self.touches.first().map(|t| t.0) == Some(id) {
                     self.on_move(pos);
                 }
@@ -504,6 +824,7 @@ impl App {
                     self.on_up(pos);
                     self.hover = None;
                     self.mouse = [-100.0, -100.0];
+                    self.update_chart_hover();
                 }
             }
         }
@@ -512,25 +833,29 @@ impl App {
     /// Per-frame state advance (timers, data ticks, view anims).
     pub fn update(&mut self, now: f64) {
         self.now = now;
-        let n = &mut self.health;
-        while now >= n.next_tick {
-            n.tick();
-            n.next_tick += 0.1;
-            if now - n.next_tick > 1.0 {
-                n.next_tick = now + 0.1;
+        while now >= self.world.next_tick {
+            self.world.tick();
+            self.world.next_tick += 1.0;
+            if now - self.world.next_tick > 2.0 {
+                self.world.next_tick = now + 1.0;
             }
-            self.dot_step += 1;
             self.content_seq += 1;
         }
-        if let Some(a) = &self.chart_anim {
-            let t = ((now - a.start) / 0.42).min(1.0) as f32;
-            let e = crate::gfx::anim::ease(t) as f64;
-            self.cview.x0 = a.from.0 + (0.0 - a.from.0) * e;
-            self.cview.x1 = a.from.1 + (chart::N as f64 - a.from.1) * e;
-            if t >= 1.0 {
-                self.chart_anim = None;
+        while now >= self.world.next_len_tick {
+            self.world.tick_len();
+            self.world.next_len_tick += 0.7;
+            if now - self.world.next_len_tick > 2.0 {
+                self.world.next_len_tick = now + 0.7;
             }
         }
+        while now >= self.next_dot {
+            self.dot_step += 1;
+            self.next_dot += 0.32;
+            if now - self.next_dot > 2.0 {
+                self.next_dot = now + 0.32;
+            }
+        }
+        self.sh.update(now);
         for ev in self.board.update(now) {
             match ev {
                 board::Event::Approved(yes) => {
@@ -545,29 +870,59 @@ impl App {
     /// Build the whole frame into the painter.
     pub fn build(&mut self, p: &mut Painter) {
         self.hits.clear();
+        self.chart_settling = false;
         self.frames += 1;
+        let now = self.now;
         let [w, h] = self.size;
         self.narrow = w < 900.0;
         p.rect(Rect::new(0.0, 0.0, w, h), 0.0, BG);
-        let mbar_w = if self.narrow { 0.0 } else { 78.0 };
+        let mbar_w = if self.narrow { 0.0 } else { 88.0 };
         if !self.narrow {
             self.draw_machine_bar(p, h);
         }
         self.draw_top_bar(p, w);
-        let area = Rect::new(mbar_w, 44.0, w - mbar_w, h - 44.0);
-        let fade = self.view_fade.get(self.now);
-        p.save();
-        p.opacity = fade;
-        match self.view {
-            ViewKind::Panes => self.draw_panes(p, area),
-            ViewKind::Agents => self.draw_board(p, area),
+        let area = Rect::new(mbar_w + if self.narrow { 10.0 } else { 0.0 }, 46.0, w - mbar_w - if self.narrow { 20.0 } else { 10.0 }, h - 46.0 - 10.0);
+        // pane hover (tools fade in, 90 ms)
+        let hover_pane = self.sh.panes.iter().filter(|p| p.rect.contains(self.mouse) && p.closing.is_none()).map(|p| p.id).last();
+        let zoomed = self.sh.zoom;
+        for pn in self.sh.panes.iter_mut() {
+            let on = if zoomed.is_some() && self.sh.zoom_t.to > 0.5 { zoomed == Some(pn.id) && self.view == ViewKind::Panes } else { hover_pane == Some(pn.id) && self.view == ViewKind::Panes };
+            pn.hover_f.set(if on { 1.0 } else { 0.0 }, now, 0.09);
         }
+        // Panes <-> Agents: crossfade with a small slide (view 220)
+        let t = self.view_fade.get(now).clamp(0.0, 1.0);
+        let crossing = self.view_fade.active(now) && self.prev_view != self.view;
+        if crossing {
+            let hits = self.hits.len();
+            p.save();
+            p.opacity = 1.0 - t;
+            p.origin[0] += -12.0 * t * if self.view == ViewKind::Agents { 1.0 } else { -1.0 };
+            let pv = self.prev_view;
+            self.draw_view(p, pv, area);
+            p.restore();
+            self.hits.truncate(hits);
+        }
+        p.save();
+        p.opacity = if crossing { t } else { 1.0 };
+        if crossing {
+            p.origin[0] += 12.0 * (1.0 - ease(t)) * if self.view == ViewKind::Agents { 1.0 } else { -1.0 };
+        }
+        let v = self.view;
+        self.draw_view(p, v, area);
         p.restore();
         self.draw_notices(p);
+        self.draw_menu(p);
         self.draw_palette(p);
         self.draw_perf(p);
-        // hover must reflect this frame's hit map (cards move under a still mouse)
+        // hover must reflect this frame's hit map (things move under a still mouse)
         self.hover = if self.mouse[0] >= 0.0 { self.hit_at(self.mouse) } else { None };
+    }
+
+    fn draw_view(&mut self, p: &mut Painter, v: ViewKind, area: Rect) {
+        match v {
+            ViewKind::Panes => self.draw_panes(p, area),
+            ViewKind::Agents => self.draw_board(p, Rect::new(area.x, area.y - 2.0, area.w + 10.0, area.h + 12.0)),
+        }
     }
 
     fn draw_top_bar(&mut self, p: &mut Painter, w: f32) {
@@ -587,8 +942,8 @@ impl App {
             self.seg_x.snap(tx);
             self.seg_w.snap(tw);
         }
-        self.seg_x.set(tx, self.now, 0.16);
-        self.seg_w.set(tw, self.now, 0.16);
+        self.seg_x.set(tx, self.now, 0.14);
+        self.seg_w.set(tw, self.now, 0.14);
         let thumb = Rect::new(self.seg_x.get(self.now), seg.y + 2.0, self.seg_w.get(self.now), seg.h - 4.0);
         p.shadow(thumb, 7.0, 1.0, 2.0, [0.0, 0.0, 0.0, 0.18]);
         p.rect_border(thumb, 7.0, PANE, 1.0, LINE);
@@ -623,37 +978,6 @@ impl App {
         self.hits.push((g, Hit::Gear));
     }
 
-    fn draw_machine_bar(&mut self, p: &mut Painter, h: f32) {
-        use crate::gfx::paint::Align;
-        p.rect(Rect::new(0.0, 44.0, 78.0, h - 44.0), 0.0, SIDE);
-        let all = Rect::new(14.0, 50.0, 60.0, 63.0);
-        p.rect(all, 10.0, H6);
-        icons::grid(p, all.cx() - 7.0, all.y + 16.0, 14.0, FG);
-        p.text_mid(all.cx(), all.y + 41.0, "All", &T11M, FG, Align::Center);
-        self.hits.push((all, Hit::Machine(0)));
-        p.hline(22.0, 66.0, 119.0, LINE);
-        let gpu = format!("{:.0}%", self.health.gpu);
-        let items: [(&str, String, u8); 3] = [("cthulhu", gpu, 0), ("rosie", "29/32".into(), 1), ("nyarlath…", "23%".into(), 2)];
-        for (i, (name, val, ic)) in items.iter().enumerate() {
-            let y = 126.0 + i as f32 * 66.0;
-            let r = Rect::new(14.0, y, 60.0, 60.0);
-            if self.hover == Some(Hit::Machine(i + 1)) {
-                p.rect(r, 10.0, H4);
-            }
-            let c = alpha(FG, 0.75);
-            match ic {
-                0 => icons::server(p, r.cx() - 7.0, y + 8.0, 14.0, c),
-                1 => icons::cloud(p, r.cx() - 7.0, y + 7.0, 14.0, c),
-                _ => icons::laptop(p, r.cx() - 7.0, y + 8.0, 14.0, c),
-            }
-            p.circle(r.cx() + 18.0, y + 10.0, 2.5, OK);
-            p.text_mid(r.cx(), y + 32.0, name, &T11, c, Align::Center);
-            p.text_mid(r.cx(), y + 49.0, val, &M10, MUTE, Align::Center);
-            self.hits.push((r, Hit::Machine(i + 1)));
-        }
-        icons::plus(p, 44.0, h - 34.0, 14.0, MUTE);
-    }
-
     fn draw_notices(&mut self, p: &mut Painter) {
         use crate::gfx::paint::Align;
         p.save();
@@ -661,27 +985,31 @@ impl App {
         let [w, h] = self.size;
         let mut y = h - 18.0;
         let now = self.now;
-        let notices: Vec<(String, bool, f64, f64)> = self.notices.iter().rev().map(|n| (n.text.clone(), n.undo, n.start, n.dur)).collect();
+        let notices: Vec<(String, Option<UndoKind>, f64, f64)> = self.notices.iter().rev().map(|n| (n.text.clone(), n.undo, n.start, n.dur)).collect();
         for (text, undo, start, dur) in notices {
             let t_in = ((now - start) / 0.2).clamp(0.0, 1.0) as f32;
-            let e = crate::gfx::anim::ease(t_in);
+            let e = ease(t_in);
             let t_out = ((start + dur - now) / 0.2).clamp(0.0, 1.0) as f32;
             let a = t_in.min(1.0) * t_out;
+            let blabel = match undo {
+                Some(UndoKind::Close) => if cfg!(target_os = "macos") { "Undo  ⇧⌘T" } else { "Undo  Ctrl⇧T" },
+                _ => "Undo",
+            };
             let tw = p.measure(&text, &T125)[0];
-            let bw = if undo { p.measure("Undo", &T12M)[0] + 18.0 } else { 0.0 };
-            let nw = 12.0 + tw + if undo { 10.0 + bw + 8.0 } else { 12.0 };
+            let bw = if undo.is_some() { p.measure(blabel, &T12M)[0] + 18.0 } else { 0.0 };
+            let nw = 12.0 + tw + if undo.is_some() { 10.0 + bw + 8.0 } else { 12.0 };
             let nh = 40.0;
             let r = Rect::new((w - nw) * 0.5, y - nh + (1.0 - e) * 6.0, nw, nh);
             p.opacity = a;
             p.shadow(r, 12.0, 10.0, 30.0, [0.0, 0.0, 0.0, 0.25]);
             p.rect_border(r, 12.0, SIDE, 1.0, LINE);
             p.text_mid(r.x + 12.0, r.cy(), &text, &T125, FG, Align::Left);
-            if undo {
+            if let Some(k) = undo {
                 let b = Rect::new(r.r() - 8.0 - bw, r.cy() - 13.0, bw, 26.0);
-                let f = if self.hover == Some(Hit::Undo) { H11 } else { H6 };
+                let f = if self.hover == Some(Hit::Undo(k)) { H11 } else { H6 };
                 p.rect_border(b, 7.0, f, 1.0, LINE);
-                p.text_mid(b.cx(), b.cy(), "Undo", &T12M, FG, Align::Center);
-                self.hits.push((b, Hit::Undo));
+                p.text_mid(b.cx(), b.cy(), blabel, &T12M, FG, Align::Center);
+                self.hits.push((b, Hit::Undo(k)));
             }
             y -= nh + 8.0;
         }
@@ -692,5 +1020,4 @@ impl App {
 fn dist(a: [f32; 2], b: [f32; 2]) -> f32 {
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt()
 }
-
 pub use crate::gfx::paint::alpha;

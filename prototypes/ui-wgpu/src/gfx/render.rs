@@ -345,6 +345,8 @@ impl Renderer {
             });
             let layer = p.sprites[si].layer;
             self.draw_layer(&mut pass, &p.layers[layer], &sprite_idx[layer], &t.target, t.pw, t.ph, scale);
+            // the last shape batch may have left a scissor set; text has its own bounds
+            pass.set_scissor_rect(0, 0, t.pw, t.ph);
             let _ = self.text_rs[MAIN_LAYERS + si].render(&self.atlas, &t.target.viewport, &mut pass);
             self.draw_calls += 1;
         }

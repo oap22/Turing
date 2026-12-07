@@ -21,6 +21,9 @@ pub struct Perf {
     pub record: bool,
     pub frames: Vec<FrameRec>,
     pub lat: Vec<f32>,
+    /// bench anim block: input times waiting for the first frame that moved
+    pub motion_pending: Vec<f64>,
+    pub motion_lat: Vec<f32>,
     pub last_lat: f32,
     pub rss_mb: f32,
     rss_at: f64,
@@ -60,7 +63,7 @@ pub fn rss_mb() -> f32 {
 
 impl Perf {
     pub fn new() -> Self {
-        Perf { recent: VecDeque::new(), lat_recent: VecDeque::new(), pending: Vec::new(), record: false, frames: Vec::new(), lat: Vec::new(), last_lat: 0.0, rss_mb: 0.0, rss_at: -10.0 }
+        Perf { recent: VecDeque::new(), lat_recent: VecDeque::new(), pending: Vec::new(), record: false, frames: Vec::new(), lat: Vec::new(), motion_pending: Vec::new(), motion_lat: Vec::new(), last_lat: 0.0, rss_mb: 0.0, rss_at: -10.0 }
     }
     pub fn input_at(&mut self, t: f64) {
         self.pending.push(t);
@@ -92,6 +95,13 @@ impl Perf {
         self.pending = keep;
         while self.lat_recent.front().map(|f| end - f.0 > 2.0).unwrap_or(false) {
             self.lat_recent.pop_front();
+        }
+        if phase == 3 {
+            let (done, keep): (Vec<f64>, Vec<f64>) = self.motion_pending.iter().partition(|&&t| t <= start);
+            for t in done {
+                self.motion_lat.push(((end - t) * 1000.0) as f32);
+            }
+            self.motion_pending = keep;
         }
         if self.record {
             self.frames.push(FrameRec { start, end: work_end, shown: end, phase });

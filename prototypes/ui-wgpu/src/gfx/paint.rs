@@ -211,11 +211,16 @@ impl Painter {
     }
     /// Composite a sprite: centre (cx,cy), rotation, scale, alpha.
     pub fn draw_sprite(&mut self, id: usize, cx: f32, cy: f32, rot: f32, scale: f32, a: f32) {
+        self.draw_sprite_blur(id, cx, cy, rot, scale, a, 0.0)
+    }
+    /// Composite a sprite with a gaussian blur of radius `blur` logical px (CSS filter: blur()).
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_sprite_blur(&mut self, id: usize, cx: f32, cy: f32, rot: f32, scale: f32, a: f32, blur: f32) {
         let s = &self.sprites[id];
         let inst = SpriteInst {
             center: [cx + self.origin[0], cy + self.origin[1]],
             half: [s.w * 0.5, s.h * 0.5],
-            xform: [rot, scale, a * self.opacity, 0.0],
+            xform: [rot, scale, a * self.opacity, blur],
             uv: [0.0, 0.0], // filled by the renderer (depends on texture size)
             _pad: [0.0; 2],
         };

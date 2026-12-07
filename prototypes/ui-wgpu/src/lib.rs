@@ -248,7 +248,8 @@ impl Runner {
         window.pre_present_notify();
         gfx.queue.present(tex);
         let end = self.t0.elapsed().as_secs_f64();
-        let phase = app.bench.as_ref().map(|b| b.phase(start)).unwrap_or(0);
+        let anim = app.ui_animating();
+        let phase = app.bench.as_ref().map(|b| b.phase(start, anim)).unwrap_or(0);
         app.perf.on_present(start, end, phase);
         p.text.end_frame();
         gfx.renderer.end_frame();
@@ -305,7 +306,7 @@ impl Runner {
             return;
         }
         let busy = app.animating() || app.bench.is_some() || self.shot.is_some();
-        let tick_due = now >= app.health.next_tick - 0.0005;
+        let tick_due = now >= app.world.next_tick - 0.0005;
         let want = busy || app.needs_redraw || tick_due;
         let next_wake = if busy {
             // with a bench, wake for the next scripted input (4 ms spacing)
@@ -470,7 +471,8 @@ pub fn headless_bench(opts: &Opts) {
             next_vsync += period;
         }
         let end = now();
-        let phase = app.bench.as_ref().map(|b| b.phase(start)).unwrap_or(0);
+        let anim = app.ui_animating();
+        let phase = app.bench.as_ref().map(|b| b.phase(start, anim)).unwrap_or(0);
         app.perf.on_present2(start, work_end, end, phase);
         p.text.end_frame();
         renderer.end_frame();
@@ -518,26 +520,48 @@ pub fn headless_shot(opts: &Opts) {
         "approve" => 1.0 + 0.34 + 0.27,
         "approve-end" => 3.0,
         "delete" => 1.0 + 0.3,
+        "split-mid" => 1.0 + 0.045,
+        "close-mid" => 1.0 + 0.07,
+        "stagger-mid" => 1.0 + 0.2,
         _ => 1.2,
     };
+    let key = |c: K, shift: bool| Input::Key { key: c, ctrl: true, alt: false, shift };
     let mut t = 0.0f64;
     while t <= shot_at + 1e-9 {
         if t == 0.0 {
             match view {
-                "agents" | "approve" | "approve-end" | "delete" | "hover" => app.set_view(app::ViewKind::Agents),
+                "agents" | "approve" | "approve-end" | "delete" | "hover" | "stagger-mid" => app.set_view(app::ViewKind::Agents),
                 "palette" => app.palette.open(t),
                 "perf" => app.toggle_perf(),
-                "chart-zoom" => {
-                    app.cview.x0 = 3_000_000.0;
-                    app.cview.x1 = 3_000_400.0;
+                "chart-zoom" | "chart-hover" => {
+                    app.ensure_chart();
                 }
                 _ => {}
             }
         }
         app.update(t);
-        if (t - 0.5).abs() < 1e-6 && view == "palette" {
-            for c in "res".chars() {
-                app.input(Input::Key { key: K::Char(c), ctrl: false, alt: false, shift: false }, t);
+        if (t - 0.5).abs() < 1e-6 {
+            match view {
+                "palette" => {
+                    for c in "res".chars() {
+                        app.input(Input::Key { key: K::Char(c), ctrl: false, alt: false, shift: false }, t);
+                    }
+                }
+                "zoomed" => app.input(key(K::Enter, true), t),
+                "machine-focus" => app.focus_machine(1),
+                "btop" => {
+                    let f = app.sh.focus;
+                    app.sh.morph(f, app::tree::Kind::Btop, t);
+                }
+                "close-mid" => app.input(key(K::Char('d'), false), t),
+                "chart-zoom" => {
+                    if let Some(id) = app.active_chart {
+                        let v = &mut app.sh.pane_mut(id).chart.view;
+                        v.x0 = 300_000.0;
+                        v.x1 = 300_400.0;
+                    }
+                }
+                _ => {}
             }
         }
         if (t - 1.0).abs() < 1e-6 {
@@ -551,6 +575,14 @@ pub fn headless_shot(opts: &Opts) {
                     if let Some(r) = app.hit_rect(app::Hit::Card(id)) {
                         app.input(Input::Move([r.cx(), r.y + 60.0]), t);
                     }
+                }
+                ("split-mid", _) => app.input(key(K::Char('d'), false), t),
+                ("close-mid", _) => app.input(key(K::Char('w'), false), t),
+                ("stagger-mid", _) => app.input(key(K::Char('1'), false), t),
+                ("chart-hover", _) => {
+                    let id = app.active_chart.unwrap();
+                    let r = app.sh.pane(id).chart.plot;
+                    app.input(Input::Move([r.x + r.w * 0.62, r.cy()]), t);
                 }
                 _ => {}
             }
@@ -589,7 +621,7 @@ fn map_key(k: &Key) -> K {
         Key::Named(NamedKey::F12) => K::F12,
         Key::Named(NamedKey::Tab) => K::Tab,
         Key::Named(NamedKey::Space) => K::Char(' '),
-        Key::Character(s) => s.chars().next().map(|c| K::Char(c.to_ascii_lowercase())).unwrap_or(K::Other),
+        Key::Character(s) => s.chars().next().map(|c| K::Char(c)).unwrap_or(K::Other),
         _ => K::Other,
     }
 }

@@ -33,3 +33,17 @@ pub const M11: TStyle = TStyle::new(Font::Mono, 11.0).lh(14.0);
 pub const M12: TStyle = TStyle::new(Font::Mono, 12.0).lh(16.0);
 pub const M16: TStyle = TStyle::new(Font::Mono, 16.0).lh(20.0);
 pub const BIG: TStyle = TStyle::new(Font::SansMed, 28.0).lh(32.0);
+
+/// Kanagawa Dragon's 16 ANSI colours (terminal + btop).
+pub const ANSI: [Rgba; 16] = [
+    hex(0x0d0c0c), hex(0xc4746e), hex(0x8a9a7b), hex(0xc4b28a), hex(0x8ba4b0), hex(0xa292a3), hex(0x8ea4a2), hex(0xc8c093),
+    hex(0xa6a69c), hex(0xe46876), hex(0x87a987), hex(0xe6c384), hex(0x7fb4ca), hex(0x938aa9), hex(0x7aa89f), hex(0xc5c9c5),
+];
+/// The mockup's derived c3 (ansi 6): sparklines, ring, job gauges.
+pub const C3: Rgba = hex(0x8ea4a2);
+/// Chart arm colours (SPEC-v2: brighter than the mockup): control, the compared arm.
+pub const ARM_COL: [Rgba; 2] = [hex(0x7fb4ca), hex(0xe6c384)];
+pub const T125M: TStyle = TStyle::new(Font::SansMed, 12.5).lh(16.0);
+pub const T115: TStyle = TStyle::new(Font::Sans, 11.5).lh(15.0);
+pub const M15: TStyle = TStyle::new(Font::Mono, 15.0).lh(17.0);
+pub const M26: TStyle = TStyle::new(Font::Mono, 26.0).lh(28.0);
