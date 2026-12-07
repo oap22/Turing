@@ -27,3 +27,13 @@ models/
 # which never writes a lockfile. Anything here is a stray `uv lock`/`uv
 # sync` that nothing regenerates, so it would drift from pyproject.toml.
 uv.lock
+
+# Rust workspace (crates/)
+/target/
+crates/turing-ui/shim/
+crates/turing-ui/web/pkg/
+crates/turing-term/.deps/
+crates/turingd/web/node_modules/
+crates/turingd/web/dist/
+*.db-shm
+*.db-wal

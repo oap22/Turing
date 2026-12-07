@@ -1,0 +1,12 @@
+[env]
+# fontconfig is loaded at run time (Cthulhu has no libfontconfig1-dev).
+RUST_FONTCONFIG_DLOPEN = "1"
+# turing-term: build libghostty-vt from the official vt-1.0.2 release tarball,
+# offline, with the pinned Zig 0.17.0. crates/turing-term/scripts/build-vt.sh fills .deps/.
+GHOSTTY_SOURCE_DIR = { value = "crates/turing-term/.deps/libghostty-vt-1.0.2", relative = true }
+GHOSTTY_ZIG_SYSTEM_DIR = { value = "crates/turing-term/.deps/libghostty-vt-1.0.2-deps", relative = true }
+ZIG = { value = "crates/turing-term/.deps/zig", relative = true }
+LIBGHOSTTY_VT_SYS_CPU = "baseline"
+# Without this the sys crate builds Zig Debug whenever debuginfo is on, which
+# made vt_write ~1000x slower.
+LIBGHOSTTY_VT_SYS_OPTIMIZE = "ReleaseFast"

@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, height=device-height, initial-scale=1.0, user-scalable=0" />
+<title>Turing · GPUI (wasm)</title>
+<style>html,body{margin:0;height:100%;background:#0e0d0d;overflow:hidden}#msg{position:fixed;left:12px;bottom:10px;color:#838683;font:12px system-ui}</style>
+</head>
+<body>
+<div id="msg">loading GPUI wasm…</div>
+<script type="module">
+  import init from './pkg/turing-gpui.js';
+  const t0 = performance.now();
+  init().then(() => { document.getElementById('msg').remove(); console.log(`gpui wasm started in ${Math.round(performance.now()-t0)} ms`); })
+        .catch(e => { document.getElementById('msg').textContent = 'failed: ' + e; console.error(e); });
+</script>
+</body>
+</html>

@@ -1,0 +1,11 @@
+[package]
+name = "turing-term"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Turing terminal: libghostty-vt screen model, the pty daemon (turing-ptyd), wire protocol and predictive echo"
+
+[dependencies]
+# uzaaft/libghostty-rs master, which pins ghostty vt-1.0.2 (crates.io 0.2.2 lags the 1.0 ABI).
+libghostty-vt = { git = "https://github.com/uzaaft/libghostty-rs", rev = "89a9fb1ff115026ec3c0c52953f9fe8ba520b96c" }
+libc = "0.2"

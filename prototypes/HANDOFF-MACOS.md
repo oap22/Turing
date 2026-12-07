@@ -7,7 +7,7 @@ Turing v2 is a native app. Cthulhu (the RTX Spark box, on the tailnet) runs the 
 `turingd` daemon. The MacBook (nyarlathotep, Apple M4 Pro) runs the UI. Owen designed the whole
 UI in an HTML mockup. **Doing everything in the mockup matters most to him.**
 
-## Where things stand (8 Dec 2026, evening)
+## Where things stand (8 Dec 2026, evening; real build started, see below)
 - Repo: github.com/oap22/Turing, branch `main`. On the Mac:
   `git clone git@github.com:oap22/Turing.git`, then `git pull` to get later work.
 - Design: `docs/design/DESIGN.md` (Part H is the v2 plan). The mockup is
@@ -50,28 +50,45 @@ UI in an HTML mockup. **Doing everything in the mockup matters most to him.**
   - macOS: exactly the mockup (⌘1/⌘2 switch views, Ctrl+1..4 pick machines).
   - Windows, Linux and web: Ctrl+1/2 switch views, Alt+1..4 pick machines.
 
-## Good work for the Mac session now
-The prototype folders are still being edited by agents on Cthulhu. **Don't edit `prototypes/ui-*`
-until Owen has picked a stack**, or you'll get merge conflicts. Do this instead:
-1. Build each prototype natively on macOS (`cargo run --release` in each `prototypes/ui-*`).
-   Note what breaks. GPUI should just work, and the others should too, via winit/Metal and glow.
-   Put your notes in a new file, `prototypes/MACOS-NOTES.md`.
-2. Run each one's `--bench` on the Mac (see the RESULTS.md files). These will be the **first
-   numbers from a real window on a real display**; everything so far was measured offscreen or
-   throttled. Add a macOS table to `MACOS-NOTES.md`.
-3. Try each one by hand against `MOCKUP-CHECKLIST.md`, and note where the feel differs. Owen's
-   own impressions go in the same file.
-4. Plan the Mac → Cthulhu connection for the real build. **`turingd` listens only on 127.0.0.1**
-   with a 0600 token (`~/.local/state/turing/turingd.token` on Cthulhu). That is on purpose:
-   never expose an unauthenticated shell. The simplest safe path is an SSH tunnel over
-   Tailscale, which exposes nothing new. Decide this with Owen before building it.
+## The real build has started (8 Dec, decided by Owen)
+- **The split:** Cthulhu runs the server side: `turingd`, training, agent CLIs. The Mac is a
+  pure client, with no `turingd` of its own. Client work happens **on the Mac**.
+- **Who edits what, so sessions don't collide:**
+  - The Mac session owns `crates/turing-ui`.
+  - Cthulhu sessions own `crates/turingd`, `crates/turing-term` and the coming
+    `turing-core` crates.
+  - `prototypes/` is frozen; it is reference only now.
+- **Read first:** `docs/adr/0012-turing-v2-research-workspace.md`,
+  `docs/design/BUILD-PLAN.md`, `docs/design/CLIENT-API.md`.
 
-## GPUI was chosen (8 Dec); the Metal port is a Mac job
-Owen picked GPUI. The blur/transform spike works on GPUI's wgpu renderer. See
-`prototypes/gpui-spike/SPIKE.md`; the patches are in `prototypes/gpui-spike/patches/`,
-against Zed rev `344bcda`. Metal has only a skip stub. Porting the effect and backdrop passes
-to Metal (about 1–2 days) needs the Mac, so it belongs here. The plan is in
-`docs/design/BUILD-PLAN.md`.
+## Mac session: what to do, in order
+1. **Build and run.** `git pull`, then run `cargo run --release` at the repo root. That builds
+   `crates/turing-ui`, the GPUI app copied from the prototype. Write what breaks, and the first
+   real-window numbers (`--bench`), in `prototypes/MACOS-NOTES.md`.
+2. **Connect it to real data.** Replace the fake data (`src/gen_data.rs`, `src/data.rs`) with a
+   client of `turingd` at `http://cthulhu-wsl:7878`:
+   - `/api/snapshot` for Runs and Health;
+   - `/api/runs/<id>/series.bin` for Chart;
+   - `/ws` for live points.
+
+   That port is read-only and already reachable over the tailnet, with nothing new to open. Do
+   it pane by pane: Runs, then Chart, then Health. Keep `gen_data` behind `--demo`, so the
+   screenshot harness still works with no network.
+3. **Fix the audit's must-fixes while porting:**
+   - one Runs selection per Runs pane, not one global one;
+   - real IDs instead of strings;
+   - Batch at large size following the PANES.md rule.
+4. **The Metal port of the blur/transform spike:**
+   - The patches are in `prototypes/gpui-spike/patches/`, against Zed rev `344bcda`.
+   - On the Mac: clone Zed at that rev, apply the patches, and port the effect and backdrop
+     passes to Metal.
+   - Point Cargo at that checkout from **your user-level** `~/.cargo/config.toml`, with a
+     `[patch."https://github.com/zed-industries/zed"]` entry for `gpui`, `gpui_platform` and
+     `gpui_wgpu`. Don't commit a Mac path into the repo.
+   - Whether the fork goes on GitHub is Owen's call.
+5. **Terminal pane and the SSH tunnel.** These come after step 2. Check first whether
+   `ssh cthulhu-wsl true` works from the Mac. If it doesn't, ask Owen; don't set it up
+   yourself. Then follow CLIENT-API.md §2.
 
 ## Rules
 - Commit on `main`, with no branches or PRs (solo project). Push only when Owen says so;

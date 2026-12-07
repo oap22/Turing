@@ -20,7 +20,8 @@ carries over from the prototypes, and where Owen is needed.
   - **Risk:** rebasing onto newer Zed is medium-high work.
   - The Metal port is done and tested by the Mac session, early in step 4. The patches are in
     `prototypes/gpui-spike/patches/`, against Zed `344bcda`.
-- Write the design as ADR 0012, including the GPUI choice (Appendix B, move 2).
+- Write the design as ADR 0012, including the GPUI choice (Appendix B, move 2). **Done:**
+  `docs/adr/0012-turing-v2-research-workspace.md`.
 
 ## Step 1: workspace (checkpoint 0.1, finishing it)
 The Appendix B layout, in one Cargo workspace:
@@ -31,6 +32,16 @@ The Appendix B layout, in one Cargo workspace:
 
 The dormant fleet stack and Tauri move to `legacy/` in one commit. Check: a clean build from a
 fresh clone with one command, on Cthulhu and on the Mac.
+
+**Started 8 Dec.** The root `Cargo.toml` has three crates so far:
+- `crates/turingd`: Run Viewer `ec94611`, renamed. Config at `~/.config/turing/turingd.toml`
+  (falls back to the old runviewer one); state in `~/.local/state/turing`.
+- `crates/turing-ui`: copied from `prototypes/ui-gpui`.
+- `crates/turing-term`: the library plus the pty daemon, renamed `turing-ptyd` so it doesn't
+  clash with `turingd`. The wgpu test pane stays in `prototypes/term`.
+
+`cargo run --release` at the root starts the app. Still to do: the `legacy/` move, and
+`turing-core`, `turing-stats`, `turing-adapters` and `turing-cli` (they come with step 3).
 
 ## Step 2: the rest of phase 0, in parallel (each is its own small spike)
 - 0.4 op-log replica on real data;
@@ -46,8 +57,9 @@ turingd-served sync).
 service with ntfy → 1.4 CLI and the `turing` skill. Every UI control later becomes an action
 (the D2 test), so the UI never pokes state directly.
 
-**Mac link:** decided here with Owen. Proposed: an SSH tunnel over Tailscale to `turingd` on
-127.0.0.1, with the token. Nothing new is exposed.
+**Mac link (decided 8 Dec):** the Mac is a pure client of Cthulhu. Read-only data comes from
+`turingd` on the tailnet (port 7878, as the Run Viewer does today). The terminal and all writes
+go through an SSH tunnel to 127.0.0.1 with the token. See `docs/design/CLIENT-API.md`.
 
 ## Step 4: the client (phase 4), reusing the prototype
 Order:
@@ -95,8 +107,9 @@ These need Owen:
 - Cthulhu builds and tests everything headless, and runs `turingd`.
 
 ## Open questions for Owen
-1. Is this order right? It puts data before pixels: phase 1 before most of phase 4, so panes
+1. ~~Is this order right?~~ **Yes (Owen, 8 Dec)**, with client work starting on the Mac
+   right away against the real data `turingd` already serves. It puts data before pixels: phase 1 before most of phase 4, so panes
    come to life on real data and are never rebuilt around fake data.
 2. Remote files (0.8): take the recommendation?
-3. Should the Mac run its own small `turingd` (local runs, files), or be a pure client of
-   Cthulhu at first?
+3. ~~Should the Mac run its own `turingd`?~~ **No (Owen, 8 Dec):** `turingd` runs on Cthulhu,
+   and the Mac is a pure client. Client work happens on the Mac from now on.

@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Run Viewer</title>
+  <link id="rv-favicon" rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='8' cy='8' r='6' fill='%235FD39A'/></svg>" />
+  <link rel="preload" href="/fonts/recursive-sans.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="preload" href="/fonts/recursive-mono.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="preload" href="/fonts/dejavu-sans.woff2" as="font" type="font/woff2" crossorigin />
+  <script>
+    // Rule 16: connect WebSocket immediately before JS bundle finishes loading
+    (function(){
+      try {
+        var t = localStorage.getItem('rv_theme');
+        if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t;
+      } catch (_) {}
+      try {
+        var proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+        var ws = new WebSocket(proto + '//' + location.host + '/ws');
+        window.__EARLY_WS__ = ws;
+        window.__EARLY_WS_Q__ = [];
+        ws.onmessage = function(e){ window.__EARLY_WS_Q__.push(e.data); };
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body>
+  <script id="__BOOT__" type="application/json">__BOOT_SNAPSHOT__</script>
+  <div id="app"></div>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>
