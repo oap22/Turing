@@ -14,6 +14,10 @@ be measured. They are useful for CPU cost, memory and size, but not for feel. St
 On the Windows desktop, double-click **`C:\Users\oap17\TuringPrototypes\bench-all.cmd`**.
 It runs GPUI, custom wgpu and egui three times each in real windows, then prints one table
 (median of 3) and saves it in `results-<time>\table.txt`. Don't touch the mouse while it runs.
+I test-ran it from WSL at 02:08: wgpu and egui wrote all 6 results and the table printed. GPUI timed out,
+because it won't open a window when WSL starts it; a double-click is fine. Tonight's numbers from that
+run are throttled and not used here. To re-make the table from a results folder:
+`powershell -File bench-all.ps1 -SummarizeOnly <folder>`.
 
 ## 2. Start each prototype
 
