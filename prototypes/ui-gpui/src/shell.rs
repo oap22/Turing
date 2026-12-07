@@ -533,7 +533,8 @@ impl Shell {
                 let lay = {
                     let b = &self.board;
                     let mut ys = vec![];
-                    let mut yy = b.oy + board::HEAD;
+                    let k = board::COLS.iter().position(|q| *q == col).unwrap_or(0);
+                    let mut yy = b.oy + board::HEAD - b.cy[k];
                     for c in b.cards.iter().filter(|c| c.col == col && c.id != id && b.shown(c)) {
                         let h = board::card_height(b.lines(c.id), c.gate.is_some(), c.col);
                         ys.push(yy + h / 2.0);

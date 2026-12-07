@@ -26,6 +26,17 @@ impl Shell {
         let mut root = div().size_full().relative().overflow_hidden().on_scroll_wheel(cx.listener(|s, ev: &gpui::ScrollWheelEvent, _, cx| {
             let d = ev.delta.pixel_delta(px(18.));
             let (dx, dy) = (f32::from(d.x), f32::from(d.y));
+            // vertical: scroll the column under the pointer; sideways (or a column that fits, when
+            // narrow): page the narrow board
+            if dy.abs() >= dx.abs() {
+                let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
+                if let Some(k) = s.board.col_at(x, y).and_then(|c| board::COLS.iter().position(|q| *q == c)) {
+                    if s.board.scroll_col(k, -dy) {
+                        cx.notify();
+                        return;
+                    }
+                }
+            }
             let v = if dx.abs() > dy.abs() { -dx } else { -dy };
             if s.board.wheel_by(v, Instant::now()) {
                 cx.notify();
@@ -122,7 +133,18 @@ impl Shell {
             items.push((z, self.card_el(&card, lines, r, vis.opacity * enter.clamp(0.0, 1.0), vis.lift, true, cx)));
         }
         items.sort_by_key(|(z, _)| *z);
-        root = root.children(items.into_iter().map(|(_, e)| e));
+        // cards live in a lane under the column headers, so a scrolled column clips there
+        const LANE: f32 = board::HEAD - 6.0;
+        root = root.child(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .top(px(LANE))
+                .bottom_0()
+                .overflow_hidden()
+                .child(div().absolute().left_0().top(px(-LANE)).size_full().children(items.into_iter().map(|(_, e)| e))),
+        );
         // the lifted card follows the pointer (scale 1.02 faked by size; rotate 1.2° is not possible on a div)
         if let Some(d) = drag {
             if let Some(card) = self.board.cards.iter().find(|c| c.id == d.id).cloned() {

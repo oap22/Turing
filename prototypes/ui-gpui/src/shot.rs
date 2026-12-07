@@ -336,6 +336,11 @@ fn v3_scene(s: &mut Shell, v: &str, old: Instant, window: &mut gpui::Window, cx:
         }
     }
     for w in &words {
+        if let Some(k) = w.strip_prefix("needsy=").and_then(|k| k.parse::<f32>().ok()) {
+            // BRD-03: the Needs column scrolled down by k px
+            s.board.h = s.viewport.1 - 46. - 10.;
+            s.board.scroll_col(1, k);
+        }
         if *w == "ghost" {
             // RCN-01: mid reconnect demo (fully faded in)
             s.ghost = Some((old, None));

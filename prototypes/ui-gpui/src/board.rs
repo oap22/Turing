@@ -313,6 +313,8 @@ pub struct Board {
     pub sx: f32,
     pub sx_anim: crate::motion::Anim,
     pub wheel: f32,
+    /// BRD-03: each column scrolls on its own (px)
+    pub cy: [f32; 4],
     pub hovered: Option<&'static str>,
     /// board area in window coordinates (set every frame)
     pub ox: f32,
@@ -344,6 +346,7 @@ impl Board {
             sx: 0.0,
             sx_anim: crate::motion::Anim::new(0.0),
             wheel: 0.0,
+            cy: [0.0; 4],
             hovered: None,
             ox: 98.0,
             oy: 46.0,
@@ -383,7 +386,10 @@ impl Board {
 
     /// Target rects for every shown card in the current order, plus the drag placeholder.
     pub fn layout_full(&self) -> (Vec<(usize, Rect)>, Option<Rect>) {
-        let mut y = [self.oy + HEAD; 4];
+        let mut y = [0.0; 4];
+        for k in 0..4 {
+            y[k] = self.oy + HEAD - self.cy[k];
+        }
         let mut n = [0usize; 4];
         let mut out = Vec::with_capacity(self.cards.len());
         let mut ph = None;
@@ -504,6 +510,19 @@ pub fn rand01(seed: &mut u64) -> f32 {
 }
 
 impl Board {
+    /// BRD-03: scroll column `k` by `d` px; false when it fits (nothing to scroll).
+    pub fn scroll_col(&mut self, k: usize, d: f32) -> bool {
+        let col = COLS[k];
+        let hs: Vec<f32> = self.cards.iter().filter(|c| c.col == col && self.shown(c)).map(|c| card_height(self.lines(c.id), c.gate.is_some(), c.col)).collect();
+        let content = hs.iter().sum::<f32>() + GAP * hs.len().saturating_sub(1) as f32;
+        let max = (content - (self.h - HEAD) + 10.0).max(0.0);
+        if max <= 0.0 {
+            self.cy[k] = 0.0;
+            return false;
+        }
+        self.cy[k] = (self.cy[k] + d).clamp(0.0, max);
+        true
+    }
     /// NAR-01: wheel or trackpad moves one column at a time (mandatory snap to a column start).
     pub fn wheel_by(&mut self, d: f32, now: std::time::Instant) -> bool {
         if !self.narrow {
