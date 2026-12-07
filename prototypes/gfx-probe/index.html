@@ -1,0 +1,17 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Graphics probe</title>
+<style>body{background:#0e0d0d;color:#c5c9c5;font:16px system-ui;padding:16px}b.ok{color:#8a9a7b}b.bad{color:#c4746e}pre{white-space:pre-wrap}</style>
+<h2>Which browser graphics work here?</h2><pre id=o>running…</pre>
+<script>
+const out=[];const line=(k,ok,d='')=>out.push(`<b class=${ok?'ok':'bad'}>${ok?'YES':'NO '}</b> ${k} ${d}`);
+function gl(kind){const c=document.createElement('canvas');try{const g=c.getContext(kind);if(!g)return[false,'getContext returned null'];
+ const e=g.getExtension('WEBGL_debug_renderer_info');return[true,e?g.getParameter(e.UNMASKED_RENDERER_WEBGL):g.getParameter(g.RENDERER)]}catch(x){return[false,String(x)]}}
+(async()=>{
+ out.push('Browser: '+navigator.userAgent);out.push('Secure context (https or localhost): '+isSecureContext);
+ if(!navigator.gpu)line('WebGPU',false,'navigator.gpu missing (needs a secure context in most browsers)');
+ else{try{const a=await navigator.gpu.requestAdapter();line('WebGPU',!!a,a?(a.info?.vendor+' '+a.info?.architecture):'no adapter')}catch(x){line('WebGPU',false,String(x))}}
+ let[r,d]=gl('webgl2');line('WebGL2',r,d);[r,d]=gl('webgl');line('WebGL1',r,d);
+ document.getElementById('o').innerHTML=out.join('\n');
+ fetch('report',{method:'POST',body:out.join('\n').replace(/<[^>]+>/g,'')}).catch(()=>{});
+})();
+</script>
