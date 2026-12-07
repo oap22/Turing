@@ -1,44 +1,75 @@
-# Hand-off: a native macOS client for Turing (start here on the MacBook)
+# Hand-off: Turing on the MacBook (start here)
 
-Paste this file's path, or the file itself, into a new Claude Code session on the Mac.
+Give this file to a new Claude Code session on the Mac: "Read `prototypes/HANDOFF-MACOS.md` and start."
 
 ## Goal
-Build a native macOS app on Owen's MacBook that connects to Cthulhu (the RTX Spark box) over the
-tailnet. It is the client half of Turing v2. Cthulhu runs the work and `turingd`. The Mac shows the UI.
+Turing v2 is a native app. Cthulhu (the RTX Spark box, on the tailnet) runs the work and the
+`turingd` daemon. The MacBook (nyarlathotep, Apple M4 Pro) runs the UI. Owen designed the whole
+UI in an HTML mockup. **Doing everything in the mockup matters most to him.**
 
-## Where things stand (8 Dec 2026)
-- Repo: github.com/oap22/Turing, branch `main` (pushed 8 Dec 2026). On the Mac: `git clone git@github.com:oap22/Turing.git`.
-  The repo is public, so only push when Owen says so.
-- Read first: `docs/design/DESIGN.md` (Part H), `prototypes/TRY-ME.md`, `PROGRESS.md`, `prototypes/SPEC.md`.
-- Three UI prototypes of the same slice (Health pane, 10M-point chart, board, palette, F12 perf overlay):
-  `prototypes/ui-gpui`, `prototypes/ui-wgpu`, `prototypes/ui-egui`. Each has a `RESULTS.md`.
-- Current recommendation: **GPUI** (Zed's UI framework). macOS is GPUI's home platform (Metal), so
-  the Mac is likely its best case. **Nothing has been measured on a Mac yet.**
-- Terminal: `prototypes/term`. `turingd` owns the shell on Cthulhu. The client uses libghostty-vt
-  with predictive echo. Echo on: 2–4 ms median typing even with 100 ms of added delay.
-- Remote files: `prototypes/remote-files/NOTE.md`. Recommends a turingd-served sync with local copies.
-- Owen still has to pick: the UI stack, and the remote-files option (checkpoint 0.8).
+## Where things stand (8 Dec 2026, evening)
+- Repo: github.com/oap22/Turing, branch `main`. On the Mac:
+  `git clone git@github.com:oap22/Turing.git`, then `git pull` to get later work.
+- Design: `docs/design/DESIGN.md` (Part H is the v2 plan). The mockup is
+  `docs/design/mockups/shell.html`; open it in a browser. It is the spec.
+- Three prototypes of the same app, one per UI stack, to choose the stack:
+  - `prototypes/ui-gpui`: GPUI, Zed's framework. macOS (Metal) is its home platform.
+  - `prototypes/ui-wgpu`: a hand-made UI on wgpu.
+  - `prototypes/ui-egui`: egui/eframe.
+- The acceptance lists the prototypes are built against:
+  - `prototypes/MOCKUP-CHECKLIST.md`: 265 items covering every feature of the mockup.
+  - `prototypes/PANES.md`: where each pane may open, and how it fills small, normal and
+    large sizes. Accepted. Owen decided that Chart, Batch and State follow the Runs selection.
+  - Specs: `prototypes/SPEC.md` (v1), `prototypes/SPEC-v2.md` (Panes view, session view).
+- Progress per stack:
 
-## Things that block a Mac client today
-1. **`turingd` only listens on 127.0.0.1** with a 0600 token file
-   (`~/.local/state/turing/turingd.token`). That was on purpose: an earlier attempt to bind a shell
-   to 0.0.0.0 was refused. A Mac needs a safe way in. Options: an SSH tunnel over Tailscale
-   (simplest, nothing new exposed), or `tailscale serve` plus the token. Decide with Owen, and never
-   expose an unauthenticated shell.
-2. **Browser builds don't render in Owen's Mac Chrome.** A probe (`prototypes/gfx-probe`,
-   http://cthulhu-wsl:8790/) showed WebGPU, WebGL2 and WebGL1 all missing in Chrome 158 on macOS.
-   That points to Chrome's hardware acceleration being off (check `chrome://gpu`). Plain http also
-   hides WebGPU. Owen turned acceleration on and WebGL2 now works; WebGPU still needs https.
-3. Browser builds now work in Mac Chrome once graphics acceleration was on (WebGL2 via ANGLE Metal,
-   Apple M4 Pro).
+  | Stack | State on 8 Dec |
+  |---|---|
+  | wgpu | Finished. Checklist 233 Done, 31 Partial, 1 Can't; PANES 25 Done, 5 Partial |
+  | egui | Still being built on Cthulhu |
+  | GPUI | Still being built on Cthulhu |
 
-## Suggested first steps on the Mac
-1. Get the repo. Build `prototypes/ui-gpui` for macOS (`cargo run --release`). Note any Mac-specific fixes.
-2. Run its `--bench` (see `SPEC.md`) and add a macOS column to the table in `TRY-ME.md`.
-3. Build the terminal client for macOS and connect it to `turingd` through an SSH tunnel.
-4. Then decide the app shell: one GPUI app with the Run Viewer, Board and terminal panes.
+  Each writes `CHECKLIST-STATUS.md` and a `RESULTS.md` v3 section, with screenshots in
+  `results/v3/`.
+- **Next decision (Owen's):** once all three finish, Cthulhu's session audits them against the
+  checklist and writes a comparison. Owen then **picks one stack**. After that comes the real
+  build, with all the functionality on real data:
+  - Health and btop from the real machines;
+  - Runs, Chart, Batch and State from the real world-models runs;
+  - a real terminal and the agent CLIs through `turingd`;
+  - the Agents board from the real loop;
+  - checkpoint 0.1's `crates/` workspace.
+- Try them now in the browser: http://cthulhu-wsl:8093 (GPUI), :8781 (wgpu), :8782 (egui).
+  Open them in Chrome with graphics acceleration on; Safari also works. Plain http means
+  WebGPU is off, but WebGL2 works. `prototypes/TRY-ME.md` has the keys and what to try.
+- Terminal: `prototypes/term`. libghostty-vt plus `turingd` with predictive echo. Typing shows up
+  in 2–4 ms (median) even with 100 ms of added delay. Reconnect passed 3 of 3.
+- Remote files: `prototypes/remote-files/NOTE.md` recommends a turingd-served sync with local
+  copies. Owen hasn't decided yet (checkpoint 0.8).
+- Keys decided:
+  - macOS: exactly the mockup (⌘1/⌘2 switch views, Ctrl+1..4 pick machines).
+  - Windows, Linux and web: Ctrl+1/2 switch views, Alt+1..4 pick machines.
 
-## Rules carried over
-Commit on `main`, no branches or PRs (solo project). Never push without Owen's OK. Plain short
-sentences for Owen; say "unknown" instead of guessing. Cthulhu-side rules (no reboot, no
-network/Tailscale changes, long jobs in tmux) are in `~/.claude/CLAUDE.md` on Cthulhu.
+## Good work for the Mac session now
+The prototype folders are still being edited by agents on Cthulhu. **Don't edit `prototypes/ui-*`
+until Owen has picked a stack**, or you'll get merge conflicts. Do this instead:
+1. Build each prototype natively on macOS (`cargo run --release` in each `prototypes/ui-*`).
+   Note what breaks. GPUI should just work, and the others should too, via winit/Metal and glow.
+   Put your notes in a new file, `prototypes/MACOS-NOTES.md`.
+2. Run each one's `--bench` on the Mac (see the RESULTS.md files). These will be the **first
+   numbers from a real window on a real display**; everything so far was measured offscreen or
+   throttled. Add a macOS table to `MACOS-NOTES.md`.
+3. Try each one by hand against `MOCKUP-CHECKLIST.md`, and note where the feel differs. Owen's
+   own impressions go in the same file.
+4. Plan the Mac → Cthulhu connection for the real build. **`turingd` listens only on 127.0.0.1**
+   with a 0600 token (`~/.local/state/turing/turingd.token` on Cthulhu). That is on purpose:
+   never expose an unauthenticated shell. The simplest safe path is an SSH tunnel over
+   Tailscale, which exposes nothing new. Decide this with Owen before building it.
+
+## Rules
+- Commit on `main`, with no branches or PRs (solo project). Push only when Owen says so;
+  the repo is public.
+- Pull before you start, and often: Cthulhu's sessions commit to the same `main`.
+- Owen is a student. Use plain short sentences, and say "unknown" instead of guessing.
+- Cthulhu's own rules (no reboot, no network or Tailscale changes, long jobs in tmux) are in
+  `~/.claude/CLAUDE.md` on Cthulhu. They apply to anything you run there over SSH.
