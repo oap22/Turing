@@ -97,7 +97,7 @@ pub fn run(series: Arc<Series>, out: PathBuf, view: &str, w: f32, h: f32) {
                     s.panes.busy_until = Instant::now();
                     reset_grows(s);
                 }
-                _ => {}
+                _ => v3_scene(s, &v, old, window, cx),
             }
             cx.notify();
             window.refresh();
@@ -150,7 +150,7 @@ pub fn run(series: Arc<Series>, out: PathBuf, view: &str, w: f32, h: f32) {
                         s.chart.hover = Some((id, f32::from(b.size.width) * 0.62));
                     }
                 }
-                _ => {}
+                _ => v3_stage2(s, &v, window, cx),
             }
             cx.notify();
             window.refresh();
@@ -312,3 +312,30 @@ pub fn bench_headless(series: Arc<Series>, out: PathBuf, w: f32, h: f32, scale: 
 pub fn shot_settings() -> crate::settings::Settings {
     crate::settings::Settings { onboarded: true, appearance: "dark".into(), ..Default::default() }
 }
+
+/// v3 shot scenes, stage 1 (set state, animations settled).
+fn v3_scene(s: &mut Shell, v: &str, old: Instant, window: &mut gpui::Window, cx: &mut gpui::Context<Shell>) {
+    let _ = cx;
+    let words: Vec<&str> = v.split('+').collect();
+    for w in &words {
+        if let Some(m) = w.strip_prefix("light") {
+            let _ = m;
+            s.settings.appearance = "light".into();
+            s.apply_all(false, window);
+        }
+        if let Some(th) = w.strip_prefix("theme=") {
+            s.settings.dark_theme = th.replace('_', " ");
+            s.apply_all(false, window);
+        }
+    }
+    let v = words[0];
+    if let Some(page) = v.strip_prefix("settings-") {
+        let page: &'static str = Box::leak(page.to_string().into_boxed_str());
+        s.open_settings(Some(page));
+        if let Some(sh) = &mut s.sheet {
+            sh.opened = old;
+        }
+    }
+}
+/// v3 shot scenes, stage 2 (needs last frame's bounds).
+fn v3_stage2(_s: &mut Shell, _v: &str, _window: &mut gpui::Window, _cx: &mut gpui::Context<Shell>) {}

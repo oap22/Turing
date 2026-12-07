@@ -101,7 +101,7 @@ use crate::data::AGENTS;
 use crate::motion::{T_FAST, T_FLOAT, ease, progress};
 use crate::palette::{Act, Picker};
 use gpui::{
-    AnyElement, BoxShadow, Context, Div, FontWeight, MouseButton, SharedString, StyledText, img, linear_color_stop, linear_gradient, point,
+    AnyElement, BoxShadow, Context, Div, FontWeight, MouseButton, SharedString, StyledText, div, img, linear_color_stop, linear_gradient, point,
     prelude::*, px,
 };
 
@@ -367,14 +367,15 @@ end)";
         let txt = |s: &str| -> AnyElement { div().child(s.to_string()).into_any_element() };
         let group = |title: AnyElement, act: Option<AnyElement>, body: Div| {
             div()
+                .min_w(px(0.))
                 .flex()
                 .flex_col()
                 .gap(px(10.))
                 .child(div().flex().items_center().gap(px(8.)).text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(title).child(div().flex_1()).children(act))
                 .child(body)
         };
-        let boxd = || div().rounded(px(14.)).bg(ca(FG, 0.04)).border_1().border_color(c(LINE)).overflow_hidden().flex().flex_col();
-        let mut v = div().flex().flex_col().gap(px(22.));
+        let boxd = || div().min_w(px(0.)).rounded(px(14.)).bg(ca(FG, 0.04)).border_1().border_color(c(LINE)).overflow_hidden().flex().flex_col();
+        let mut v = div().w_full().min_w(px(0.)).flex().flex_col().gap(px(22.));
         match page {
             "general" => {
                 let style = self.settings.icon_style.clone();
@@ -544,9 +545,11 @@ end)";
                             .child(
                                 div()
                                     .relative()
+                                    .w_full()
+                                    .overflow_hidden()
                                     .border_b_1()
                                     .border_color(c(LINE))
-                                    .child(div().id(SharedString::from(format!("tscroll-{mi}"))).overflow_x_scroll().track_scroll(handle).child(scroller))
+                                    .child(div().id(SharedString::from(format!("tscroll-{mi}"))).w_full().overflow_x_scroll().track_scroll(handle).child(scroller))
                                     .child(fade(true))
                                     .child(fade(false)),
                             )
@@ -832,11 +835,12 @@ end)";
         let body = div()
             .id("sbody")
             .flex_1()
+            .min_w(px(0.))
             .h_full()
             .overflow_y_scroll()
             .track_scroll(&sh.scroll)
             .child(div().h(px(56.)).px(px(24.)).flex().items_center().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).child(title))
-            .child(div().px(px(24.)).pb(px(28.)).child(self.render_page(page, now, cx)));
+            .child(div().w_full().px(px(24.)).pb(px(28.)).child(self.render_page(page, now, cx)));
         Some(
             div()
                 .id("sheet")
