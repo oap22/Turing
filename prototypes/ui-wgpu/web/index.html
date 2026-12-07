@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Turing · wgpu prototype</title>
+<style>
+html,body{margin:0;height:100%;background:#0e0d0d;overflow:hidden;overscroll-behavior:none}
+canvas{display:block;width:100vw;height:100vh;height:100dvh;touch-action:none;outline:none}
+#msg{position:fixed;left:12px;bottom:10px;color:#838683;font:12px system-ui;pointer-events:none}
+</style>
+</head>
+<body>
+<div id="msg">loading…</div>
+<script type="module">
+import init from './ui_wgpu.js';
+const t0 = performance.now();
+init().then(() => {
+  document.getElementById('msg').remove();
+  window.__LOAD_MS = performance.now() - t0;
+}).catch(e => {
+  if (String(e).includes('Using exceptions for control flow')) { document.getElementById('msg')?.remove(); return; }
+  document.getElementById('msg').textContent = 'failed: ' + e;
+  console.error(e);
+});
+</script>
+</body>
+</html>

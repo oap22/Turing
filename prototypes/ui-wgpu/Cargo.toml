@@ -1,0 +1,52 @@
+[package]
+name = "ui-wgpu"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "ui-wgpu"
+path = "src/main.rs"
+
+[dependencies]
+wgpu = { version = "30", default-features = false, features = ["wgsl", "gles", "vulkan", "dx12", "webgpu", "webgl", "std"] }
+winit = "0.30.13"
+glyphon = "0.12"
+bytemuck = { version = "1", features = ["derive"] }
+log = "0.4"
+web-time = "1.1"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+pollster = "0.4"
+png = "0.18"
+env_logger = "0.11"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlCanvasElement", "Performance", "console", "Location"] }
+console_error_panic_hook = "0.1"
+js-sys = "0.3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = true
+
+[profile.release.package."*"]
+opt-level = 3
+
+# WASM: smaller code, keep the target_features section wasm-bindgen wants
+[profile.wasm-release]
+inherits = "release"
+opt-level = "s"
+strip = false
+debug = false
+lto = "fat"
+codegen-units = 1
+
+[profile.wasm-release.package."*"]
+opt-level = "s"

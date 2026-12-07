@@ -1,0 +1,183 @@
+# ui-wgpu: the slice on a hand-made wgpu UI
+
+The "full control" option: no UI framework. winit for the window and input, wgpu for the GPU,
+glyphon (cosmic-text + an atlas) for text, and everything else written here: SDF shape shader,
+draw list, layering, sprites, layout, hit testing, springs, widgets.
+
+Status (7 Dec 2026, night): **works** natively (Linux, Windows-on-Arm .exe) and in the
+browser (WASM, WebGPU with WebGL2 fallback). All of the slice in SPEC.md is in.
+**But no window could be tested by a person tonight**: the WSLg compositor crash-loops
+(see "What failed"), and Owen's Windows session is disconnected. The look was checked with
+offscreen screenshots (same renderer, real GPU) and one small real window on Windows.
+
+## How to start
+
+| What | Command |
+|---|---|
+| WSLg window | `prototypes/ui-wgpu/run.sh` (sets `WGPU_BACKEND=gl` = Mesa d3d12 = real GPU) |
+| Windows | double-click `C:\Users\oap17\TuringPrototypes\ui-wgpu\run-windows.cmd` (or `ui-wgpu.exe`) |
+| Windows bench | double-click `bench-windows.cmd` there (writes `bench-windows.json` and `bench-windows-novsync.json`) |
+| Phone / browser | already running in tmux `ui-wgpu-serve`: open `http://cthulhu:8781/` (Tailscale) or `http://<ip>:8781/`. Restart: `prototypes/ui-wgpu/serve.sh` (builds) or `serve.sh --no-build` |
+| Web bench | `http://cthulhu:8781/?bench` (result in console and `window.__BENCH`); `?gl=1` forces WebGL2 |
+| Bench (window) | `run.sh --bench out.json` (add `--no-vsync` for the uncapped run) |
+| Bench (no window) | `run.sh --headless --bench out.json` (see below) |
+| Screenshot | `run.sh --screenshot out.png [--shot panes\|agents\|approve\|delete\|palette\|hover\|perf]`; add `--headless` to render offscreen without a compositor |
+| Backend | `--backend dx12\|gl\|vulkan` (Windows default: DX12, then GL, then Vulkan) |
+
+Keys: Ctrl+1 / Ctrl+2 views, Ctrl+K palette, F12 perf overlay, Ctrl+Alt+arrows move pane focus,
+Ctrl+Z undo delete. Chart: drag to pan, wheel zooms about the cursor, double-click resets.
+Touch (phone): one finger drags (chart pan, board scroll, taps), two fingers pinch-zoom the chart.
+Under 900 px wide the layout stacks (phone).
+
+## What was built
+
+- **Toolkit (`src/gfx/`)**
+  - `shaders.wgsl`: one instanced SDF pipeline draws rounded rects (fill + inner border),
+    soft shadows, ring arcs with round caps, and anti-aliased line segments. Plus a triangle
+    pipeline (area fills under sparklines) and a sprite pipeline.
+  - `paint.rs`: immediate-mode draw list with 4 layers (base, lifted cards, ghosts/notices,
+    overlays), clip rects (scissor), group opacity, translate, auto-batching of runs of the
+    same pipeline. **Sprites**: a card can be drawn into its own offscreen texture and
+    composited with rotation, scale and alpha. That is how the approve card tilts and the
+    deleted card falls with spin while its text turns with it (glyphon can't rotate text).
+  - `render.rs`: wgpu pipelines, buffer growth, per-target uniforms, one glyphon
+    TextRenderer per layer, sprite textures pooled.
+  - `text.rs`: cosmic-text shaping with a cache keyed by (string, font, size, width), so
+    unchanged text is not re-shaped each frame. Inter Regular/Medium and JetBrains Mono are
+    embedded.
+  - `anim.rs`: the mockup's spring (`spring(.88)`, same maths, sampled the same way),
+    CSS cubic-bezier, tweens that retarget from their current value (never jump).
+- **Slice (`src/app/`)**: top bar with animated segmented thumb, machine bar, panes view
+  (Health with 10 Hz random-walk data, ring, 3 rows with 120-sample sparklines and meters,
+  top jobs, footer; a Runs pane; the chart pane), Agents board (4 columns as in
+  `03-board.png`), palette, notices with Undo, F12 overlay (frame last/p50/p99 over 2 s, FPS,
+  input-to-frame last/p50, backend, adapter, RSS, and a 2 s frame-time graph), bench script.
+- **10M-point chart**: data is a `Vec<f32>` (40 MB) plus a min/max LOD pyramid with fan-out 8
+  (10 MB), built in ~140 ms at start. Each frame, every pixel column asks the pyramid for the
+  exact min/max of its index range (whole buckets in the middle, finer levels at the edges),
+  so the cost is ~1 000 columns × a few dozen bucket reads whatever the zoom. Columns are drawn
+  as AA vertical segments joined where ranges don't overlap. Under 1 point per pixel it draws
+  the real polyline (and dots when very zoomed in). The y range follows the visible data with
+  smoothing. CPU cost of building the whole frame (all widgets + chart): about **0.2–0.5 ms**.
+  I chose a CPU pyramid over GPU compute decimation because WebGL2 has no compute shaders and
+  the CPU part is already well under 1 ms.
+- **Motion**: focus fade 120 ms; palette 100 ms fade + 4 px rise; approve: button morphs to
+  "✓ Approved" (green), 340 ms later the card lifts (scale 1.04, ±1.5° tilt, shadow) and
+  glides to the top of Working along the mockup's keyframes (624 ms spring), height morphs as
+  the gate row goes, other cards slide (480 ms spring, retargetable). Delete: × replaces the
+  age on hover; card bounces up 24 px then falls with gravity easing, random tilt and drift,
+  fades in the last 30 %; at 24 % of the fall the gap closes; Undo (5 s notice, Ctrl+Z) drops
+  it back in from 48 px above.
+
+## Numbers
+
+All taken while other prototypes were building (noisy). 1440×900, scale 1.
+
+### Benches that ran tonight (no desktop session was available, so these are offscreen)
+
+`--headless --bench`: the same script and the same input path (`App::input`), but frames
+render into an offscreen texture and "present" = submit + wait for the GPU, paced by a
+simulated 60 Hz vsync (sleep to the next 16.67 ms tick). `frame_ms` = update → GPU done
+(no vsync wait). `interval_ms` and `input_to_frame_ms` use the simulated vsync time. These
+exclude compositor and scan-out (unknown, not measured). **Rerun with a real window in the
+morning** (`bench-windows.cmd`, or `run.sh --bench` once WSLg works).
+
+| Run | frame p50 / p99 (pan) | frame p50 / p99 (all) | interval p50 / p99 (pan) | input→frame p50 / p99 (n) | idle RSS |
+|---|---|---|---|---|---|
+| Windows DX12, offscreen, 60 Hz sim | 2.87 / 23.9 ms | 2.91 / 31.7 ms | 16.68 / 33.7 ms | 25.5 / 60.0 ms (1282) | 239 MB |
+| Windows DX12, offscreen, no vsync | 1.77 / 12.7 ms | 1.57 / 16.5 ms | 1.77 / 12.7 ms (360 fps) | 5.1 / 28.3 ms | 239 MB |
+| WSL GL→d3d12 (real GPU), offscreen, 60 Hz sim | 6.98 / 19.5 ms | 6.80 / 35.5 ms | 16.66 / 33.1 ms | 24.8 / 61.5 ms (1285) | 220 MB |
+| WSL GL→d3d12, offscreen, no vsync | 5.74 / 13.96 ms | 5.80 / 14.2 ms | 5.75 ms (191 fps) | 9.2 / 26.2 ms | 243 MB |
+
+Where a frame's time goes (mean, from the headless run): Windows DX12 build 0.2–0.5 ms,
+text prepare + encode 0.4–1.1 ms, submit 0.1–0.7 ms, GPU wait ~2.2 ms. WSL GL: build 0.4,
+prepare+encode 0.7, submit 1.6–2.6, GPU wait 2.2–3.9 ms (the GL→D3D12 translation is the
+cost). The UI's own CPU work is ~1 ms per frame on either.
+
+JSON files: `results/*.json`.
+
+### Windowed, tonight (not meaningful)
+
+Windows, real window, GL fallback (DX12 swapchain creation fails in a disconnected session,
+0x887A0022), 1000×700 (the disconnected session caps windows at 1024×768; at 1440×900 the GL
+swapchain hung): frame p50 4.6 ms, but intervals ~110–540 ms and input-to-frame 0.5–2.8 s,
+because the disconnected session presents about every 113 ms. Ignore; rerun in the morning.
+
+### Browser (headless Chromium, SwiftShader = CPU rendering)
+
+| | frame p50 / p99 (pan) | interval p50 (pan) | input→frame p50 |
+|---|---|---|---|
+| WebGPU (Dawn on SwiftShader) | 2.6 / 17.8 ms (CPU submit only) | 132 ms | 72 ms |
+| WebGL2 (ANGLE SwiftShader) | 2.6–3.1 / 10–21 ms | 90–104 ms | 50–60 ms |
+
+Intervals are bound by CPU rasterising 1440×900 in SwiftShader, not by the app. WebGPU runs
+(frames are produced; `window.__FRAMES` counts them) but headless screenshots of the WebGPU
+canvas came out blank white; WebGL2 screenshots look identical to native. Page load to first
+frame: ~0.6 s (WebGPU), ~1.1 s (WebGL2) from localhost. Not measured on a real phone.
+
+### Build and size
+
+| | |
+|---|---|
+| Clean release build, native aarch64 Linux | **116 s** wall, `-j 6`, while 2 other builds ran (`cargo clean` + `cargo build --release`, thin LTO) |
+| Incremental rebuild after touching one app file | 25 s (thin LTO dominates) |
+| Linux binary (stripped, GL + Vulkan backends) | 12.5 MB |
+| Windows aarch64 .exe (stripped, DX12 + GL + Vulkan) | 10.3 MB |
+| WASM | **yes**: `ui_wgpu_bg.wasm` 5.5 MB (2.0 MB gzip; includes 1.1 MB of fonts and the WebGL2 path of wgpu-core + naga) + 145 KB JS glue |
+| Idle RSS | 220–243 MB (offscreen runs). Of that ~50 MB is the 10M points + pyramid, the rest is mostly the GPU driver stack. Windowed idle RSS unknown (no window tonight). |
+
+### Lines of code I had to write
+
+| Part | Lines |
+|---|---|
+| Toolkit: `src/gfx/` (renderer 410, draw list 400, shaders 205, text 165, motion 135) | **1 313** |
+| Vector icons (`app/icons.rs`, would come from a toolkit or an icon font) | 106 |
+| Platform glue `src/lib.rs` (winit loop, GPU init + backend fallback, input mapping, screenshot, headless bench, WASM entry) | 878 (≈350 of it is bench/screenshot harness) |
+| The slice: `app/` (board 564, shell/input 696, panes 360, palette 201, chart data 165, theme 35) | ~2 020 |
+| Bench + perf overlay (`app/bench.rs`, `app/perf.rs`) | 360 |
+
+What a framework would have given for free and I wrote: layout (all by hand, absolute
+coordinates and a few flex-like computations; I skipped taffy, it wasn't needed for this slice),
+hit testing and hover, clipping, opacity groups, text caching, retargetable animation, the
+render-to-texture "lift" for tilted cards. Not written at all (real gaps for a real app):
+text input editing (the palette only appends/backspaces), IME, accessibility, focus/tab
+order, scroll containers with momentum, a general layout engine, clipboard, DPI changes
+mid-run are handled only roughly.
+
+## Look vs the reference
+
+`docs/*.png` are in-app screenshots (`--headless --screenshot`, read back from the GPU):
+`panes.png`, `agents.png`, `approve.png` (mid-flight, compare `reference/04`), `delete.png`
+(mid-fall), `palette.png`, `hover.png`, `phone.png` (390×844 stacked layout),
+`windows-dx12-approve.png` (same frame on the real GPU through DX12, pixel-identical in
+look), `windows-window-gl.png` (real window on Windows).
+The panes view and board match the mockup closely (colours from SPEC, Inter/JetBrains Mono,
+12 px radii, hairlines, chips, sparklines with area fill, blue Approve buttons). Differences:
+the palette has no backdrop blur (the mockup blurs behind it; doable with one extra
+blur pass, not done), the ring is drawn in the focus colour as SPEC says (mockup is grey-green),
+icons are simpler line drawings, and the panes view shows one machine (cthulhu) as SPEC asks.
+
+## What failed / unknown
+
+- **WSLg windows never opened tonight.** Weston in WSLg segfaults every ~105 s (5 000+
+  crashes in `/mnt/wslg/stderr.log`; not caused by this app). Connecting gets "connection
+  reset" or hangs in winit's Wayland setup; X11 :0 (Xwayland) is down with it. The native
+  code path was verified instead through the Windows window and the offscreen renderer
+  (`--headless`, which uses EGL surfaceless; add `GALLIUM_DRIVER=d3d12` to get the real
+  GPU instead of llvmpipe). Once in a while that d3d12 headless run hung; llvmpipe never did.
+- **Windows windowed perf: unknown** until Owen runs `bench-windows.cmd` while logged in.
+  The exe tries DX12, then GL, then Vulkan (one at a time; probing all at once could hang).
+- Native frames are now drawn from `about_to_wait`, not `RedrawRequested`, because Windows
+  sends no WM_PAINT to a window in a disconnected session.
+- WebGPU headless screenshots are blank (frames do run); real-phone behaviour unknown.
+  WebGPU adapter name is hidden by the browser (shows empty).
+- Text in a tilted/scaled card is resampled from its sprite texture, so it is slightly soft
+  while moving (sharp again when it lands).
+- The perf overlay forces continuous redraw while it is open (so FPS is meaningful); with it
+  closed the app redraws only on input, animation, or the 10 Hz data tick.
+
+## Files
+
+`run.sh`, `serve.sh`, `windows/run-windows.cmd`, `windows/bench-windows.cmd`, `web/index.html`,
+`src/gfx/*` (toolkit), `src/app/*` (slice), `src/lib.rs` (platform glue), `docs/*.png`,
+`results/*.json`.
