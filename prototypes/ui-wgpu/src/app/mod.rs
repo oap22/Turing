@@ -288,6 +288,10 @@ impl App {
     pub fn load_prefs(&mut self) {
         self.prefs = prefs::Prefs::new(false);
         self.apply_all(false);
+        if !self.prefs.flag("onboarded") {
+            self.start_onb();
+            self.onb.t.snap(1.0);
+        }
         if self.prefs.is("startView", "agents") {
             self.view = ViewKind::Agents;
             self.prev_view = ViewKind::Agents;
@@ -707,7 +711,7 @@ impl App {
             Some(Hit::StateAnswer(yes)) => self.answer_ask(yes),
             Some(Hit::QlBox) => {}
             Some(Hit::Search) => self.open_palette(),
-            Some(Hit::Gear) => self.toggle_perf(),
+            Some(Hit::Gear) => self.open_settings(),
             Some(Hit::ChartPlot(id)) => {
                 self.sh.set_focus(id, now);
                 self.active_chart = Some(id);
@@ -825,7 +829,7 @@ impl App {
 
     fn on_wheel(&mut self, p: [f32; 2], dy: f32) {
         self.mouse = p;
-        if self.palette.open || self.menu.is_some() || self.onb.shown || self.settings_wheel(p, dy) {
+        if self.onb_wheel(p, dy) || self.palette.open || self.menu.is_some() || self.settings_wheel(p, dy) {
             return;
         }
         if self.view == ViewKind::Agents {
@@ -1084,6 +1088,10 @@ impl App {
         let [w, h] = self.size;
         self.narrow = w < 900.0;
         p.rect(Rect::new(0.0, 0.0, w, h), 0.0, BG());
+        // onboarding hides the app (ONB-01): opacity 1-k (scale and blur not done)
+        let hid = self.app_hidden();
+        p.save();
+        p.opacity = 1.0 - hid;
         let mbar_w = if self.narrow { 0.0 } else { 88.0 };
         if !self.narrow {
             self.draw_machine_bar(p, h);
@@ -1129,6 +1137,10 @@ impl App {
         p.restore();
         self.draw_expander(p);
         self.draw_ql(p);
+        p.restore();
+        if hid > 0.999 {
+            self.hits.clear();
+        }
         self.draw_notices(p);
         self.draw_onb(p);
         self.draw_settings(p);
