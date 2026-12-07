@@ -1,6 +1,6 @@
 # Panes: what each one is, where it can live, and how it fills any size
 
-**Status: draft for Owen to review.** The mockup defines the panes at one size. Owen saw
+**Status: accepted 8 Dec 2026.** Owen chose "follow Runs" for linking. Quick look and the size details use the proposals below until he says otherwise. The mockup defines the panes at one size. Owen saw
 Batch zoomed to full screen: a thin strip of dots in the middle of a huge empty pane. This
 file adds what the mockup leaves out: how every pane uses the space it gets, and where each
 pane is allowed. It extends `MOCKUP-CHECKLIST.md` (PAN, HLT, RUN, CHT, BTP, TRM, STA, BAT) and
@@ -134,9 +134,8 @@ They reflow by cells. The font size comes from Settings, not from the pane size.
 - **S:** the prompt line still fits, wrapping if needed.
 - **L:** nothing extra; just more lines.
 
-## 5. Questions for Owen
-1. **Panes view linking:** should Chart, Batch and State follow the nearest Runs pane, as
-   proposed, or always be pinned to one run?
+## 5. Decisions and open questions
+1. **Panes view linking:** decided, they follow the nearest Runs pane (Owen, 8 Dec).
 2. **Quick look:** should it show the focused run pane (proposed), or always the Chart?
 3. Are the size classes and the extra detail at L right, especially Batch and Runs? Anything
    you want added or kept out?

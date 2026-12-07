@@ -111,6 +111,9 @@ pub struct Shell {
     pub onb: Option<crate::onboarding::Onb>,
     /// terminal cursor must jump (first render, theme or setting change)
     pub cursor_jump: bool,
+    /// settings toggles' knob animations, and "centre the theme scrollers" after opening
+    pub toggles: HashMap<String, Instant>,
+    pub center_themes: bool,
     /// the shared chart step (CHT-08), in data x units
     pub step_t: Option<f64>,
     pub metrics: SharedMetrics,
@@ -225,6 +228,8 @@ impl Shell {
             sheet: None,
             onb: None,
             cursor_jump: true,
+            toggles: HashMap::new(),
+            center_themes: false,
             step_t: None,
             metrics,
             adapter,
@@ -726,10 +731,12 @@ impl Render for Shell {
             .children(self.render_session(now, cx))
             .children(self.render_expander(now, cx))
             .children(self.render_quick_look(now, window, cx))
-            .children(self.render_menu(now, &mut animating, cx))
             .children(self.render_notices(now, &mut animating, cx))
-            .children(self.render_tip(now, &mut animating))
+            .children(self.render_onboarding(now, &mut animating, window, cx))
+            .children(self.render_settings(now, &mut animating, cx))
             .children(self.render_palette(now, &mut animating, cx))
+            .children(self.render_menu(now, &mut animating, cx))
+            .children(self.render_tip(now, &mut animating))
             .children(self.render_overlay());
 
         self.metrics.borrow_mut().frame_anim(animating);
@@ -851,7 +858,7 @@ impl Shell {
                     .child(icon(Icon::Search, 14., c(MUTE)))
                     .child(div().font_family(MONO).text_size(px(11.)).opacity(0.65).child(if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl K" })),
             )
-            .child(
+            .child(self.tipped(
                 div()
                     .id("gear")
                     .size(px(30.))
@@ -859,9 +866,22 @@ impl Shell {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .hover(|s| s.bg(ca(FG, 0.08)))
+                    .text_color(c(MUTE))
+                    .hover(|s| s.bg(ca(FG, 0.08)).text_color(c(FG)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|s, _, _, cx| {
+                            s.input();
+                            s.open_settings(None);
+                            cx.notify();
+                        }),
+                    )
                     .child(icon(Icon::Gear, 16., c(MUTE))),
-            )
+                "gear",
+                "Settings",
+                Some(crate::palette::keys("⌘,")),
+                cx,
+            ))
     }
 
     /// Item tops inside the bar (padding 4): All at 0; a separator; machines 66 px apart.

@@ -34,6 +34,8 @@ pub enum Act {
     AddMachineWith(String, String, Icon, bool, Icon),
     SetIcon(usize, Icon),
     ConfigOpen,
+    LuaEdit,
+    LuaCopy,
     Delete(&'static str),
     SplitKind(Kind),
     SetSectionMachine(usize, usize),
@@ -579,6 +581,10 @@ impl Shell {
         let now = Instant::now();
         let in_panes = self.panes_live();
         match a {
+            Act::Picker(Picker::AddMachine) if self.sheet.is_some() => {
+                self.close_settings();
+                self.open_palette(Picker::AddMachine, "");
+            }
             Act::Picker(p) => self.open_palette(p, ""),
             Act::NewPane(d) => self.open_palette(Picker::NewPane(d), ""),
             Act::NewPaneKind(d, k) => {
@@ -621,6 +627,11 @@ impl Shell {
             Act::AddMachineWith(n, sub, _sug, gpu, ic) => self.add_machine(&n, &sub, ic, gpu, cx),
             Act::SetIcon(k, ic) => self.set_machine_icon(k, ic, cx),
             Act::ConfigOpen => self.open_settings(Some("config")),
+            Act::LuaEdit => self.notice_api(Some(Icon::List), "Would open init.lua in $EDITOR".into(), Some("client.config.open".into()), None, cx),
+            Act::LuaCopy => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(self.lua_text()));
+                self.notice_api(None, "Copied init.lua".into(), None, None, cx);
+            }
             Act::Delete(id) => {
                 self.leave_session_quiet_if();
                 self.set_view(ViewKind::Agents);

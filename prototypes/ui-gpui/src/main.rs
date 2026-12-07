@@ -2,6 +2,7 @@
 #![cfg_attr(target_family = "wasm", no_main)]
 //! Turing v2 UI slice in GPUI (Zed's UI framework). See RESULTS.md.
 
+mod appicon;
 mod bench;
 mod board;
 mod btop;

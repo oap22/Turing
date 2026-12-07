@@ -22,3 +22,9 @@ impl Shell {
         cx.notify();
     }
 }
+
+impl Shell {
+    pub fn render_onboarding(&mut self, _now: Instant, _animating: &mut bool, _window: &mut Window, _cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        None
+    }
+}
