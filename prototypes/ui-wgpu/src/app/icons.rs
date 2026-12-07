@@ -133,11 +133,8 @@ pub fn maxi(p: &mut Painter, x: f32, y: f32, s: f32, c: Rgba) {
 }
 /// Machine icon by index (0 server, 1 cloud, 2 laptop).
 pub fn machine(p: &mut Painter, icon: u8, x: f32, y: f32, s: f32, c: Rgba) {
-    match icon {
-        0 => server(p, x, y, s, c),
-        1 => cloud(p, x, y, s, c),
-        _ => laptop(p, x, y, s, c),
-    }
+    let name = super::svgicon::MICONS.get(icon as usize).map(|m| m.0).unwrap_or("server");
+    super::svgicon::icon(p, name, x, y, s, c);
 }
 /// Activity line (lucide "activity"), the Overview tab and State pane.
 pub fn pulse(p: &mut Painter, x: f32, y: f32, s: f32, c: Rgba) {

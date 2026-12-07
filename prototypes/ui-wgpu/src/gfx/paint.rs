@@ -257,6 +257,19 @@ impl Painter {
             xform: [0.0, 1.0, 0.0, 0.0],
         });
     }
+    /// Rounded rect filled with a linear gradient from `c0` to `c1` along `dir` (in units of
+    /// the half size: [0, 1] is top to bottom, [0.5, 0.5] is top-left to bottom-right).
+    pub fn rect_grad(&mut self, r: Rect, radius: f32, c0: Rgba, c1: Rgba, dir: [f32; 2]) {
+        self.push_shape(ShapeInst {
+            center: [r.cx(), r.cy()],
+            half: [r.w * 0.5, r.h * 0.5],
+            color: c0,
+            bcolor: c1,
+            params: [radius, 0.0, 0.0, K_RRECT],
+            extra: [dir[0], dir[1], 0.0, 1.0],
+            xform: [0.0, 1.0, 0.0, 0.0],
+        });
+    }
     /// Filled rounded rect with an inner border (like CSS inset 0 0 0 Npx).
     pub fn rect_border(&mut self, r: Rect, radius: f32, fill: Rgba, bw: f32, bcolor: Rgba) {
         self.push_shape(ShapeInst {

@@ -98,7 +98,11 @@ fn fs_shape(i: ShapeOut) -> @location(0) vec4<f32> {
         if (outer <= 0.0) { discard; }
         let bw = i.params.y;
         var col = i.color;
-        if (bw > 0.0) {
+        if (i.extra.w > 0.5) {
+            // linear gradient color -> bcolor along extra.xy (in half-size units)
+            let g = clamp(dot(p / max(i.half, vec2<f32>(1.0, 1.0)), i.extra.xy) * 0.5 + 0.5, 0.0, 1.0);
+            col = mix(i.color, i.bcolor, g);
+        } else if (bw > 0.0) {
             let inner = cov(d + bw);
             col = mix(i.bcolor, i.color, inner);
         }

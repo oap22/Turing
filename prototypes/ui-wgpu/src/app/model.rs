@@ -115,7 +115,7 @@ impl World {
             },
             Mach {
                 name: "rosie",
-                icon: 1,
+                icon: 4,
                 sub: "Slurm · 8 nodes",
                 m: [mk("GPUs busy", 27.0, "/32", 32.0), mk("Queue", 4.0, "jobs", 12.0), mk("Memory", 58.0, "%", 100.0), mk("Disk", 71.0, "%", 100.0)],
                 procs: vec![pr("tok-unigram-s2", "node03 · 2 GPUs", 92.0), pr("tok-unigram-s3", "node05 · 2 GPUs", 88.0), pr("hf-eval", "node01 · another user", 64.0)],
@@ -127,7 +127,7 @@ impl World {
             },
             Mach {
                 name: "nyarlathotep",
-                icon: 2,
+                icon: 3,
                 sub: "MacBook · no GPU",
                 m: [mk("CPU", 22.0, "%", 100.0), mk("Memory", 14.0, "GB", 36.0), mk("Battery", 84.0, "%", 100.0), mk("Temp", 44.0, "°C", 100.0)],
                 procs: vec![pr("ghostty", "Terminal", 3.0), pr("turing", "Turing client", 1.0)],

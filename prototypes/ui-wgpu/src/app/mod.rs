@@ -14,7 +14,10 @@ pub mod session;
 pub mod term;
 pub mod theme;
 pub mod themes_data;
+pub mod icon_data;
+pub mod svgicon;
 pub mod tree;
+pub mod widgets;
 
 use crate::gfx::anim::{ease, Tween};
 use crate::gfx::paint::{Painter, Rect};
