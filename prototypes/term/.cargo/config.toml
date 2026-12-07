@@ -1,0 +1,13 @@
+# Build libghostty-vt from the official vt-1.0.2 release tarball, offline,
+# with the pinned Zig 0.17.0. scripts/build-vt.sh fills .deps/.
+[env]
+GHOSTTY_SOURCE_DIR = { value = ".deps/libghostty-vt-1.0.2", relative = true }
+GHOSTTY_ZIG_SYSTEM_DIR = { value = ".deps/libghostty-vt-1.0.2-deps", relative = true }
+ZIG = { value = ".deps/zig", relative = true }
+LIBGHOSTTY_VT_SYS_CPU = "baseline"
+# Without this the sys crate builds Zig Debug whenever debuginfo is on
+# (cargo sets DEBUG=true for build scripts), which made vt_write ~1000x slower.
+LIBGHOSTTY_VT_SYS_OPTIMIZE = "ReleaseFast"
+
+[build]
+jobs = 6
