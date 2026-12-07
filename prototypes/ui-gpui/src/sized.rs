@@ -355,6 +355,18 @@ impl Shell {
                 );
             for (i, d) in s.d.iter().enumerate() {
                 let on = hover == Some((a, i));
+                let d = {
+                    let now = web_time::Instant::now();
+                    let mut m = self.bdots.borrow_mut();
+                    let an = m.entry((0, a, i)).or_insert_with(|| crate::motion::Anim::new(*d));
+                    if an.target() != *d {
+                        an.to(*d, now, crate::motion::T_SPLIT, crate::motion::Ease::Spring);
+                    }
+                    if an.active(now) {
+                        self.sz_anim.set(true);
+                    }
+                    &an.get(now)
+                };
                 let key = format!("bdot-{a}-{i}");
                 tr = tr.child(
                     div()
