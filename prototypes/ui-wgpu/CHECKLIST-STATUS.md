@@ -1,0 +1,309 @@
+# ui-wgpu v3: checklist status
+
+One line per item of `prototypes/MOCKUP-CHECKLIST.md`, then `prototypes/PANES.md`.
+Done = built and exercised (unit test driving the real App, a headless screenshot in `results/v3/`, or both).
+Partial = built in part; the note says what is missing. Faked = looks right but is not real. Can't = the stack cannot do it.
+
+- GEN-01 · **Partial** · Inter (bundled) at 13px, not the OS system font; Inter is in the mockup's font stack. All shots.
+- GEN-02 · **Done** · JetBrains Mono for numbers and terminals; tabular figures come from the mono font. pane-* shots.
+- GEN-03 · **Done** · 8/12/14/16 radii on chips, panes, palette, settings. pal, settings-* shots.
+- GEN-04 · **Partial** · Not built: no generic press-scale. The painter has no per-widget transform, so each button would need its own pressed state.
+- GEN-05 · **Done** · Mockup IP path table drawn by our SVG path renderer (svgicon.rs), 1.5 stroke, round caps. Every shot.
+- GEN-06 · **Done** · Actions run in on_down (pointerdown); card open and drag drop use pointer-up as in the mockup. Board and key tests.
+- GEN-07 · **Done** · prefs.rs saves every change (native config file, web localStorage turing-mock-4). Settings test controls_write_prefs; bench/shots use ephemeral prefs.
+- GEN-08 · **Done** · Full-window canvas, nothing scrolls the page. Wall layer is the BG fill.
+- GEN-09 · **Done** · N/A to a canvas app; layout code clamps widths so children shrink. narrow-* shots.
+- GEN-10 · **Partial** · Z order maps to 8 draw layers (expander/ql 2, notices 3, onboarding 4, settings 5, palette+menu 6, tooltip 7). Ring/lifted card/ghost share lower layers; text of one layer draws over shapes of the same layer.
+- GEN-11 · **Done** · Skipped as the checklist says (unused in the mockup).
+- TOK-01 · **Done** · theme::derive from one Ghostty theme. settings-themes / -light shots.
+- TOK-02 · **Done** · Dark derivation ported 1:1 from derive().
+- TOK-03 · **Done** · Light derivation ported; settings-themes-light, onb-2 light checked by eye.
+- TOK-04 · **Done** · ensure()/contrast() ported (WCAG luminance, 5 % steps).
+- TOK-05 · **Done** · All roles with their contrast targets in derive().
+- TOK-06 · **Done** · WAIT colour on badge, Approve buttons, ask box, needs sparklines. agents, pane-state-m shots.
+- TOK-07 · **Done** · No CSS vars in a GPU app; the same tokens are functions (BG(), H8()...), plus timings in tree::dur.
+- TOK-08 · **Done** · Top-jobs bars use C3 (intended colour). panes shot.
+- TOK-09 · **Done** · Defaults Kanagawa Dragon / Lotus; unknown name falls back to index 1.
+- TOK-10 · **Done** · System/Light/Dark; native follows winit ThemeChanged live with crossfade. Web: system value read once at start (no matchMedia listener).
+- TOK-11 · **Done** · Theme blend over 200 ms every frame, skipped when motion Off. Seen in settings test runs.
+- TOK-12 · **Partial** · No preview override field (unused in the mockup UI).
+- TOK-13 · **Done** · 90 themes, 61 dark / 29 light (themes_data.rs).
+- TOK-14 · **Partial** · Glass material: the pref is stored and selectable, but panes stay solid. No backdrop blur of app content (would need a scene copy + blur pass per frame).
+- TOK-15 · **Done** · Status colours/dots/verdict colours. pane-batch-m, panes shots.
+- MOT-01 · **Done** · All BASE durations in tree::dur.
+- MOT-02 · **Done** · Natural spring / Snappy bezier / Off linear via set_ease_mode, durations x1/x0.7/x0 through the scaled animation clock.
+- MOT-03 · **Done** · Slow motion x5 from palette and Settings (animation clock runs at 1/5).
+- MOT-04 · **Done** · Spring z=.88 w=10 as a function (anim.rs).
+- MOT-05 · **Done** · Board FLIP/delete/incoming use the same ease() as everything else.
+- MOT-06 · **Partial** · Global clock jump under Off ends every animation at once; board has explicit Off paths (test delete_with_motion_off). Session open/close, ring and cursor not separately checked under Off.
+- MOT-07 · **Partial** · No OS reduce-motion query (winit has none); the user picks Off in Settings.
+- MOT-08 · **Done** · Tweens retarget from the current value; ring, chart cursor and terminal cursor are exponential followers.
+- ONB-01 · **Partial** · Shown on first run (prefs onboarded=false), app fades out. App scale .985 and blur 6px not done (fade only).
+- ONB-02 · **Done** · Dots animate width/opacity. onb-* shots.
+- ONB-03 · **Done** · Top-right Skip finishes. onb shots.
+- ONB-04 · **Partial** · Max 760 and height morph done; content is not clipped during the morph (sprites ignore clip).
+- ONB-05 · **Done** · Enter stagger with real blur via sprite + blur shader. onb-2-mid shot.
+- ONB-06 · **Done** · Exit stagger (OUT, i x 22 ms). onb-2-mid.
+- ONB-07 · **Done** · Floating 120 px icon (dynamic dark/light), copy, CTA. onb-1.
+- ONB-08 · **Done** · Appearance segment + theme scroller, live apply. onb-2, onb-2-light, onb-2-pick.
+- ONB-09 · **Done** · Three machine cards with segments, footer. onb-3.
+- ONB-10 · **Done** · Spinners then drawn checks in sequence, replay after Off. onb-3, onb-3-done.
+- ONB-11 · **Done** · Seeded QR (seed 11, 25x25), finder squares, aurora icon. onb-4.
+- ONB-12 · **Done** · Install sequence per agent CLI. onb-5, onb-5-done.
+- ONB-13 · **Done** · Back/primary/Skip and CTA labels. onb shots.
+- ONB-14 · **Done** · Enter next, Esc back, other keys blocked (onb_key runs first in on_key).
+- ONB-15 · **Partial** · Finish fade + save done (onb-finish-mid); replay from palette. App un-hide is opacity only (no scale/blur).
+- ONB-16 · **Done** · App layer, ring included, is hidden while onboarding is up.
+- TOP-01 · **Done** · 46px bar, segment, crumb, reconnect pill, palette button, gear. panes shot.
+- TOP-02 · **Done** · h6 track r9, 26px buttons. panes shot.
+- TOP-03 · **Done** · Thumb slides over fast 160.
+- TOP-04 · **Done** · Wait-blue pill with bg text, hidden at 0; count drops at once (board test approve_delete_undo).
+- TOP-05 · **Done** · Agents stays lit in session. session-overview shot.
+- TOP-06 · **Done** · Agents in session = animated close; Panes = quiet switch.
+- TOP-07 · **Partial** · Crumb shows in session (v2.1); its slide-in is the session crossfade, not its own 160 ms fade.
+- TOP-08 · **Done** · Search icon + Ctrl K / ⌘K mono at 65 %, hover h8. Opens root palette (key test).
+- TOP-09 · **Done** · 30x30 gear, hover h8, tooltip 'Settings Ctrl+,'; opens settings (key test).
+- MBR-01 · **Done** · All, separator, machines with icon/name/metric/dot, + at the end. panes, mbar-top shots.
+- MBR-02 · **Done** · Left/right/top/bottom/off from pref mbar. mbar-top, mbar-right shots.
+- MBR-03 · **Done** · Content insets per position, eased over split 160.
+- MBR-04 · **Done** · Selection fill slides x/y/w/h over fast 160.
+- MBR-05 · **Done** · Mute/fg text, mono 10.5 metric.
+- MBR-06 · **Done** · First metric, updates every second (world.tick).
+- MBR-07 · **Done** · Tooltips 'All machines', '<name> · <sub> · <rtt>' + key hint (Alt+N here, ⌃N on macOS), 'Add a machine'. tooltip-mbar shot.
+- MBR-08 · **Done** · Sections hide/show with flex+opacity, board filter, focus moves; keys Alt+1..9 / ⌃1..9 (key tests).
+- MBR-09 · **Done** · Creates [Health, btop] section growing in.
+- MBR-10 · **Done** · Quiet close of the session (set_view Panes).
+- MBR-11 · **Done** · + opens machine menu with Add machine…. menu-mbar shot.
+- MBR-12 · **Done** · Bar fades out in the session view (view 220).
+- MBR-13 · **Done** · Palette 'Move Machine Bar…' picker and Settings › Interface.
+- MBR-14 · **Done** · Layout is recomputed every frame, so resize re-places it.
+- SEC-01 · **Done** · 10 px gaps, grows 1.15/1/0.9. panes shot.
+- SEC-02 · **Done** · Initial trees with Runs 1.25.
+- SEC-03 · **Done** · Chip with dot halo, chevron, mono metric each second.
+- SEC-04 · **Done** · Hover + (Add pane) and × (Close section) with tooltips (pane agent tests).
+- SEC-05 · **Done** · Close section shrink/fade; last-section notice (unit test).
+- SEC-06 · **Done** · Chip menu: machines, Add machine…, Change icon…. menu-chip shot.
+- SEC-07 · **Done** · Fade to 25 %, swap after fast, terminals reboot, notice.
+- SEC-08 · **Done** · Dashed add-section column, menu, new section grows in.
+- SEC-09 · **Done** · Split tree (tree.rs).
+- SEC-10 · **Done** · 8 px dividers, hover handle; cursor col/row-resize (lib.rs set_cursor).
+- SEC-11 · **Done** · Live drag, 12..88 % clamp, transitions off while dragging.
+- SEC-12 · **Done** · No area padding.
+- PAN-01 · **Done** · pane shots.
+- PAN-02 · **Done** · pane shots.
+- PAN-03 · **Done** · Titles incl. agent name and live chart title. term-agent shot.
+- PAN-04 · **Done** · Kind icons from the mockup table.
+- PAN-05 · **Done** · Hover tools with tooltips.
+- PAN-06 · **Done** · Pointerdown focuses.
+- PAN-07 · **Done** · 1.5 px focus ring overlay following the pane rect.
+- PAN-08 · **Done** · Glide/Draw/Fade/Instant from pref focus. ring-draw shot.
+- PAN-09 · **Partial** · Jumps on view/tab change; fade-out when hidden only partly done.
+- PAN-10 · **Done** · Inactive .5/.7/1 and 70/30 fill.
+- PAN-11 · **Done** · Split grow-in from flex .0001 (v2, key test).
+- PAN-12 · **Done** · Mod+D Chart, Mod+Shift+D Terminal, tool split Runs/Chart/Terminal, with PANES.md fallback.
+- PAN-13 · **Done** · Close animation + notice with Undo (key test, notices shot).
+- PAN-14 · **Done** · Last pane notice.
+- PAN-15 · **Done** · Undo stack within 60 s (key test).
+- PAN-16 · **Done** · Zoom from old rect, others fade. pane-*-l shots.
+- PAN-17 · **Done** · Unzoom back, Esc order.
+- PAN-18 · **Done** · Directional focus scoring.
+- PAN-19 · **Done** · Health ⇄ btop morph; `btop` command morphs.
+- PAN-20 · **Done** · Stagger on session open (and on entering Panes, per SPEC-v2).
+- PAN-21 · **Done** · Empty states centred mute.
+- HLT-01 · **Done** · pane-health-m.
+- HLT-02 · **Done** · pane-health-m.
+- HLT-03 · **Done** · lvl colour rule.
+- HLT-04 · **Done** · Top jobs with C3 bars.
+- HLT-05 · **Done** · Footer.
+- HLT-06 · **Partial** · Under 360 px the PANES.md S layout replaces the mockup's 330 px compact mode.
+- HLT-07 · **Done** · Description texts from MACH.
+- HLT-08 · **Done** · 1 s drift.
+- RUN-01 · **Done** · pane-runs-m.
+- RUN-02 · **Done** · pane-runs-m.
+- RUN-03 · **Done** · Data per machine.
+- RUN-04 · **Done** · Empty state.
+- RUN-05 · **Done** · Row click drives arm/seed.
+- RUN-06 · **Done** · carry4x grows every 700 ms.
+- CHT-01 · **Done** · Margins, nothing below 60x60.
+- CHT-02 · **Done** · SPEC-v2 colours, bands, glow.
+- CHT-03 · **Done** · Y range eases.
+- CHT-04 · **Done** · Grid and labels.
+- CHT-05 · **Done** · End labels flip.
+- CHT-06 · **Done** · Crosshair dots.
+- CHT-07 · **Done** · Readout with real minus.
+- CHT-08 · **Done** · Shared step, exp follow.
+- CHT-09 · **Partial** · , . < > wired to chart_scrub when focus is not a terminal; not exercised by a test or shot.
+- CHT-10 · **Done** · Live growth.
+- CHT-11 · **Done** · Pan, wheel zoom, double-click reset, 15M points (v2).
+- BTP-01 · **Done** · pane-btop-l.
+- BTP-02 · **Done** · cpu box and side column.
+- BTP-03 · **Done** · mem box.
+- BTP-04 · **Done** · net box scrolls.
+- BTP-05 · **Done** · proc box.
+- BTP-06 · **Done** · meter colours.
+- TRM-01 · **Done** · term shots.
+- TRM-02 · **Done** · prompt colours.
+- TRM-03 · **Done** · boot lines.
+- TRM-04 · **Done** · Typing to the focused visible terminal; Mod keys first.
+- TRM-05 · **Done** · clear, ls, btop, agent ids, not found (unit tests).
+- TRM-06 · **Done** · Agent mode (term-agent shot).
+- TRM-07 · **Partial** · Glyphs ✻ ◧ are missing from the bundled fonts, so Claude Code shows * and opencode □ (π, >_, ▲ fine).
+- TRM-08 · **Done** · Ctrl+Alt+C (⌃⌘C on macOS) opens the default agent beside the pane with notice (key test).
+- TRM-09 · **Done** · Open Agent… picker (palette test).
+- TRM-10 · **Done** · Change Default Agent… and Settings › Agents.
+- TRM-11 · **Done** · Machine switch reboots terminals.
+- CUR-01 · **Done** · Block cursor, hollow when unfocused.
+- CUR-02 · **Done** · Smooth / trail / off from pref tcursor.
+- CUR-03 · **Done** · Lead/tail followers.
+- CUR-04 · **Done** · Trail tau 95 ms. cursor-trail shot.
+- CUR-05 · **Done** · Jumps on first render and after theme/setting changes (term_jump).
+- CUR-06 · **Done** · Hollow overlay when unfocused.
+- CUR-07 · **Partial** · Text/col-resize/row-resize/pointer set via winit set_cursor; seen only through mouse_cursor() mapping, not watched on screen.
+- CUR-08 · **Done** · Nothing on the board is selectable (canvas).
+- STA-01 · **Done** · pane-state-m.
+- STA-02 · **Done** · Sub-line.
+- STA-03 · **Done** · Ask box.
+- STA-04 · **Done** · Answer buttons + notice.
+- BAT-01 · **Done** · Axis (now data-driven per PANES.md).
+- BAT-02 · **Done** · Tracks, MDE line, CI, dots, mean tick.
+- BAT-03 · **Done** · Verdicts from stats().
+- BAT-04 · **Done** · Caption.
+- BAT-05 · **Done** · Dots animate.
+- BRD-01 · **Done** · agents shot.
+- BRD-02 · **Done** · Headers with counts.
+- BRD-03 · **Partial** · Hover ring and shadow, but no 140 ms transition and the shadow draws under later cards.
+- BRD-04 · **Partial** · Card fade-in plays only on the first board render.
+- BRD-05 · **Done** · Status icons, dots stepping, agent chip, × on hover with tooltip.
+- BRD-06 · **Done** · 2-line clamp.
+- BRD-07 · **Done** · Spark colours, live mem spark.
+- BRD-08 · **Done** · Footer.
+- BRD-09 · **Done** · Gate box.
+- BRD-10 · **Done** · Unread dot clears on open.
+- BRD-11 · **Done** · Compact settled cards.
+- BRD-12 · **Done** · Approve/Deny flow (test).
+- BRD-13 · **Done** · Badge drops at once (test).
+- BRD-14 · **Partial** · FLIP with arcing card is coded; seen only in still frames.
+- BRD-15 · **Done** · Drag with placeholder, lift, column highlight (test + board-drag shot).
+- BRD-16 · **Done** · Drop glide, off-board return (test).
+- BRD-17 · **Done** · Settle notice with Undo Ctrl+Z/⌘Z, bound to the key (test).
+- BRD-18 · **Done** · Click opens session (test).
+- BRD-19 · **Done** · Ghost bounce and fall (delete shot).
+- BRD-20 · **Done** · Delete undo, Off path (tests).
+- BRD-21 · **Done** · Delete Agent Session… picker (palette test).
+- BRD-22 · **Partial** · Incoming every 14 s with drop-in and notice (test); the notice has no shield icon (notices are text).
+- BRD-23 · **Done** · Empty states (board-empty shot).
+- BRD-24 · **Done** · Machine filter with FLIP (board-filter shot).
+- BRD-25 · **Done** · Live mem card state (test).
+- BRD-26 · **Done** · Agent per card.
+- SES-01 · **Done** · Expander (v2.1).
+- SES-02 · **Done** · Board off, session at 55 %, stagger.
+- SES-03 · **Done** · Read mark, crumb, mbar fade.
+- SES-04 · **Done** · Close back into the card.
+- SES-05 · **Done** · Quiet close paths.
+- SES-06 · **Done** · Workspace bar.
+- SES-07 · **Partial** · Tab slide and Mod+Shift+[ ] (v2.1 shots); Mod+1/2/3 in a session is bound but not exercised.
+- SES-08 · **Done** · Three layouts with Runs [1, 1.5].
+- SES-09 · **Done** · Same workspaces for every card.
+- SES-10 · **Done** · ~ items open with the expand.
+- SES-11 · **Partial** · Crossfade with a 12 px slide; the scale .985 is not done (painter has no group scale outside sprites).
+- SES-12 · **Done** · Refocus per tab and Panes.
+- PAL-01 · **Partial** · Scrim and panel animation; no backdrop blur behind the panel (side at 96 %).
+- PAL-02 · **Done** · pal shot.
+- PAL-03 · **Done** · pal shot.
+- PAL-04 · **Done** · API names and shortcuts.
+- PAL-05 · **Done** · Footer shows the real platform modifier.
+- PAL-06 · **Done** · Fuzzy scoring (test, pal-nomatch shot).
+- PAL-07 · **Done** · > @ ~ prefixes (tests).
+- PAL-08 · **Done** · Keys incl. ⌃P/⌃N (tests).
+- PAL-09 · **Done** · Mod+P ~ / Mod+Shift+P (key test).
+- PAL-10 · **Done** · Full action list.
+- PAL-11 · **Done** · pickFrom pickers (pal-appearance shot).
+- PAL-12 · **Done** · New pane picker (pal-newpane shot).
+- PAL-13 · **Partial** · Machine step works; an Agent picked this way opens to the right even with Shift (below).
+- PAL-14 · **Done** · Switch to machine picker.
+- PAL-15 · **Done** · @machine items.
+- SET-01 · **Done** · Sheet animation, Esc/outside close (settings test).
+- SET-02 · **Done** · settings shots.
+- SET-03 · **Done** · settings shots.
+- SET-04 · **Done** · Wrapping segments.
+- SET-05 · **Done** · Animated toggles.
+- SET-06 · **Done** · settings-general.
+- SET-07 · **Done** · settings-general.
+- SET-08 · **Done** · settings-machines, icon change notice (test).
+- SET-09 · **Done** · settings-interface.
+- SET-10 · **Done** · settings-interface.
+- SET-11 · **Done** · settings-themes, -light.
+- SET-12 · **Done** · Theme cards set theme + appearance (test).
+- SET-13 · **Done** · settings-terminal.
+- SET-14 · **Done** · settings-shortcuts.
+- SET-15 · **Done** · settings-agents.
+- SET-16 · **Done** · settings-notifications.
+- SET-17 · **Partial** · Live coloured init.lua (settings-lua); Copy only shows the notice, nothing reaches the clipboard.
+- SET-18 · **Done** · Segments write prefs (test).
+- SET-19 · **Done** · Scroll kept on theme/icon change.
+- NTC-01 · **Done** · Bottom-left stack, side fill, enter/leave motion. notices shot.
+- NTC-02 · **Done** · Texts as listed; API names in mono at 70 %.
+- NTC-03 · **Done** · 500 ms delay, below and clamped, fg bg, mono key hint, pointerdown hides. tooltip, tooltip-mbar shots.
+- NTC-04 · **Partial** · Settings, add section, pane tools, section +/×, machine bar, card Delete; 'Back to agents Esc' and the Settings icon-name tips not checked.
+- NTC-05 · **Partial** · Menu with icons, subs, dots, separator, open motion; no backdrop blur.
+- NTC-06 · **Done** · Below/flip/beside/clamp placement (menu-chip, menu-mbar shots).
+- QLK-01 · **Done** · quicklook shot; Mod+Y and Esc (key test).
+- QLK-02 · **Done** · Live pane with tools.
+- ADD-01 · **Done** · Palette, chip menu, add-section menu, mbar + menu, Settings button.
+- ADD-02 · **Done** · Host picker + typed host (pal-add-typed).
+- ADD-03 · **Done** · Icon picker (pal-add-icon).
+- ADD-04 · **Done** · Machine created with ADD-04 data, notice, focus (test).
+- ADD-05 · **Done** · Change icon flows (test).
+- RCN-01 · **Partial** · Pill, 2.6 s, notice (reconnect shot). Views dim to 45 % but are not desaturated (no colour filter pass).
+- BLR-01 · **Done** · Window blur sets a subtle 18 % BG dim (coordinator's choice); blurred shot.
+- NAR-01 · **Partial** · Not the mockup's snapped 78vw columns: the narrow board scrolls as one.
+- NAR-02 · **Partial** · Narrow sections shrink side by side; no horizontal scroll with 86vw sections.
+- NAR-03 · **Done** · Settings one column under 760 px (narrow-settings shot).
+- NAR-04 · **Done** · Crumb hidden when narrow.
+- NAR-05 · **Can't** · Safe-area insets come from the browser's env(); a canvas app gets no such values from winit.
+- NAR-06 · **Done** · Palette, sheet, onboarding and scrollers use min() widths (narrow shots).
+- KEY-01 · **Done** · Every row tested in chrome.rs keytests (Windows/Linux and macOS maps) plus palette/onboarding/settings key tests.
+- KEY-02 · **Done** · Keys act on key down; Mod combos before terminal typing.
+- LIVE-01 · **Done** · 700 ms tick.
+- LIVE-02 · **Done** · 1 s tick.
+- LIVE-03 · **Done** · 320 ms dots.
+- LIVE-04 · **Done** · 14 s incoming (test).
+- LIVE-05 · **Partial** · Event-driven redraw with dt from the clock; we redraw the whole frame, not only dirty panes.
+
+## PANES
+
+- Rule 1: never waste the pane · **Partial** · Most panes fill; State and Batch at L still leave the bottom ~25 % empty (pane-state-l, pane-batch-l).
+- Rule 2: S/M/L classes with 24 px dead band · **Done** · Unit test for thresholds and hysteresis.
+- Rule 3: class change crossfades the body (fast 160) · **Partial** · Coded with a sprite crossfade; seen only in still frames.
+- Rule 4: tiny state (icon, title, one number) · **Done** · Unit-tested threshold; checked in a small split.
+- Rule 5: empty states with one action · **Done** · 'Pick a run ▾', 'No runs on <m>'.
+- Scope: machine panes vs run panes · **Done** · Run panes follow the session run in sessions.
+- Linking: follow nearest Runs pane in the section, else Pick a run and pin · **Done** · Unit test; title shows '· pinned'.
+- Quick look shows the focused run pane · **Done** · quicklook shot.
+- Allowed kinds per place (kind_allowed) · **Done** · Unit test (nyarlathotep has no runs).
+- Picker dims disallowed kinds with reason · **Done** · Palette test with a dimmed row.
+- Split keys/tools fall back to Terminal with a notice · **Done** · split_checked, unit test.
+- Machine switch turns unsupported run panes into 'No runs on <m>' · **Done** · Unit test.
+- Undo close and terminal commands use the same check · **Partial** · Terminal commands checked; undo-close path not tested.
+- Health S · **Done** · pane-health-s.
+- Health M · **Done** · pane-health-m.
+- Health L · **Done** · pane-health-l.
+- Runs S · **Done** · pane-runs-s.
+- Runs M · **Done** · pane-runs-m.
+- Runs L (columns, groups, sort) · **Done** · pane-runs-l.
+- Chart S · **Done** · pane-chart-s.
+- Chart M · **Done** · pane-chart-m.
+- Chart L (legend, seeds toggle, table) · **Done** · pane-chart-l.
+- Batch S · **Done** · pane-batch-s.
+- Batch M (rows share height, data axis, numbers) · **Done** · pane-batch-m.
+- Batch L (seed table, hover dot, ETA) · **Partial** · pane-batch-l: table and ETA shown; bottom quarter still empty; dot hover not checked.
+- State S (15 px, Needs-you chip popover) · **Done** · pane-state-s.
+- State M · **Done** · pane-state-m.
+- State L (timeline) · **Partial** · pane-state-l: timeline shown; lower half of the pane is empty.
+- btop S/M/L · **Done** · pane-btop-s, panes, pane-btop-l.
+- Terminal and Agent reflow, font from settings · **Done** · term-agent shot.
+
+## Counts
+
+Checklist (265): Done 233, Partial 31, Can't 1
+PANES (30): Done 25, Partial 5

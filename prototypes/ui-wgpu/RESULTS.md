@@ -343,3 +343,52 @@ fell from 51 to 35 fps against the v2 run.
 keyboard" switch (`ctx`). After that, the tabs and the quick look are just more sections.
 The expander needed the card drawn at the card's own size, clipped inside a growing rect.
 Scaling the quick look needs a sprite again, because text can't be scaled.
+
+# v3: everything in the mockup (MOCKUP-CHECKLIST.md) plus PANES.md
+
+Status per item: `CHECKLIST-STATUS.md`. Checklist (265): **Done 233, Partial 31, Can't 1**.
+PANES.md (30 rules and sizes): **Done 25, Partial 5**. Screenshots: `results/v3/` (65 PNGs:
+onboarding steps, all 9 settings pages, light theme, palette and pickers, board drag/settle/
+filter/incoming, every pane at S/M/L, focus ring, agent terminal, cursor trail, machine bar
+positions, menus, tooltips, notices, reconnect, blur, narrow).
+
+Keys: on macOS exactly the mockup (⌘ = Mod, ⌃1..4 machines, ⌃⌘C agent). On Windows, Linux
+and web-on-PC: Ctrl = Mod, Alt+1..4 machines, Ctrl+Alt+C agent. Tested in `chrome.rs` keytests.
+
+## What was added
+- Runtime themes: 90 Ghostty themes, `derive()` and the contrast `ensure()`, light mode, a
+  200 ms theme crossfade. Settings store (file on native, localStorage on web).
+- Motion modes as one scaled animation clock (Natural / Snappy / Off, slow motion x5).
+- SVG path renderer for the mockup's icon table, gradient rounded rects (shader change), the
+  spiral app icon in 6 palettes.
+- Onboarding (5 steps, real blur in the staggers via sprites), settings sheet (9 pages, live
+  init.lua), palette with fuzzy search, prefixes and all pickers, add machine and change icon,
+  board drag and drop with placeholder and settle undo (Ctrl/⌘+Z), incoming cards, machine bar
+  in 5 positions, menus with placement rules, tooltips with key hints, reconnect demo, blur dim.
+- PANES.md: size classes with a dead band and a crossfade, run-pane linking, allowed kinds with
+  dimmed picker rows and split fallbacks, and new S/M/L layouts for every pane.
+
+## Biggest gaps
+- No backdrop blur (Glass material, palette, menus) and no desaturate for the reconnect ghost.
+  Both need a copy of the frame plus a blur/colour pass. Doable, not done.
+- No group scale outside sprites, so the view switch has no .985 scale, the onboarding app
+  hide is a fade only, and buttons do not shrink while pressed (GEN-04).
+- Narrow layout: the mockup's snapped horizontal columns and sections are not built.
+- State and Batch at L still leave the bottom of the pane empty.
+- Clipboard copy of init.lua is a notice only. ✻ and ◧ glyphs are missing from our fonts.
+
+## Hard parts
+- One global motion clock was much simpler than per-animation checks, but timers had to move
+  to real time so slow motion does not slow the data.
+- Text always draws after shapes within a layer, so overlays (settings, palette, menus,
+  tooltips) each needed their own layer. Layers went from 4 to 8.
+- Blur: there is no per-element filter. Blurred staggers render each item into a texture and
+  draw it through the blur shader.
+- Work was split across 5 helper agents, each owning whole files, then merged by hand.
+
+## Lines (v3, counted with wc -l)
+- Toolkit (`src/gfx`): 1365 lines, +31 in v3 (gradient rrects, 8 layers). Plus app-side
+  toolkit-like code: SVG icon renderer 303, widgets 179.
+- App (`src/app` + `lib.rs`): 13941 lines (141 generated theme/icon data), up from about
+  6000 in v2.1. Largest: panes 1981, board 1427, settings 1313, mod 1318, onboarding 926,
+  actions 803.
