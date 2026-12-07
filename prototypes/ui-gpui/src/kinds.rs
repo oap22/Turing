@@ -245,14 +245,19 @@ impl Shell {
         let mut last = prompt(p.machine);
         last.push(seg(p.term.buf.clone(), FG));
         let skip = (p.term.lines.len() + 1).saturating_sub(fit);
+        let mode = self.settings.tcursor.as_str();
+        // CUR-02: with animation on the inline cursor is invisible and an overlay moves instead
+        let overlay = mode != "off" && !crate::motion::motion_off();
         let cursor = div()
             .flex_none()
+            .relative()
             .w(px(7.5))
             .h(px(17.))
             .rounded(px(1.5))
-            .when(focused, |d| d.bg(ca(FOCUS, 0.92)))
-            .when(!focused, |d| d.border_1().border_color(c(FOCUS)));
-        div()
+            .when(!overlay && focused, |d| d.bg(ca(FOCUS, 0.92)))
+            .when(!overlay && !focused, |d| d.border_1().border_color(c(FOCUS)))
+            .child(crate::widgets::rec(&self.hits, format!("tc-{id}")));
+        let mut root = div()
             .absolute()
             .size_full()
             .px(px(12.))
@@ -263,8 +268,68 @@ impl Shell {
             .overflow_hidden()
             .flex()
             .flex_col()
+            .child(crate::widgets::rec(&self.hits, format!("tb-{id}")))
             .children(p.term.lines.iter().skip(skip).map(|l| div().min_h(px(LH)).child(styled_line(l, 12.5))))
-            .child(div().flex().items_center().child(styled_line(&last, 12.5)).child(cursor))
-            .into_any_element()
+            .child(div().flex().items_center().child(styled_line(&last, 12.5)).child(cursor));
+        if overlay {
+            let hits = self.hits.borrow();
+            if let (Some(t), Some(b)) = (hits.get(&format!("tc-{id}")), hits.get(&format!("tb-{id}"))) {
+                let tx = f32::from(t.origin.x - b.origin.x);
+                let ty = f32::from(t.origin.y - b.origin.y);
+                let now = std::time::Instant::now();
+                let key = format!("{mode}/{}/{}/{}", self.settings.appearance, self.settings.dark_theme, self.settings.light_theme);
+                let mut map = self.tcur.borrow_mut();
+                let e = map.entry(id).or_insert_with(|| TCur { lead: (tx, ty), tail: (tx, ty), last: now, key: key.clone() });
+                if e.key != key {
+                    // CUR-05: jump after a theme or setting change
+                    *e = TCur { lead: (tx, ty), tail: (tx, ty), last: now, key };
+                }
+                let dt = now.saturating_duration_since(e.last).as_secs_f32().min(0.064) * 1000.0;
+                e.last = now;
+                let m = crate::motion::mult().max(0.01);
+                let lt = 26.0 * m;
+                let tt = if mode == "trail" { 95.0 } else { 26.0 } * m;
+                let f = |a: f32, b: f32, tau: f32| a + (b - a) * (1.0 - (-dt / tau).exp());
+                e.lead = (f(e.lead.0, tx, lt), f(e.lead.1, ty, lt));
+                e.tail = (f(e.tail.0, tx, tt), f(e.tail.1, ty, tt));
+                let d = |p: (f32, f32)| (p.0 - tx).abs() + (p.1 - ty).abs();
+                let moving = d(e.lead) > 0.25 || d(e.tail) > 0.25;
+                if moving {
+                    self.sz_anim.set(true);
+                } else {
+                    e.lead = (tx, ty);
+                    e.tail = (tx, ty);
+                }
+                // CUR-03: the drawn box is the bounding box of lead and tail
+                let x0 = e.lead.0.min(e.tail.0);
+                let y0 = e.lead.1.min(e.tail.1);
+                let x1 = e.lead.0.max(e.tail.0) + 7.5;
+                let y1 = e.lead.1.max(e.tail.1) + 17.0;
+                let op = if mode == "trail" && moving { 0.75 } else { 0.92 };
+                root = root.child(
+                    div()
+                        .absolute()
+                        .left(px(x0))
+                        .top(px(y0))
+                        .w(px(x1 - x0))
+                        .h(px(y1 - y0))
+                        .rounded(px(1.5))
+                        // CUR-06: hollow when unfocused
+                        .when(focused, |d| d.bg(ca(FOCUS, op)))
+                        .when(!focused, |d| d.border_1().border_color(c(FOCUS))),
+                );
+            } else {
+                self.sz_anim.set(true);
+            }
+        }
+        root.into_any_element()
     }
+}
+
+/// The overlay terminal cursor (mockup `tickCursor`): a lead and a tail point in pane-local px.
+pub struct TCur {
+    pub lead: (f32, f32),
+    pub tail: (f32, f32),
+    pub last: std::time::Instant,
+    pub key: String,
 }

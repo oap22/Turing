@@ -147,6 +147,8 @@ pub struct Shell {
     // ---- PANES.md ----
     pub szs: RefCell<HashMap<PaneId, crate::sized::SzState>>,
     pub sz_anim: std::cell::Cell<bool>,
+    /// CUR-02..06: the overlay terminal cursor per pane (lead and tail points)
+    pub tcur: RefCell<HashMap<PaneId, crate::kinds::TCur>>,
     pub batch_hover: Option<(usize, usize)>,
     /// Runs at L: (column, descending)
     pub runs_sort: (u8, bool),
@@ -292,6 +294,7 @@ impl Shell {
             ring: Default::default(),
             szs: Default::default(),
             sz_anim: Default::default(),
+            tcur: Default::default(),
             batch_hover: None,
             runs_sort: (0, false),
             runs_scroll: gpui::ScrollHandle::new(),
