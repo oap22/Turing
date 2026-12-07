@@ -277,7 +277,7 @@ impl Shell {
             if let (Some(t), Some(b)) = (hits.get(&format!("tc-{id}")), hits.get(&format!("tb-{id}"))) {
                 let tx = f32::from(t.origin.x - b.origin.x);
                 let ty = f32::from(t.origin.y - b.origin.y);
-                let now = std::time::Instant::now();
+                let now = web_time::Instant::now();
                 let key = format!("{mode}/{}/{}/{}", self.settings.appearance, self.settings.dark_theme, self.settings.light_theme);
                 let mut map = self.tcur.borrow_mut();
                 let e = map.entry(id).or_insert_with(|| TCur { lead: (tx, ty), tail: (tx, ty), last: now, key: key.clone() });
@@ -331,6 +331,6 @@ impl Shell {
 pub struct TCur {
     pub lead: (f32, f32),
     pub tail: (f32, f32),
-    pub last: std::time::Instant,
+    pub last: web_time::Instant,
     pub key: String,
 }

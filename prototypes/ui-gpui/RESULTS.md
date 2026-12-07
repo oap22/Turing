@@ -384,3 +384,85 @@ extra late ticks (unknown). Real numbers need a display.
 66 s Linux, 27 s wasm, 30 s Windows cross-build. Sizes: wasm 18.0 MB, Windows .exe 13.2 MB. Wasm rebuilt into
 `web/pkg` (served on 8093); `.exe` copied to `TuringPrototypes\gpui`. As before, there is no live window check
 (WSLg compositor down, not opened in a browser, exe not launched).
+
+# v3: the whole mockup, plus PANES.md
+
+Acceptance lists: `prototypes/MOCKUP-CHECKLIST.md` (265 items) and `prototypes/PANES.md` (accepted 8 Dec).
+Per-item status, one line each: **`CHECKLIST-STATUS.md`**.
+
+**Checklist counts:**
+- Done 209
+- Partial 33
+- Faked 21
+- Can't 2
+
+**PANES counts:**
+- Done 29
+- Partial 4
+
+Screenshots are in `results/v3/`: onboarding, settings pages, the machine bar, the board, narrow layouts, glass, reconnect, live carry4x, and Batch / Runs / Chart / Health / State at S, M and L (L zoomed).
+
+## What was added in v3
+
+- **Themes.** The colour tokens are now a runtime table: 90 Ghostty themes, built with derive/ensure. The theme crossfades over `theme` 200.
+- **Settings.** Settings persist to a JSON file, because the desktop has no localStorage. The settings sheet has all 9 pages. The app icons are rendered with resvg.
+- **Motion and onboarding.** Natural, Snappy and Off motion modes, plus Slow motion. Onboarding has 5 steps.
+- **Palette, notices and menus.**
+  - The full palette and action registry, with every picker: Ctrl+N, Ctrl+P, add machine and change icon.
+  - Agent CLIs: Ctrl+Alt+C opens one, and the terminal has an agent mode.
+  - A notice stack with Undo (Ctrl/⌘+Z), tooltips with key hints, and menus.
+- **Panes view.**
+  - The focus ring overlay (glide, draw, fade, instant).
+  - The machine bar in 5 positions.
+  - Section add and close.
+- **Board.**
+  - Lift-and-drag with a placeholder and column highlight.
+  - Gates that answer, then FLIP to Working.
+  - Incoming questions every 14 s.
+  - The machine filter, unread dots and per-column scrolling.
+- **Terminal and chart.** A smooth or trail terminal cursor. A shared chart step with eased cursors, `,` and `.` scrub, and an eased y range.
+- **Live behaviour.** Live timers: carry4x steps every 700 ms, the drift every 1 s, the working dots every 320 ms. The reconnect demo. A dim when the window loses focus.
+- **Narrow layout (≤ 760 px).**
+  - Board columns are 78vw and page one column at a time, with snap.
+  - Sections are 86vw and scroll sideways.
+- **Glass material.**
+- **The OS reduce-motion setting** is read on Windows, GNOME and the web.
+- **PANES.md.**
+  - S/M/L classes with a 24 px dead band and a crossfade.
+  - The tiny view.
+  - Run panes follow the nearest Runs pane, or "Pick a run ▾" and pinned.
+  - Allowed kinds per place: dimmed in the picker with the reason, and split keys fall back to Terminal.
+  - Per-size layouts for every pane. Batch now fills the pane.
+
+## The hard parts (honest)
+- **No transforms or blur in GPUI.** Divs cannot scale, rotate or blur. Every blur in the mockup is left out: the onboarding enter and exit, stagger-in, palette and menu backdrops, incoming cards, and the 26 px glass blur. Every scale is faked by resizing the box or with insets: the card lift at 1.04, the drag at 1.02, the sheet at .97 and quick look. That is close for boxes, but text does not scale with them.
+  - The drag tilt (1.2°) and the delete ghost's rotation are impossible.
+  - Pressed buttons have no 0.97 scale (GEN-04, Can't). A margin fake would push their neighbours around.
+- **Glass is only a tint.** Without a backdrop blur, Glass is just a 68 % fill over the solid background. It is visible, but subtle.
+- **Layout is one frame late.** GPUI gives element bounds only after layout. Anything that must sit where another element is uses the previous frame's bounds: the ring, the machine-bar thumb, the tooltips, the menus, the chart labels and the terminal cursor. That is invisible in use, but the still screenshots needed an extra settle frame.
+- **Desaturation is global.** The reconnect desaturation is done by scaling the colour tokens, so it also greys the top bar, not only the views.
+- **Motion is only code-checked.** No window can be opened from WSL, so every screenshot comes from the headless shot harness. Animations and drags are only checked in code. Each line in CHECKLIST-STATUS says "code-verified" where that applies.
+- **btop has no braille.** It uses block glyphs, because JetBrains Mono has no braille (Faked).
+- **Gaps that remain (Partial).** There is no animation for:
+  - the 90 or 140 ms hover fades (section actions, pane tools, card hover);
+  - the toggle track colour;
+  - the theme card hover lift.
+
+  Also missing:
+  - the settings header is not sticky;
+  - chart labels sit at the plot's right edge, not at the line ends;
+  - undo-close does not re-run the PANES allowed-kind check;
+  - on a phone, State is not shown as a top strip;
+  - macOS reduce-motion is not read.
+
+## Size and build (today, `CARGO_BUILD_JOBS=6`)
+- **Lines of Rust** in `src/` (`metrics::loc()`): about **12,100**, up from 6,259 before v3.
+- **Incremental release builds** after an app edit:
+  - Linux: 51 s.
+  - wasm: 21 s, plus wasm-bindgen.
+  - Windows cross-build: 30 s.
+- **Sizes:**
+  - Linux: 32.3 MB.
+  - Windows .exe: 15.0 MB.
+  - wasm: 17.7 MB (5.6 MB gzip).
+- `web/pkg` is rebuilt (served on 8093). The Windows exe is copied to `TuringPrototypes\gpui`.

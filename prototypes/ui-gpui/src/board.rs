@@ -524,7 +524,7 @@ impl Board {
         true
     }
     /// NAR-01: wheel or trackpad moves one column at a time (mandatory snap to a column start).
-    pub fn wheel_by(&mut self, d: f32, now: std::time::Instant) -> bool {
+    pub fn wheel_by(&mut self, d: f32, now: web_time::Instant) -> bool {
         if !self.narrow {
             return false;
         }
