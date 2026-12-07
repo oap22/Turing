@@ -4,6 +4,9 @@ use crate::gfx::text::{Font, TStyle};
 
 pub const T12: TStyle = TStyle::new(Font::Sans, 12.0).lh(16.0);
 pub const T12M: TStyle = TStyle::new(Font::SansMed, 12.0).lh(16.0);
+pub const T105: TStyle = TStyle::new(Font::Sans, 10.5).lh(13.0);
+pub const M105: TStyle = TStyle::new(Font::Mono, 10.5).lh(13.0);
+pub const T105B: TStyle = TStyle::new(Font::SansMed, 10.5).lh(13.0);
 pub const T11: TStyle = TStyle::new(Font::Sans, 11.0).lh(14.0);
 pub const T11M: TStyle = TStyle::new(Font::SansMed, 11.0).lh(14.0);
 pub const T125: TStyle = TStyle::new(Font::Sans, 12.5).lh(17.0);

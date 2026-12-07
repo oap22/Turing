@@ -183,6 +183,16 @@ impl Runner {
         if let Some(app) = &mut self.app {
             app.input(ev, now);
             if let Some(w) = &self.window {
+                // mouse cursor shapes (CUR-07)
+                use winit::window::CursorIcon;
+                let c = match app.mouse_cursor() {
+                    1 => CursorIcon::Pointer,
+                    2 => CursorIcon::Text,
+                    3 => CursorIcon::ColResize,
+                    4 => CursorIcon::RowResize,
+                    _ => CursorIcon::Default,
+                };
+                w.set_cursor(c);
                 w.request_redraw();
             }
         }
@@ -548,6 +558,7 @@ pub fn headless_shot(opts: &Opts) {
             app.palette_shot(view, 0);
             app.board_shot(view, 0);
             app.panes_shot(view, 0);
+            app.chrome_shot(view, 0);
         }
         app.update(t);
         if (t - 0.5).abs() < 1e-6 {
@@ -556,6 +567,7 @@ pub fn headless_shot(opts: &Opts) {
             app.palette_shot(view, 1);
             app.board_shot(view, 1);
             app.panes_shot(view, 1);
+            app.chrome_shot(view, 1);
             match view {
                 "palette" => {
                     for c in "res".chars() {

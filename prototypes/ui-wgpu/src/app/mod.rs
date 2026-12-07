@@ -132,6 +132,7 @@ pub enum Drag {
 pub enum MenuFor {
     Section(usize),
     AddSection,
+    Mbar,
 }
 
 pub struct Menu {
@@ -152,8 +153,17 @@ pub struct App {
     pub world: World,
     pub sh: Shell,
     pub mfocus: usize,
-    pub mthumb_y: Tween,
-    pub mthumb_h: Tween,
+    /// machine-bar selection fill x, y, w, h (MBR-04)
+    pub mthumb: [Tween; 4],
+    /// machine-bar content insets l, t, r, b (MBR-03) and opacity (MBR-12)
+    pub mbar_in: [Tween; 4],
+    pub mbar_op: Tween,
+    pub tip_state: chrome::TipState,
+    /// reconnect demo (RCN-01): 0..1 ghost amount and when it clears (real time)
+    pub ghost: Tween,
+    pub ghost_until: f64,
+    /// window-blurred dim (BLR-01), eased
+    pub blur_f: Tween,
     pub menu: Option<Menu>,
     pub col_buf: Vec<[chart::ColVal; 2]>,
     /// the chart pane the pointer/touch last used (pinch zoom, bench pan)
@@ -228,8 +238,13 @@ impl App {
             world,
             sh: Shell::new(),
             mfocus: 0,
-            mthumb_y: Tween::new(-1.0),
-            mthumb_h: Tween::new(-1.0),
+            mthumb: [Tween::new(-1.0), Tween::new(-1.0), Tween::new(-1.0), Tween::new(-1.0)],
+            mbar_in: [Tween::new(-1.0), Tween::new(-1.0), Tween::new(-1.0), Tween::new(-1.0)],
+            mbar_op: Tween::linear(1.0),
+            ghost: Tween::linear(0.0),
+            ghost_until: -1.0,
+            blur_f: Tween::linear(0.0),
+            tip_state: chrome::TipState { text: String::new(), since: 0.0, suppressed: false },
             menu: None,
             col_buf: Vec::new(),
             active_chart: None,
@@ -351,13 +366,46 @@ impl App {
     pub fn open_agent(&mut self, cli: Option<&str>) {
         self.open_agent_impl(cli);
     }
-    /// Palette "Simulate Lost Connection" (RCN-01).
-    pub fn reconnect_demo(&mut self) {}
+    /// Palette "Simulate Lost Connection" (RCN-01): ghost state for 2.6 s.
+    pub fn reconnect_demo(&mut self) {
+        self.ghost_until = self.rnow + 2.6;
+        self.ghost.set(1.0, self.now, dur::FAST);
+    }
+    /// Leave the session view without the expander (SES-05).
+    pub fn close_session_quiet(&mut self) {
+        if self.view == ViewKind::Session {
+            self.sh.unzoom_now();
+            self.exp = None;
+            self.board.hidden = None;
+        }
+    }
     /// Create a pane of `kind` beside the focused one (right, or below), optionally on a
     /// given machine's section (PAL-12/13).
-    pub fn new_pane(&mut self, kind: Kind, _machine: Option<usize>, below: bool) {
-        let id = self.sh.split(self.sh.focus, if below { Dir::Col } else { Dir::Row }, kind, self.now);
-        let _ = id;
+    pub fn new_pane(&mut self, kind: Kind, machine: Option<usize>, below: bool) {
+        let dir = if below { Dir::Col } else { Dir::Row };
+        let visible = self.sh.try_pane(self.sh.focus).map(|p| p.closing.is_none() && self.sh.section_visible(p.sec)).unwrap_or(false);
+        if !visible && self.view != ViewKind::Panes {
+            self.close_session_quiet();
+            self.set_view(ViewKind::Panes);
+        }
+        let mut target = self.sh.focus;
+        if let Some(m) = machine {
+            let here = self.sh.try_pane(target).map(|p| self.sh.sections[p.sec].machine == m && self.sh.section_visible(p.sec)).unwrap_or(false);
+            if !here {
+                if self.mfocus != 0 && self.mfocus != m + 1 {
+                    self.focus_machine(0);
+                }
+                let si = match self.sh.sections.iter().position(|s| s.ws == tree::WS_PANES && s.machine == m) {
+                    Some(si) => si,
+                    None => self.sh.add_section(m, Spec::P(Kind::Health), 1.0, self.now, true),
+                };
+                target = self.sh.first_pane(self.sh.sections[si].root);
+            }
+        }
+        let id = self.split_checked(target, dir, kind);
+        if self.sh.pane(id).kind == Kind::Chart {
+            self.active_chart = Some(id);
+        }
     }
 
     pub fn hit_at(&self, p: [f32; 2]) -> Option<Hit> {
@@ -383,7 +431,7 @@ impl App {
     /// Is a UI animation (not data ticks) running? Used by the bench's anim block.
     pub fn ui_animating(&self) -> bool {
         let n = self.now;
-        self.seg_x.active(n) || self.view_fade.active(n) || self.mthumb_y.active(n) || self.sh.animating(n) || self.board.animating(n) || self.exp.is_some() || self.wtab.active(n) || self.ql.active(n)
+        self.seg_x.active(n) || self.view_fade.active(n) || self.mthumb.iter().any(|t| t.active(n)) || self.mbar_in.iter().any(|t| t.active(n)) || self.mbar_op.active(n) || self.sh.animating(n) || self.board.animating(n) || self.exp.is_some() || self.wtab.active(n) || self.ql.active(n)
     }
 
     /// Anything still moving? (drives continuous redraw vs. idle ticks)
@@ -399,6 +447,8 @@ impl App {
             || self.settings_animating()
             || self.onb_animating()
             || self.onb.shown
+            || self.ghost.active(n)
+            || self.blur_f.active(n)
             || self.show_perf
     }
 
@@ -409,6 +459,12 @@ impl App {
             t = t.min(x.start + x.dur);
         }
         t = t.min(self.board.next_wake());
+        if self.ghost_until > 0.0 {
+            t = t.min(self.ghost_until);
+        }
+        if !self.tip_state.text.is_empty() && !self.tip_state.suppressed {
+            t = t.min(self.tip_state.since + 0.5);
+        }
         if self.palette.open {
             t = t.min(self.rnow + 0.5); // caret blink
         }
@@ -628,6 +684,7 @@ impl App {
         self.mouse = p;
         self.down_at = p;
         let h = self.hit_at(p);
+        self.tip_state.suppressed = true;
         if self.onb_down(h, p) || (!self.palette.open && self.settings_down(h, p)) {
             return;
         }
@@ -648,17 +705,7 @@ impl App {
         if let Some(m) = &self.menu {
             let for_ = m.for_;
             match h {
-                Some(Hit::MenuItem(i)) => {
-                    self.menu = None;
-                    match for_ {
-                        MenuFor::Section(si) => self.set_section_machine(si, i),
-                        MenuFor::AddSection => {
-                            let si = self.sh.add_section(i, Spec::S(Dir::Col, vec![(1.0, Spec::P(Kind::Health)), (1.0, Spec::P(Kind::Term))]), 1.0, self.now, true);
-                            let fp = self.sh.first_pane(self.sh.sections[si].root);
-                            self.sh.set_focus(fp, self.now);
-                        }
-                    }
-                }
+                Some(Hit::MenuItem(i)) => self.menu_pick(for_, i),
                 Some(Hit::MenuScrim) if self.menu_box().map(|r| r.contains(p)).unwrap_or(false) => {}
                 _ => self.menu = None,
             }
@@ -672,6 +719,10 @@ impl App {
         match h {
             Some(Hit::SegPanes) => self.set_view(ViewKind::Panes),
             Some(Hit::Machine(i)) => self.focus_machine(i),
+            Some(chrome::MBAR_PLUS) => {
+                let r = self.hit_rect(chrome::MBAR_PLUS).unwrap_or_default();
+                self.menu = Some(Menu { anchor: r, for_: MenuFor::Mbar, t_open: now });
+            }
             Some(Hit::SegAgents) if self.view == ViewKind::Session => self.close_session(),
             Some(Hit::SegAgents) => self.set_view(ViewKind::Agents),
             Some(Hit::WBack) => self.close_session(),
@@ -1024,6 +1075,12 @@ impl App {
         let evs = self.board.update(now);
         self.board_events(evs);
         self.board_tick();
+        if self.ghost_until > 0.0 && self.rnow >= self.ghost_until {
+            self.ghost_until = -1.0;
+            self.ghost.set(0.0, self.now, dur::FAST);
+            self.notice("Reconnected · replayed 42 events", false, 3.2);
+        }
+        self.blur_f.set(if self.blurred { 1.0 } else { 0.0 }, self.now, dur::FAST);
         let r = self.rnow;
         self.notices.retain(|x| r < x.start + x.dur);
     }
@@ -1043,12 +1100,10 @@ impl App {
         let hid = self.app_hidden();
         p.save();
         p.opacity = 1.0 - hid;
-        let mbar_w = if self.narrow { 0.0 } else { 88.0 };
-        if !self.narrow {
-            self.draw_machine_bar(p, h);
-        }
+        self.draw_machine_bar(p, h);
         self.draw_top_bar(p, w);
-        let area = Rect::new(mbar_w + if self.narrow { 10.0 } else { 0.0 }, 46.0, w - mbar_w - if self.narrow { 20.0 } else { 10.0 }, h - 46.0 - 10.0);
+        let [il, it, ir, ib] = self.mbar_insets();
+        let area = Rect::new(il, 46.0 + it, w - il - ir, h - 46.0 - it - ib);
         self.view_area = area;
         // pane hover (tools fade in, 90 ms)
         let hover_pane = {
@@ -1071,15 +1126,16 @@ impl App {
         if crossing {
             let hits = self.hits.len();
             p.save();
-            p.opacity = 1.0 - t;
+            p.opacity = (1.0 - t) * (1.0 - 0.55 * self.ghost.get(now).clamp(0.0, 1.0));
             p.origin[0] += -12.0 * t * if self.view == ViewKind::Agents { 1.0 } else { -1.0 };
             let pv = self.prev_view;
             self.draw_view(p, pv, area);
             p.restore();
             self.hits.truncate(hits);
         }
+        let g = self.ghost.get(now).clamp(0.0, 1.0);
         p.save();
-        p.opacity = if crossing { t } else { 1.0 };
+        p.opacity = (if crossing { t } else { 1.0 }) * (1.0 - 0.55 * g);
         if crossing {
             p.origin[0] += 12.0 * (1.0 - ease(t)) * if self.view == ViewKind::Agents { 1.0 } else { -1.0 };
         }
@@ -1098,6 +1154,15 @@ impl App {
         self.draw_menu(p);
         self.draw_palette(p);
         self.draw_perf(p);
+        self.draw_tooltip(p);
+        // window blurred (BLR-01, coordinator: a subtle dim)
+        let bf = self.blur_f.get(now).clamp(0.0, 1.0);
+        if bf > 0.001 {
+            p.save();
+            p.layer(7);
+            p.rect(Rect::new(0.0, 0.0, w, h), 0.0, alpha(BG(), 0.18 * bf));
+            p.restore();
+        }
         // hover must reflect this frame's hit map (things move under a still mouse)
         self.hover = if self.mouse[0] >= 0.0 { self.hit_at(self.mouse) } else { None };
     }
@@ -1110,15 +1175,19 @@ impl App {
         }
     }
 
+    /// Top bar (TOP-01..09): view segment with sliding thumb and Needs-you badge, breadcrumb,
+    /// reconnect pill, palette button, gear.
     fn draw_top_bar(&mut self, p: &mut Painter, w: f32) {
         use crate::gfx::paint::Align;
-        let x0 = 14.0;
-        let seg = Rect::new(x0, 8.0, 0.0, 30.0);
+        let now = self.now;
+        let seg = Rect::new(14.0, 9.0, 0.0, 30.0);
         let pw = p.measure("Panes", &T13M)[0] + 24.0;
         let need = self.board.needs_count();
-        let aw = p.measure("Agents", &T13M)[0] + 24.0 + if need > 0 { 23.0 } else { 0.0 };
+        let ns = need.to_string();
+        let bw = if need > 0 { p.measure(&ns, &T105B)[0] + 12.0 } else { 0.0 };
+        let aw = p.measure("Agents", &T13M)[0] + 24.0 + if need > 0 { bw + 6.0 } else { 0.0 };
         let seg = Rect::new(seg.x, seg.y, pw + aw + 4.0, seg.h);
-        p.rect(seg, 9.0, H4());
+        p.rect(seg, 9.0, H6());
         let (tx, tw) = match self.view {
             ViewKind::Panes => (seg.x + 2.0, pw),
             ViewKind::Agents | ViewKind::Session => (seg.x + 2.0 + pw, aw),
@@ -1127,41 +1196,60 @@ impl App {
             self.seg_x.snap(tx);
             self.seg_w.snap(tw);
         }
-        self.seg_x.set(tx, self.now, 0.14);
-        self.seg_w.set(tw, self.now, 0.14);
-        let thumb = Rect::new(self.seg_x.get(self.now), seg.y + 2.0, self.seg_w.get(self.now), seg.h - 4.0);
+        self.seg_x.set(tx, now, dur::FAST);
+        self.seg_w.set(tw, now, dur::FAST);
+        let thumb = Rect::new(self.seg_x.get(now), seg.y + 2.0, self.seg_w.get(now), seg.h - 4.0);
         p.shadow(thumb, 7.0, 1.0, 2.0, [0.0, 0.0, 0.0, 0.18]);
         p.rect_border(thumb, 7.0, PANE(), 1.0, LINE());
         let pr = Rect::new(seg.x + 2.0, seg.y + 2.0, pw, seg.h - 4.0);
         let ar = Rect::new(seg.x + 2.0 + pw, seg.y + 2.0, aw, seg.h - 4.0);
-        let hov = |h: Hit, s: &Self| s.hover == Some(h);
-        let pc = if self.view == ViewKind::Panes || hov(Hit::SegPanes, self) { FG() } else { MUTE() };
-        let ac = if self.view != ViewKind::Panes || hov(Hit::SegAgents, self) { FG() } else { MUTE() };
+        let pc = if self.view == ViewKind::Panes { FG() } else { MUTE() };
+        let ac = if self.view != ViewKind::Panes { FG() } else { MUTE() };
         p.text_mid(pr.x + 12.0, pr.cy(), "Panes", &T13M, pc, Align::Left);
         let aw0 = p.text_mid(ar.x + 12.0, ar.cy(), "Agents", &T13M, ac, Align::Left)[0];
         if need > 0 {
-            let bx = ar.x + 12.0 + aw0 + 7.0 + 8.0;
-            p.circle(bx, ar.cy(), 8.0, alpha(FG(), 0.82));
-            p.text_mid(bx, ar.cy(), &need.to_string(), &T11M, BG(), Align::Center);
+            let b = Rect::new(ar.x + 12.0 + aw0 + 6.0, ar.cy() - 8.0, bw, 16.0);
+            p.rect(b, 8.0, WAIT());
+            p.text_mid(b.cx(), b.cy(), &ns, &T105B, BG(), Align::Center);
         }
         self.hits.push((pr, Hit::SegPanes));
         self.hits.push((ar, Hit::SegAgents));
-        self.draw_crumb(p, seg.r() + 10.0, seg.cy());
-        // right: search pill + gear
-        let label = if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl K" };
-        let lw = p.measure(label, &M10)[0];
-        let pill = Rect::new(w - 52.0 - (lw + 36.0), 9.0, lw + 36.0, 28.0);
-        let pf = if self.hover == Some(Hit::Search) { H8() } else { H6() };
-        p.rect(pill, 8.0, pf);
-        icons::search(p, pill.x + 10.0, pill.cy() - 6.0, 12.0, MUTE());
-        p.text_mid(pill.x + 28.0, pill.cy(), label, &M10, MUTE(), Align::Left);
-        self.hits.push((pill, Hit::Search));
-        let g = Rect::new(w - 42.0, 9.0, 28.0, 28.0);
-        if self.hover == Some(Hit::Gear) {
-            p.rect(g, 8.0, H6());
+        let m = self.mod_label();
+        self.tip(pr, format!("Panes|{}1", m));
+        self.tip(ar, format!("Agents|{}2", m));
+        if !self.narrow {
+            self.draw_crumb(p, seg.r() + 10.0, seg.cy());
         }
-        icons::gear(p, g.cx(), g.cy(), 14.0, MUTE());
+        // right: palette button + gear
+        let label = if self.mac { "⌘K" } else { "Ctrl K" };
+        let lw = p.measure(label, &M11)[0];
+        let pill = Rect::new(w - 12.0 - 30.0 - 10.0 - (lw + 38.0), 9.0, lw + 38.0, 28.0);
+        let hov = self.hover == Some(Hit::Search);
+        p.rect(pill, 8.0, if hov { H8() } else { H6() });
+        let ic = if hov { FG() } else { MUTE() };
+        svgicon::icon(p, "search", pill.x + 10.0, pill.cy() - 7.0, 14.0, ic);
+        p.text_mid(pill.x + 30.0, pill.cy(), label, &M11, alpha(ic, 0.65), Align::Left);
+        self.hits.push((pill, Hit::Search));
+        let g = Rect::new(w - 12.0 - 30.0, 8.0, 30.0, 30.0);
+        let gh = self.hover == Some(Hit::Gear);
+        if gh {
+            p.rect(g, 8.0, H8());
+        }
+        svgicon::icon(p, "gear", g.cx() - 8.0, g.cy() - 8.0, 16.0, if gh { FG() } else { MUTE() });
         self.hits.push((g, Hit::Gear));
+        self.tip(g, format!("Settings|{},", m));
+        // reconnect pill (RCN-01)
+        let ga = self.ghost.get(now).clamp(0.0, 1.0);
+        if ga > 0.001 {
+            let t = "Reconnecting…";
+            let tw = p.measure(t, &T12)[0] + 24.0;
+            let r = Rect::new(pill.x - 10.0 - tw, 11.0, tw, 24.0);
+            p.save();
+            p.opacity *= ga;
+            p.rect(r, 12.0, H6());
+            p.text_mid(r.cx(), r.cy(), t, &T12, MUTE(), Align::Center);
+            p.restore();
+        }
     }
 
     fn draw_notices(&mut self, p: &mut Painter) {
@@ -1169,7 +1257,7 @@ impl App {
         p.save();
         p.layer(3);
         let [w, h] = self.size;
-        let mut y = h - 18.0;
+        let mut y = h - 16.0;
         let now = self.rnow;
         let notices: Vec<(String, Option<UndoKind>, f64, f64)> = self.notices.iter().rev().map(|n| (n.text.clone(), n.undo, n.start, n.dur)).collect();
         for (text, undo, start, dur) in notices {
@@ -1178,18 +1266,28 @@ impl App {
             let t_out = ((start + dur - now) / 0.2).clamp(0.0, 1.0) as f32;
             let a = t_in.min(1.0) * t_out;
             let blabel = match undo {
-                Some(UndoKind::Close) => if cfg!(target_os = "macos") { "Undo  ⇧⌘T" } else { "Undo  Ctrl⇧T" },
+                Some(UndoKind::Close) => if self.mac { "Undo  ⇧⌘T" } else { "Undo  Ctrl+Shift+T" },
                 _ => self.board.undo_label(self.mac),
             };
-            let tw = p.measure(&text, &T125)[0];
+            // API names ("· loop.delete") in mono at 70 % (NTC-02)
+            let (main, api) = match text.rsplit_once(" · ") {
+                Some((m, a)) if !a.is_empty() && a.chars().all(|c| c.is_ascii_lowercase() || c == '.' || c == '_' || c == '-' || c == ' ') && a.contains('.') => (format!("{} · ", m), Some(a.to_string())),
+                _ => (text.clone(), None),
+            };
+            let mw = p.measure(&main, &T125)[0];
+            let tw = mw + api.as_ref().map(|a| p.measure(a, &M11)[0]).unwrap_or(0.0);
             let bw = if undo.is_some() { p.measure(blabel, &T12M)[0] + 18.0 } else { 0.0 };
             let nw = 12.0 + tw + if undo.is_some() { 10.0 + bw + 8.0 } else { 12.0 };
             let nh = 40.0;
-            let r = Rect::new((w - nw) * 0.5, y - nh + (1.0 - e) * 6.0, nw, nh);
+            let _ = w;
+            let r = Rect::new(16.0, y - nh + (1.0 - e) * 6.0 + (1.0 - t_out) * 4.0, nw, nh);
             p.opacity = a;
             p.shadow(r, 12.0, 10.0, 30.0, [0.0, 0.0, 0.0, 0.25]);
             p.rect_border(r, 12.0, SIDE(), 1.0, LINE());
-            p.text_mid(r.x + 12.0, r.cy(), &text, &T125, FG(), Align::Left);
+            p.text_mid(r.x + 12.0, r.cy(), &main, &T125, FG(), Align::Left);
+            if let Some(a) = &api {
+                p.text_mid(r.x + 12.0 + mw, r.cy(), a, &M11, alpha(FG(), 0.7), Align::Left);
+            }
             if let Some(k) = undo {
                 let b = Rect::new(r.r() - 8.0 - bw, r.cy() - 13.0, bw, 26.0);
                 let f = if self.hover == Some(Hit::Undo(k)) { H11() } else { H6() };
