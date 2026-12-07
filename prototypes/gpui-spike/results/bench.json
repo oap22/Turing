@@ -1,0 +1,15 @@
+{
+  "note": "1440x900 logical (1x = 1440x900 px, 2x = 2880x1800 px), headless wgpu on llvmpipe (CPU rasteriser, 20 cores), median of 30. frame = notify+refresh+layout+paint+scene+renderer submit; render+readback = one full offscreen render plus copy to CPU.",
+  "baseline_minimal_effects_off@1x": {"frame_ms_median": 4.399, "render_readback_ms_median": 21.914},
+  "minimal_1backdrop_only@1x": {"frame_ms_median": 4.850, "render_readback_ms_median": 36.185},
+  "minimal_3transforms_only@1x": {"frame_ms_median": 5.259, "render_readback_ms_median": 28.843},
+  "minimal_1backdrop_3transforms@1x": {"frame_ms_median": 5.531, "render_readback_ms_median": 43.919},
+  "baseline_all_effects_off@1x": {"frame_ms_median": 5.261, "render_readback_ms_median": 23.340},
+  "all_3backdrops_3transforms_2blurred_panes@1x": {"frame_ms_median": 5.415, "render_readback_ms_median": 76.577},
+  "baseline_minimal_effects_off@2x": {"frame_ms_median": 5.672, "render_readback_ms_median": 52.602},
+  "minimal_1backdrop_only@2x": {"frame_ms_median": 5.761, "render_readback_ms_median": 68.480},
+  "minimal_3transforms_only@2x": {"frame_ms_median": 5.710, "render_readback_ms_median": 67.788},
+  "minimal_1backdrop_3transforms@2x": {"frame_ms_median": 5.981, "render_readback_ms_median": 81.911},
+  "baseline_all_effects_off@2x": {"frame_ms_median": 6.253, "render_readback_ms_median": 52.995},
+  "all_3backdrops_3transforms_2blurred_panes@2x": {"frame_ms_median": 5.583, "render_readback_ms_median": 130.793}
+}

@@ -1,0 +1,1422 @@
+From 228437c435ead3388c7b261c07dafecbb490a506 Mon Sep 17 00:00:00 2001
+From: Owen Pacetti <oap1722@gmail.com>
+Date: Mon, 7 Dec 2026 12:34:28 -0600
+Subject: [PATCH 4/5] gpui_wgpu: render effect layers, content blur and
+ backdrop blur
+
+Effect lists render into offscreen textures, then composite with an
+affine transform and optional gaussian blur. Backdrops split the main
+pass into segments, copy and blur the target region, and composite it
+inside a rounded rect.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/gpui_wgpu/src/effects.wgsl     | 155 ++++++++
+ crates/gpui_wgpu/src/gpui_wgpu.rs     |   1 +
+ crates/gpui_wgpu/src/wgpu_effects.rs  | 530 ++++++++++++++++++++++++++
+ crates/gpui_wgpu/src/wgpu_renderer.rs | 451 +++++++++++++++++++---
+ 4 files changed, 1078 insertions(+), 59 deletions(-)
+ create mode 100644 crates/gpui_wgpu/src/effects.wgsl
+ create mode 100644 crates/gpui_wgpu/src/wgpu_effects.rs
+
+diff --git a/crates/gpui_wgpu/src/effects.wgsl b/crates/gpui_wgpu/src/effects.wgsl
+new file mode 100644
+index 0000000..f666460
+--- /dev/null
++++ b/crates/gpui_wgpu/src/effects.wgsl
+@@ -0,0 +1,155 @@
++// Shaders for paint effects: gaussian blur passes, and compositing a blurred
++// backdrop or an offscreen effect layer into the target.
++//
++// Every pass draws one rectangle, so all parameters live in one uniform block.
++
++struct EffectParams {
++    // Target positions (device pixels) to source positions: inverse transform.
++    inverse_matrix: vec4<f32>,
++    inverse_translation: vec2<f32>,
++    // Size of the render target of this pass, in pixels.
++    target_size: vec2<f32>,
++    // The rectangle drawn, in target pixels.
++    rect_origin: vec2<f32>,
++    rect_size: vec2<f32>,
++    // Rounded rectangle in source pixels; outside it nothing is drawn.
++    shape_origin: vec2<f32>,
++    shape_size: vec2<f32>,
++    corner_radii: vec4<f32>,
++    // Clip in target pixels.
++    clip_origin: vec2<f32>,
++    clip_size: vec2<f32>,
++    // Source pixels to texture coordinates: uv = (p - texture_origin) * texture_scale.
++    texture_origin: vec2<f32>,
++    texture_scale: vec2<f32>,
++    // Texture coordinates are clamped to this range, so nothing outside the
++    // valid part of a pooled texture is sampled.
++    uv_min: vec2<f32>,
++    uv_max: vec2<f32>,
++    // Blur: texel step in uv, and the standard deviation in texels.
++    direction: vec2<f32>,
++    sigma: f32,
++    // Downsample: how many source texels one target texel covers on each axis.
++    downsample: f32,
++    opacity: f32,
++    // How much the transform scales distances, for antialiasing the shape edge.
++    edge_scale: f32,
++    premultiplied_output: u32,
++    // Backdrops sample the texture at the target position; layers sample it
++    // through the inverse transform.
++    sample_target_position: u32,
++}
++
++@group(0) @binding(0) var<uniform> params: EffectParams;
++@group(1) @binding(0) var t_source: texture_2d<f32>;
++@group(1) @binding(1) var s_source: sampler;
++
++struct RectVarying {
++    @builtin(position) position: vec4<f32>,
++}
++
++@vertex
++fn vs_rect(@builtin(vertex_index) vertex_id: u32) -> RectVarying {
++    let unit = vec2<f32>(f32(vertex_id & 1u), 0.5 * f32(vertex_id & 2u));
++    let position = params.rect_origin + unit * params.rect_size;
++    let device = position / params.target_size * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
++    var out: RectVarying;
++    out.position = vec4<f32>(device, 0.0, 1.0);
++    return out;
++}
++
++fn sample_clamped(uv: vec2<f32>) -> vec4<f32> {
++    return textureSampleLevel(t_source, s_source, clamp(uv, params.uv_min, params.uv_max), 0.0);
++}
++
++// Box-filters `downsample` x `downsample` source texels into one target texel,
++// using bilinear taps that each average a 2x2 block.
++@fragment
++fn fs_downsample(input: RectVarying) -> @location(0) vec4<f32> {
++    let target_position = input.position.xy - params.rect_origin;
++    let source_center = params.texture_origin + target_position * params.downsample;
++    let texel = params.texture_scale;
++    if params.downsample < 1.5 {
++        return sample_clamped(source_center * texel);
++    }
++    let taps = i32(params.downsample * 0.5);
++    var sum = vec4<f32>(0.0);
++    for (var y = 0; y < taps; y++) {
++        for (var x = 0; x < taps; x++) {
++            let offset = vec2<f32>(f32(x), f32(y)) * 2.0 + 1.0 - params.downsample * 0.5;
++            sum += sample_clamped((source_center + offset) * texel);
++        }
++    }
++    return sum / f32(taps * taps);
++}
++
++// One direction of a separable gaussian blur, in texels of the source.
++@fragment
++fn fs_blur(input: RectVarying) -> @location(0) vec4<f32> {
++    let uv = (input.position.xy - params.rect_origin + params.texture_origin) * params.texture_scale;
++    let sigma = max(params.sigma, 0.01);
++    let radius = min(i32(ceil(sigma * 3.0)), 64);
++    var sum = vec4<f32>(0.0);
++    var weight_sum = 0.0;
++    for (var i = -radius; i <= radius; i++) {
++        let x = f32(i);
++        let weight = exp(-0.5 * x * x / (sigma * sigma));
++        sum += sample_clamped(uv + params.direction * x) * weight;
++        weight_sum += weight;
++    }
++    return sum / weight_sum;
++}
++
++fn rounded_rect_sdf(point: vec2<f32>, origin: vec2<f32>, size: vec2<f32>, radii: vec4<f32>) -> f32 {
++    let half_size = size * 0.5;
++    let center_to_point = point - (origin + half_size);
++    // Radii are top left, top right, bottom right, bottom left.
++    var radius = radii.x;
++    if center_to_point.x >= 0.0 {
++        if center_to_point.y < 0.0 {
++            radius = radii.y;
++        } else {
++            radius = radii.z;
++        }
++    } else if center_to_point.y >= 0.0 {
++        radius = radii.w;
++    }
++    let corner_to_point = abs(center_to_point) - half_size + radius;
++    return length(max(corner_to_point, vec2<f32>(0.0)))
++        + min(max(corner_to_point.x, corner_to_point.y), 0.0) - radius;
++}
++
++// Draws the source texture through the inverse transform, inside the rounded
++// rectangle and the clip. The source texture holds premultiplied color.
++@fragment
++fn fs_composite(input: RectVarying) -> @location(0) vec4<f32> {
++    let target_position = input.position.xy;
++    let clip_min = params.clip_origin;
++    let clip_max = params.clip_origin + params.clip_size;
++    if any(target_position < clip_min) || any(target_position >= clip_max) {
++        return vec4<f32>(0.0);
++    }
++    let m = params.inverse_matrix;
++    let source_position = vec2<f32>(
++        m.x * target_position.x + m.y * target_position.y,
++        m.z * target_position.x + m.w * target_position.y,
++    ) + params.inverse_translation;
++    let distance = rounded_rect_sdf(source_position, params.shape_origin, params.shape_size, params.corner_radii);
++    let coverage = saturate(0.5 - distance * params.edge_scale);
++    if coverage <= 0.0 {
++        return vec4<f32>(0.0);
++    }
++    var sample_position = source_position;
++    if params.sample_target_position != 0u {
++        sample_position = target_position;
++    }
++    let uv = (sample_position - params.texture_origin) * params.texture_scale;
++    let color = sample_clamped(uv) * (coverage * params.opacity);
++    if params.premultiplied_output != 0u {
++        return color;
++    }
++    if color.a <= 0.0 {
++        return vec4<f32>(0.0);
++    }
++    return vec4<f32>(color.rgb / color.a, color.a);
++}
+diff --git a/crates/gpui_wgpu/src/gpui_wgpu.rs b/crates/gpui_wgpu/src/gpui_wgpu.rs
+index 29a79af..9fcc4cd 100644
+--- a/crates/gpui_wgpu/src/gpui_wgpu.rs
++++ b/crates/gpui_wgpu/src/gpui_wgpu.rs
+@@ -1,6 +1,7 @@
+ mod cosmic_text_system;
+ mod wgpu_atlas;
+ mod wgpu_context;
++mod wgpu_effects;
+ mod wgpu_renderer;
+ 
+ pub use cosmic_text_system::*;
+diff --git a/crates/gpui_wgpu/src/wgpu_effects.rs b/crates/gpui_wgpu/src/wgpu_effects.rs
+new file mode 100644
+index 0000000..1a1a942
+--- /dev/null
++++ b/crates/gpui_wgpu/src/wgpu_effects.rs
+@@ -0,0 +1,530 @@
++//! Paint effects for the wgpu renderer: gaussian blur, backdrop blur, and
++//! compositing offscreen effect layers with a transform.
++//!
++//! A blur copies (or reads) a region, box-downsamples it by a power of two so
++//! the remaining gaussian is at most a few texels wide, then runs a separable
++//! gaussian at that size. Compositing samples the result with bilinear
++//! filtering, which smooths the upsampling.
++
++use bytemuck::{Pod, Zeroable};
++use gpui::{Bounds, ScaledPixels, TransformationMatrix};
++
++const EFFECT_SHADERS: &str = include_str!("effects.wgsl");
++
++/// The most a blur downsamples, so a large radius still blurs smoothly.
++const MAX_DOWNSAMPLE: u32 = 16;
++/// The widest gaussian, in downsampled texels, before downsampling further.
++const MAX_SIGMA_TEXELS: f32 = 3.0;
++
++#[repr(C)]
++#[derive(Clone, Copy, Pod, Zeroable)]
++pub(crate) struct EffectParams {
++    inverse_matrix: [f32; 4],
++    inverse_translation: [f32; 2],
++    target_size: [f32; 2],
++    rect_origin: [f32; 2],
++    rect_size: [f32; 2],
++    shape_origin: [f32; 2],
++    shape_size: [f32; 2],
++    corner_radii: [f32; 4],
++    clip_origin: [f32; 2],
++    clip_size: [f32; 2],
++    texture_origin: [f32; 2],
++    texture_scale: [f32; 2],
++    uv_min: [f32; 2],
++    uv_max: [f32; 2],
++    direction: [f32; 2],
++    sigma: f32,
++    downsample: f32,
++    opacity: f32,
++    edge_scale: f32,
++    premultiplied_output: u32,
++    sample_target_position: u32,
++}
++
++/// A texture to sample, and how device positions map to its coordinates.
++#[derive(Clone)]
++pub(crate) struct EffectSource {
++    pub view: wgpu::TextureView,
++    /// The device position of texture coordinate zero.
++    pub origin: [f32; 2],
++    /// Device pixels to texture coordinates.
++    pub scale: [f32; 2],
++    pub uv_min: [f32; 2],
++    pub uv_max: [f32; 2],
++}
++
++pub(crate) struct EffectPipelines {
++    downsample: wgpu::RenderPipeline,
++    blur: wgpu::RenderPipeline,
++    /// Drawn inside the main pass, so it has the depth state of the other batches.
++    composite: wgpu::RenderPipeline,
++    params_layout: wgpu::BindGroupLayout,
++    texture_layout: wgpu::BindGroupLayout,
++    sampler: wgpu::Sampler,
++    premultiplied_alpha: bool,
++}
++
++/// Textures reused across frames, grown as needed.
++#[derive(Default)]
++pub(crate) struct EffectTextures {
++    /// Full-size offscreen targets of effect layers, by draw list index.
++    layers: Vec<wgpu::Texture>,
++    /// Ping-pong textures of each blur, by blur slot.
++    blurs: Vec<[wgpu::Texture; 2]>,
++    /// Copies of the target behind each backdrop, by blur slot.
++    backdrop_copies: Vec<wgpu::Texture>,
++}
++
++impl EffectPipelines {
++    pub(crate) fn new(
++        device: &wgpu::Device,
++        target_format: wgpu::TextureFormat,
++        blend: wgpu::BlendState,
++        depth_format: wgpu::TextureFormat,
++        premultiplied_alpha: bool,
++    ) -> Self {
++        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
++            label: Some("gpui_effect_shaders"),
++            source: wgpu::ShaderSource::Wgsl(EFFECT_SHADERS.into()),
++        });
++        let params_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
++            label: Some("effect_params_layout"),
++            entries: &[wgpu::BindGroupLayoutEntry {
++                binding: 0,
++                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
++                ty: wgpu::BindingType::Buffer {
++                    ty: wgpu::BufferBindingType::Uniform,
++                    has_dynamic_offset: false,
++                    min_binding_size: None,
++                },
++                count: None,
++            }],
++        });
++        let texture_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
++            label: Some("effect_texture_layout"),
++            entries: &[
++                wgpu::BindGroupLayoutEntry {
++                    binding: 0,
++                    visibility: wgpu::ShaderStages::FRAGMENT,
++                    ty: wgpu::BindingType::Texture {
++                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
++                        view_dimension: wgpu::TextureViewDimension::D2,
++                        multisampled: false,
++                    },
++                    count: None,
++                },
++                wgpu::BindGroupLayoutEntry {
++                    binding: 1,
++                    visibility: wgpu::ShaderStages::FRAGMENT,
++                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
++                    count: None,
++                },
++            ],
++        });
++        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
++            label: Some("effect_pipeline_layout"),
++            bind_group_layouts: &[Some(&params_layout), Some(&texture_layout)],
++            immediate_size: 0,
++        });
++        let create = |name: &str,
++                      fragment_entry: &str,
++                      blend: Option<wgpu::BlendState>,
++                      depth: Option<wgpu::DepthStencilState>| {
++            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
++                label: Some(name),
++                layout: Some(&layout),
++                vertex: wgpu::VertexState {
++                    module: &module,
++                    entry_point: Some("vs_rect"),
++                    buffers: &[],
++                    compilation_options: wgpu::PipelineCompilationOptions::default(),
++                },
++                fragment: Some(wgpu::FragmentState {
++                    module: &module,
++                    entry_point: Some(fragment_entry),
++                    targets: &[Some(wgpu::ColorTargetState {
++                        format: target_format,
++                        blend,
++                        write_mask: wgpu::ColorWrites::ALL,
++                    })],
++                    compilation_options: wgpu::PipelineCompilationOptions::default(),
++                }),
++                primitive: wgpu::PrimitiveState {
++                    topology: wgpu::PrimitiveTopology::TriangleStrip,
++                    ..Default::default()
++                },
++                depth_stencil: depth,
++                multisample: wgpu::MultisampleState::default(),
++                multiview_mask: None,
++                cache: None,
++            })
++        };
++        let downsample = create("effect_downsample", "fs_downsample", None, None);
++        let blur = create("effect_blur", "fs_blur", None, None);
++        let composite = create(
++            "effect_composite",
++            "fs_composite",
++            Some(blend),
++            Some(wgpu::DepthStencilState {
++                format: depth_format,
++                depth_write_enabled: Some(false),
++                depth_compare: Some(wgpu::CompareFunction::Greater),
++                stencil: wgpu::StencilState::default(),
++                bias: wgpu::DepthBiasState::default(),
++            }),
++        );
++        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
++            label: Some("effect_sampler"),
++            mag_filter: wgpu::FilterMode::Linear,
++            min_filter: wgpu::FilterMode::Linear,
++            address_mode_u: wgpu::AddressMode::ClampToEdge,
++            address_mode_v: wgpu::AddressMode::ClampToEdge,
++            ..Default::default()
++        });
++        Self {
++            downsample,
++            blur,
++            composite,
++            params_layout,
++            texture_layout,
++            sampler,
++            premultiplied_alpha,
++        }
++    }
++
++    fn params_bind_group(&self, device: &wgpu::Device, queue: &wgpu::Queue, params: &EffectParams) -> wgpu::BindGroup {
++        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
++            label: Some("effect_params"),
++            size: std::mem::size_of::<EffectParams>() as u64,
++            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
++            mapped_at_creation: false,
++        });
++        queue.write_buffer(&buffer, 0, bytemuck::bytes_of(params));
++        device.create_bind_group(&wgpu::BindGroupDescriptor {
++            label: Some("effect_params_bind_group"),
++            layout: &self.params_layout,
++            entries: &[wgpu::BindGroupEntry {
++                binding: 0,
++                resource: buffer.as_entire_binding(),
++            }],
++        })
++    }
++
++    fn texture_bind_group(&self, device: &wgpu::Device, view: &wgpu::TextureView) -> wgpu::BindGroup {
++        device.create_bind_group(&wgpu::BindGroupDescriptor {
++            label: Some("effect_texture_bind_group"),
++            layout: &self.texture_layout,
++            entries: &[
++                wgpu::BindGroupEntry {
++                    binding: 0,
++                    resource: wgpu::BindingResource::TextureView(view),
++                },
++                wgpu::BindGroupEntry {
++                    binding: 1,
++                    resource: wgpu::BindingResource::Sampler(&self.sampler),
++                },
++            ],
++        })
++    }
++
++    /// Runs one fullscreen-rectangle pass of `pipeline` into `target`.
++    fn run_pass(
++        &self,
++        device: &wgpu::Device,
++        queue: &wgpu::Queue,
++        encoder: &mut wgpu::CommandEncoder,
++        pipeline: &wgpu::RenderPipeline,
++        target: &wgpu::TextureView,
++        source: &wgpu::TextureView,
++        params: &EffectParams,
++    ) {
++        let params_bind_group = self.params_bind_group(device, queue, params);
++        let texture_bind_group = self.texture_bind_group(device, source);
++        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
++            label: Some("effect_pass"),
++            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
++                view: target,
++                resolve_target: None,
++                ops: wgpu::Operations {
++                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
++                    store: wgpu::StoreOp::Store,
++                },
++                depth_slice: None,
++            })],
++            depth_stencil_attachment: None,
++            ..Default::default()
++        });
++        pass.set_pipeline(pipeline);
++        pass.set_bind_group(0, &params_bind_group, &[]);
++        pass.set_bind_group(1, &texture_bind_group, &[]);
++        pass.draw(0..4, 0..1);
++    }
++
++    /// Blurs `region` (device pixels) of `source`, whose texel (0, 0) is at
++    /// device position `source_origin`. Returns how to sample the result.
++    #[allow(clippy::too_many_arguments)]
++    pub(crate) fn blur(
++        &self,
++        device: &wgpu::Device,
++        queue: &wgpu::Queue,
++        encoder: &mut wgpu::CommandEncoder,
++        textures: &mut EffectTextures,
++        slot: usize,
++        format: wgpu::TextureFormat,
++        source: &wgpu::TextureView,
++        source_size: [u32; 2],
++        source_origin: [f32; 2],
++        region: Bounds<ScaledPixels>,
++        sigma: f32,
++    ) -> EffectSource {
++        let mut downsample = 1;
++        while sigma / downsample as f32 > MAX_SIGMA_TEXELS && downsample < MAX_DOWNSAMPLE {
++            downsample *= 2;
++        }
++        let width = ((region.size.width.0 / downsample as f32).ceil() as u32).max(1);
++        let height = ((region.size.height.0 / downsample as f32).ceil() as u32).max(1);
++        let [first, second] = textures.blur_pair(device, slot, format, width, height);
++        let pool_size = [first.width() as f32, first.height() as f32];
++        let first_view = first.create_view(&wgpu::TextureViewDescriptor::default());
++        let second_view = second.create_view(&wgpu::TextureViewDescriptor::default());
++        let source_texel = [1.0 / source_size[0] as f32, 1.0 / source_size[1] as f32];
++        let pool_texel = [1.0 / pool_size[0], 1.0 / pool_size[1]];
++        let used_min = [0.5 * pool_texel[0], 0.5 * pool_texel[1]];
++        let used_max = [
++            (width as f32 - 0.5) * pool_texel[0],
++            (height as f32 - 0.5) * pool_texel[1],
++        ];
++        let rect = |params: EffectParams| EffectParams {
++            target_size: pool_size,
++            rect_origin: [0.0, 0.0],
++            rect_size: [width as f32, height as f32],
++            ..params
++        };
++
++        let downsample_params = rect(EffectParams {
++            texture_origin: [
++                region.origin.x.0 - source_origin[0],
++                region.origin.y.0 - source_origin[1],
++            ],
++            texture_scale: source_texel,
++            uv_min: [0.0, 0.0],
++            uv_max: [1.0, 1.0],
++            downsample: downsample as f32,
++            ..EffectParams::zeroed()
++        });
++        self.run_pass(device, queue, encoder, &self.downsample, &first_view, source, &downsample_params);
++
++        let sigma = sigma / downsample as f32;
++        let blur_params = |direction: [f32; 2]| {
++            rect(EffectParams {
++                texture_scale: pool_texel,
++                uv_min: used_min,
++                uv_max: used_max,
++                direction,
++                sigma,
++                ..EffectParams::zeroed()
++            })
++        };
++        self.run_pass(device, queue, encoder, &self.blur, &second_view, &first_view, &blur_params([pool_texel[0], 0.0]));
++        self.run_pass(device, queue, encoder, &self.blur, &first_view, &second_view, &blur_params([0.0, pool_texel[1]]));
++
++        EffectSource {
++            view: first_view,
++            origin: [region.origin.x.0, region.origin.y.0],
++            scale: [
++                pool_texel[0] / downsample as f32,
++                pool_texel[1] / downsample as f32,
++            ],
++            uv_min: used_min,
++            uv_max: used_max,
++        }
++    }
++
++    /// Draws `source` into the current pass: through `transform` when
++    /// `sample_through_transform`, inside the transformed rounded rectangle
++    /// `shape`, clipped to `clip`. Positions are device pixels.
++    #[allow(clippy::too_many_arguments)]
++    pub(crate) fn composite(
++        &self,
++        device: &wgpu::Device,
++        queue: &wgpu::Queue,
++        pass: &mut wgpu::RenderPass<'_>,
++        target_size: [f32; 2],
++        source: &EffectSource,
++        transform: TransformationMatrix,
++        sample_through_transform: bool,
++        shape: Bounds<ScaledPixels>,
++        corner_radii: [f32; 4],
++        clip: Bounds<ScaledPixels>,
++        opacity: f32,
++    ) {
++        let Some(inverse) = transform.inverse() else {
++            return;
++        };
++        let drawn = transform
++            .transform_bounds(shape)
++            .intersect(&clip)
++            .intersect(&Bounds {
++                origin: Default::default(),
++                size: gpui::size(ScaledPixels(target_size[0]), ScaledPixels(target_size[1])),
++            });
++        if drawn.is_empty() {
++            return;
++        }
++        let [[a, b], [c, d]] = transform.rotation_scale;
++        let params = EffectParams {
++            inverse_matrix: [
++                inverse.rotation_scale[0][0],
++                inverse.rotation_scale[0][1],
++                inverse.rotation_scale[1][0],
++                inverse.rotation_scale[1][1],
++            ],
++            inverse_translation: inverse.translation,
++            target_size,
++            rect_origin: [drawn.origin.x.0.floor(), drawn.origin.y.0.floor()],
++            rect_size: [drawn.size.width.0.ceil() + 1.0, drawn.size.height.0.ceil() + 1.0],
++            shape_origin: [shape.origin.x.0, shape.origin.y.0],
++            shape_size: [shape.size.width.0, shape.size.height.0],
++            corner_radii,
++            clip_origin: [clip.origin.x.0, clip.origin.y.0],
++            clip_size: [clip.size.width.0, clip.size.height.0],
++            texture_origin: source.origin,
++            texture_scale: source.scale,
++            uv_min: source.uv_min,
++            uv_max: source.uv_max,
++            opacity,
++            edge_scale: (a * d - b * c).abs().sqrt(),
++            premultiplied_output: self.premultiplied_alpha as u32,
++            sample_target_position: (!sample_through_transform) as u32,
++            ..EffectParams::zeroed()
++        };
++        let params_bind_group = self.params_bind_group(device, queue, &params);
++        let texture_bind_group = self.texture_bind_group(device, &source.view);
++        pass.set_pipeline(&self.composite);
++        pass.set_bind_group(0, &params_bind_group, &[]);
++        pass.set_bind_group(1, &texture_bind_group, &[]);
++        pass.draw(0..4, 0..1);
++    }
++}
++
++fn pooled_texture(
++    device: &wgpu::Device,
++    slot: &mut Option<wgpu::Texture>,
++    label: &str,
++    format: wgpu::TextureFormat,
++    width: u32,
++    height: u32,
++    usage: wgpu::TextureUsages,
++) -> wgpu::Texture {
++    if let Some(texture) = slot
++        && texture.width() >= width
++        && texture.height() >= height
++        && texture.format() == format
++    {
++        return texture.clone();
++    }
++    let texture = device.create_texture(&wgpu::TextureDescriptor {
++        label: Some(label),
++        size: wgpu::Extent3d {
++            width: width.next_multiple_of(64),
++            height: height.next_multiple_of(64),
++            depth_or_array_layers: 1,
++        },
++        mip_level_count: 1,
++        sample_count: 1,
++        dimension: wgpu::TextureDimension::D2,
++        format,
++        usage,
++        view_formats: &[],
++    });
++    *slot = Some(texture.clone());
++    texture
++}
++
++fn slot<T>(items: &mut Vec<T>, index: usize) -> Option<T>
++where
++    T: Clone,
++{
++    items.get(index).cloned()
++}
++
++impl EffectTextures {
++    /// The offscreen target of effect layer `index`, exactly `width` x `height`.
++    pub(crate) fn layer(
++        &mut self,
++        device: &wgpu::Device,
++        index: usize,
++        format: wgpu::TextureFormat,
++        width: u32,
++        height: u32,
++    ) -> wgpu::Texture {
++        if let Some(texture) = self.layers.get(index)
++            && texture.width() == width
++            && texture.height() == height
++            && texture.format() == format
++        {
++            return texture.clone();
++        }
++        let texture = device.create_texture(&wgpu::TextureDescriptor {
++            label: Some("effect_layer"),
++            size: wgpu::Extent3d {
++                width,
++                height,
++                depth_or_array_layers: 1,
++            },
++            mip_level_count: 1,
++            sample_count: 1,
++            dimension: wgpu::TextureDimension::D2,
++            format,
++            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
++                | wgpu::TextureUsages::TEXTURE_BINDING
++                | wgpu::TextureUsages::COPY_SRC,
++            view_formats: &[],
++        });
++        while self.layers.len() <= index {
++            self.layers.push(texture.clone());
++        }
++        self.layers[index] = texture.clone();
++        texture
++    }
++
++    fn blur_pair(
++        &mut self,
++        device: &wgpu::Device,
++        index: usize,
++        format: wgpu::TextureFormat,
++        width: u32,
++        height: u32,
++    ) -> [wgpu::Texture; 2] {
++        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
++        let mut pair = slot(&mut self.blurs, index).map(|[first, second]| (Some(first), Some(second))).unwrap_or((None, None));
++        let first = pooled_texture(device, &mut pair.0, "effect_blur", format, width, height, usage);
++        let second = pooled_texture(device, &mut pair.1, "effect_blur", format, width, height, usage);
++        let pair = [first, second];
++        while self.blurs.len() <= index {
++            self.blurs.push(pair.clone());
++        }
++        self.blurs[index] = pair.clone();
++        pair
++    }
++
++    /// A texture at least `width` x `height` to copy the backdrop of blur slot `index` into.
++    pub(crate) fn backdrop_copy(
++        &mut self,
++        device: &wgpu::Device,
++        index: usize,
++        format: wgpu::TextureFormat,
++        width: u32,
++        height: u32,
++    ) -> wgpu::Texture {
++        let usage = wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING;
++        let mut existing = slot(&mut self.backdrop_copies, index);
++        let texture = pooled_texture(device, &mut existing, "effect_backdrop", format, width, height, usage);
++        while self.backdrop_copies.len() <= index {
++            self.backdrop_copies.push(texture.clone());
++        }
++        self.backdrop_copies[index] = texture.clone();
++        texture
++    }
++}
+diff --git a/crates/gpui_wgpu/src/wgpu_renderer.rs b/crates/gpui_wgpu/src/wgpu_renderer.rs
+index e51e866..d52aeca 100644
+--- a/crates/gpui_wgpu/src/wgpu_renderer.rs
++++ b/crates/gpui_wgpu/src/wgpu_renderer.rs
+@@ -1,9 +1,11 @@
++use crate::wgpu_effects::{EffectPipelines, EffectSource, EffectTextures};
+ use crate::{CompositorGpuHint, DeviceErrorState, WgpuAtlas, WgpuContext};
+ use anyhow::{Context as _, Result};
+ use bytemuck::{Pod, Zeroable};
+ use gpui::{
+-    AtlasTextureId, Bounds, DevicePixels, GpuSpecs, PaintedPath, PrimitiveBatch, ScaledPixels,
+-    Scene, Size, get_gamma_correction_ratios, quad_depth, quad_depth_scale,
++    AtlasTextureId, Bounds, DevicePixels, DrawList, EffectLayer, GpuSpecs, PaintedPath,
++    PrimitiveBatch, ScaledPixels, Scene, Size, get_gamma_correction_ratios, quad_depth,
++    quad_depth_scale,
+ };
+ use gpui_util::collections::FxHashMap;
+ use log::warn;
+@@ -75,6 +77,8 @@ const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+ struct DepthTexture {
+     texture: wgpu::Texture,
+     view: wgpu::TextureView,
++    /// Transient depth can't be loaded, which a pass resumed after a backdrop needs.
++    transient: bool,
+ }
+ 
+ #[repr(C)]
+@@ -133,6 +137,7 @@ struct WgpuPipelines {
+     poly_sprites: wgpu::RenderPipeline,
+     #[allow(dead_code)]
+     surfaces: wgpu::RenderPipeline,
++    effects: EffectPipelines,
+     premultiplied_alpha: bool,
+ }
+ 
+@@ -225,6 +230,9 @@ struct WgpuRendererCore {
+     transient_attachments: bool,
+     adapter_info: wgpu::AdapterInfo,
+     depth_texture: Option<DepthTexture>,
++    effect_textures: EffectTextures,
++    /// The format of the render target, which effect textures share.
++    render_format: wgpu::TextureFormat,
+     /// Read by the headless renderer to create its render target.
+     #[cfg(all(
+         not(target_family = "wasm"),
+@@ -467,8 +475,14 @@ impl WgpuRenderer {
+             );
+         }
+ 
++        // Backdrop blurs copy what is drawn so far out of the frame.
++        let usage = if surface_caps.usages.contains(wgpu::TextureUsages::COPY_SRC) {
++            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC
++        } else {
++            wgpu::TextureUsages::RENDER_ATTACHMENT
++        };
+         let surface_config = wgpu::SurfaceConfiguration {
+-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
++            usage,
+             format: surface_format,
+             color_space: wgpu::SurfaceColorSpace::Auto,
+             width: clamped_width.max(1),
+@@ -982,7 +996,16 @@ impl WgpuRendererCore {
+             &shader_module,
+         );
+ 
++        let effects = EffectPipelines::new(
++            device,
++            surface_format,
++            blend_mode,
++            DEPTH_FORMAT,
++            premultiplied_alpha,
++        );
++
+         WgpuPipelines {
++            effects,
+             quads,
+             opaque_quads,
+             shadows,
+@@ -1159,9 +1182,19 @@ impl WgpuRenderer {
+         let frame_view = frame
+             .texture
+             .create_view(&wgpu::TextureViewDescriptor::default());
+-        if let Err(error) =
+-            core.render_frame(scene, &frame_view, size, wgpu::Color::TRANSPARENT, None)
+-        {
++        let frame_texture = frame
++            .texture
++            .usage()
++            .contains(wgpu::TextureUsages::COPY_SRC)
++            .then_some(&frame.texture);
++        if let Err(error) = core.render_frame(
++            scene,
++            &frame_view,
++            frame_texture,
++            size,
++            wgpu::Color::TRANSPARENT,
++            None,
++        ) {
+             log::error!("{error:#}");
+             return false;
+         }
+@@ -1300,6 +1333,8 @@ impl WgpuRendererCore {
+             transient_attachments: context.supports_transient_attachments(),
+             adapter_info: context.adapter.get_info(),
+             depth_texture: None,
++            effect_textures: EffectTextures::default(),
++            render_format: target_format,
+             #[cfg(all(
+                 not(target_family = "wasm"),
+                 any(test, feature = "bench-support", feature = "test-support")
+@@ -1318,6 +1353,7 @@ impl WgpuRendererCore {
+         surface_format: wgpu::TextureFormat,
+         alpha_mode: wgpu::CompositeAlphaMode,
+     ) {
++        self.render_format = surface_format;
+         self.resources.pipelines = Self::create_pipelines(
+             &self.resources.device,
+             &self.resources.bind_group_layouts,
+@@ -1336,6 +1372,7 @@ impl WgpuRendererCore {
+         &mut self,
+         scene: &Scene,
+         target_view: &wgpu::TextureView,
++        target_texture: Option<&wgpu::Texture>,
+         size: Size<DevicePixels>,
+         clear_color: wgpu::Color,
+         queries: Option<&mut (dyn FrameQueries + 'static)>,
+@@ -1366,7 +1403,7 @@ impl WgpuRendererCore {
+             bytemuck::bytes_of(&gamma_params),
+         );
+ 
+-        self.record_frame(scene, target_view, size, clear_color, queries)
++        self.record_frame(scene, target_view, target_texture, size, clear_color, queries)
+             .inspect_err(|_| {
+                 // Queue writes are staged before encoding; flush them even if the frame fails.
+                 self.resources.queue.submit(std::iter::empty());
+@@ -1377,32 +1414,136 @@ impl WgpuRendererCore {
+         &mut self,
+         scene: &Scene,
+         frame_view: &wgpu::TextureView,
++        frame_texture: Option<&wgpu::Texture>,
+         size: Size<DevicePixels>,
+         clear_color: wgpu::Color,
+-        mut queries: Option<&mut (dyn FrameQueries + 'static)>,
++        queries: Option<&mut (dyn FrameQueries + 'static)>,
+     ) -> Result<wgpu::SubmissionIndex> {
++        self.prepare_texture_bind_groups(scene);
++        let has_backdrops = scene.draw_lists().any(|list| !list.backdrops.is_empty());
++        self.ensure_depth_texture(size, has_backdrops);
+         let mut instance_offset = 0;
++        let mut blur_slot = 0;
++
++        // Effect layers are drawn offscreen, innermost first, each in its own
++        // submission because the globals buffer holds one list's parameters.
++        let mut layers = Vec::new();
++        collect_effect_layers(scene, &scene.root(), &mut layers);
++        let mut layer_sources: FxHashMap<u32, EffectSource> = FxHashMap::default();
++        let width = size.width.0 as u32;
++        let height = size.height.0 as u32;
++        for layer in &layers {
++            let device = self.resources.device.clone();
++            let texture = self.effect_textures.layer(
++                &device,
++                layer.list as usize,
++                self.render_format,
++                width,
++                height,
++            );
++            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
++            let mut encoder = self.draw_list(
++                scene.effect_list(layer),
++                &view,
++                Some(&texture),
++                size,
++                wgpu::Color::TRANSPARENT,
++                true,
++                &mut instance_offset,
++                &layer_sources,
++                &mut blur_slot,
++                None,
++            )?;
++            let source = if layer.blur_radius.0 >= 0.5 {
++                let region = layer.source_bounds.intersect(&Bounds {
++                    origin: Default::default(),
++                    size: gpui::size(ScaledPixels(width as f32), ScaledPixels(height as f32)),
++                });
++                let source = self.resources.pipelines.effects.blur(
++                    &self.resources.device,
++                    &self.resources.queue,
++                    &mut encoder,
++                    &mut self.effect_textures,
++                    blur_slot,
++                    self.render_format,
++                    &view,
++                    [width, height],
++                    [0.0, 0.0],
++                    region,
++                    layer.blur_radius.0,
++                );
++                blur_slot += 1;
++                source
++            } else {
++                EffectSource {
++                    view,
++                    origin: [0.0, 0.0],
++                    scale: [1.0 / width as f32, 1.0 / height as f32],
++                    uv_min: [0.0, 0.0],
++                    uv_max: [1.0, 1.0],
++                }
++            };
++            self.resources.queue.submit(std::iter::once(encoder.finish()));
++            layer_sources.insert(layer.list, source);
++        }
++
++        let encoder = self.draw_list(
++            &scene.root(),
++            frame_view,
++            frame_texture,
++            size,
++            clear_color,
++            false,
++            &mut instance_offset,
++            &layer_sources,
++            &mut blur_slot,
++            queries,
++        )?;
++        let submission = self
++            .resources()
++            .queue
++            .submit(std::iter::once(encoder.finish()));
++        Ok(submission)
++    }
++
++    /// Records the passes that draw `list` into `target_view`. The list's
++    /// instance data and globals are written to the queue, so the returned
++    /// encoder must be submitted before the next list is drawn.
++    #[allow(clippy::too_many_arguments)]
++    fn draw_list(
++        &mut self,
++        list: &DrawList,
++        target_view: &wgpu::TextureView,
++        target_texture: Option<&wgpu::Texture>,
++        size: Size<DevicePixels>,
++        clear_color: wgpu::Color,
++        is_layer: bool,
++        instance_offset: &mut u64,
++        layer_sources: &FxHashMap<u32, EffectSource>,
++        blur_slot: &mut usize,
++        mut queries: Option<&mut (dyn FrameQueries + 'static)>,
++    ) -> Result<wgpu::CommandEncoder> {
+         let instance_bindings = self
+-            .write_instances(scene, &mut instance_offset)
++            .write_instances(list, instance_offset)
+             .with_context(|| {
+                 format!(
+                     "scene too large: {} paths, {} shadows, {} quads, {} underlines, {} monochrome sprites, {} subpixel sprites, {} polychrome sprites",
+-                    scene.paths.len(),
+-                    scene.shadows.len(),
+-                    scene.quads.len(),
+-                    scene.underlines.len(),
+-                    scene.monochrome_sprites.len(),
+-                    scene.subpixel_sprites.len(),
+-                    scene.polychrome_sprites.len(),
++                    list.paths.len(),
++                    list.shadows.len(),
++                    list.quads.len(),
++                    list.underlines.len(),
++                    list.monochrome_sprites.len(),
++                    list.subpixel_sprites.len(),
++                    list.polychrome_sprites.len(),
+                 )
+             })?;
+-        let depth_scale = quad_depth_scale(scene.quads.len());
++        let depth_scale = quad_depth_scale(list.quads.len());
+         let globals = GlobalParams {
+             viewport_size: [size.width.0 as f32, size.height.0 as f32],
+             path_paint_base: instance_bindings.path_tiles.paint_base,
+             path_curve_base: instance_bindings.path_tiles.curve_base,
+             depth_scale,
+-            quad_count: scene.quads.len() as u32,
++            quad_count: list.quads.len() as u32,
+             premultiplied_alpha: self.resources().pipelines.premultiplied_alpha as u32,
+             pad: 0,
+         };
+@@ -1411,15 +1552,14 @@ impl WgpuRendererCore {
+             0,
+             bytemuck::bytes_of(&globals),
+         );
+-        self.prepare_texture_bind_groups(scene);
+-        self.ensure_depth_texture(size);
+-        let depth_view = &self
++        let depth_view = self
+             .depth_texture
+             .as_ref()
+             .context("depth texture missing")?
+-            .view;
++            .view
++            .clone();
+         // Quads are written first, so their instance indices are their
+-        // indices in `scene.quads` on both transports, which the quad depths
++        // indices in `list.quads` on both transports, which the quad depths
+         // rely on.
+         debug_assert_eq!(instance_bindings.quads.first_instance, 0);
+ 
+@@ -1430,26 +1570,145 @@ impl WgpuRendererCore {
+                     label: Some("main_encoder"),
+                 });
+ 
+-        {
++        // A backdrop blurs what is drawn before it, so the batches are drawn
++        // in segments, each in its own pass, with the backdrops between them
++        // read back from the target.
++        let batches: Vec<PrimitiveBatch> = list.batches().collect();
++        let mut segments: Vec<(Vec<Range<usize>>, Range<usize>)> = Vec::new();
++        let mut pending_backdrops = Vec::new();
++        let mut segment_start = 0;
++        for (index, batch) in batches.iter().enumerate() {
++            if let PrimitiveBatch::Backdrops(range) = batch {
++                segments.push((
++                    std::mem::take(&mut pending_backdrops),
++                    segment_start..index,
++                ));
++                pending_backdrops.push(range.clone());
++                segment_start = index + 1;
++            }
++        }
++        segments.push((pending_backdrops, segment_start..batches.len()));
++        let viewport_width = size.width.0 as f32;
++        let viewport_height = size.height.0 as f32;
++        let viewport = Bounds {
++            origin: Default::default(),
++            size: gpui::size(ScaledPixels(viewport_width), ScaledPixels(viewport_height)),
++        };
++        let mut quad_cursor: u32 = 0;
++        let mut path_tile_cursor = 0;
++        let segment_count = segments.len();
++        for (segment_index, (backdrop_ranges, batch_range)) in segments.into_iter().enumerate() {
++            let last = segment_index + 1 == segment_count;
++            let mut backdrops = Vec::new();
++            for range in backdrop_ranges {
++                for backdrop in &list.backdrops[range] {
++                    let Some(texture) = target_texture else {
++                        continue;
++                    };
++                    let sigma = backdrop.blur_radius.0;
++                    let shown = backdrop
++                        .transform
++                        .transform_bounds(backdrop.bounds)
++                        .intersect(&backdrop.content_mask.bounds)
++                        .intersect(&viewport);
++                    if shown.is_empty() {
++                        continue;
++                    }
++                    let region = shown.dilate(ScaledPixels(sigma * 3.0)).intersect(&viewport);
++                    let region = Bounds::from_corners(
++                        gpui::point(region.origin.x.floor(), region.origin.y.floor()),
++                        gpui::point(
++                            region.bottom_right().x.ceil().min(ScaledPixels(viewport_width)),
++                            region.bottom_right().y.ceil().min(ScaledPixels(viewport_height)),
++                        ),
++                    );
++                    let copy_width = region.size.width.0 as u32;
++                    let copy_height = region.size.height.0 as u32;
++                    if copy_width == 0 || copy_height == 0 {
++                        continue;
++                    }
++                    let device = self.resources.device.clone();
++                    let copy = self.effect_textures.backdrop_copy(
++                        &device,
++                        *blur_slot,
++                        self.render_format,
++                        copy_width,
++                        copy_height,
++                    );
++                    encoder.copy_texture_to_texture(
++                        wgpu::TexelCopyTextureInfo {
++                            texture,
++                            mip_level: 0,
++                            origin: wgpu::Origin3d {
++                                x: region.origin.x.0 as u32,
++                                y: region.origin.y.0 as u32,
++                                z: 0,
++                            },
++                            aspect: wgpu::TextureAspect::All,
++                        },
++                        wgpu::TexelCopyTextureInfo {
++                            texture: &copy,
++                            mip_level: 0,
++                            origin: wgpu::Origin3d::ZERO,
++                            aspect: wgpu::TextureAspect::All,
++                        },
++                        wgpu::Extent3d {
++                            width: copy_width,
++                            height: copy_height,
++                            depth_or_array_layers: 1,
++                        },
++                    );
++                    let copy_view = copy.create_view(&wgpu::TextureViewDescriptor::default());
++                    let source = self.resources.pipelines.effects.blur(
++                        &self.resources.device,
++                        &self.resources.queue,
++                        &mut encoder,
++                        &mut self.effect_textures,
++                        *blur_slot,
++                        self.render_format,
++                        &copy_view,
++                        [copy.width(), copy.height()],
++                        [region.origin.x.0, region.origin.y.0],
++                        region,
++                        sigma,
++                    );
++                    *blur_slot += 1;
++                    backdrops.push((source, *backdrop));
++                }
++            }
++
++            let first = segment_index == 0;
+             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                 label: Some("main_pass"),
+                 timestamp_writes: queries
+                     .as_deref_mut()
+                     .and_then(|queries| queries.timestamp_writes()),
+                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+-                    view: frame_view,
++                    view: target_view,
+                     resolve_target: None,
+                     ops: wgpu::Operations {
+-                        load: wgpu::LoadOp::Clear(clear_color),
++                        load: if first {
++                            wgpu::LoadOp::Clear(clear_color)
++                        } else {
++                            wgpu::LoadOp::Load
++                        },
+                         store: wgpu::StoreOp::Store,
+                     },
+                     depth_slice: None,
+                 })],
+                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+-                    view: depth_view,
++                    view: &depth_view,
+                     depth_ops: Some(wgpu::Operations {
+-                        load: wgpu::LoadOp::Clear(0.0),
+-                        store: wgpu::StoreOp::Discard,
++                        load: if first {
++                            wgpu::LoadOp::Clear(0.0)
++                        } else {
++                            wgpu::LoadOp::Load
++                        },
++                        store: if last {
++                            wgpu::StoreOp::Discard
++                        } else {
++                            wgpu::StoreOp::Store
++                        },
+                     }),
+                     stencil_ops: None,
+                 }),
+@@ -1460,18 +1719,54 @@ impl WgpuRendererCore {
+             }
+             pass.set_bind_group(0, &self.resources().globals_bind_group, &[]);
+ 
++            if !backdrops.is_empty() {
++                let depth = quad_depth(quad_cursor, depth_scale);
++                pass.set_viewport(0.0, 0.0, viewport_width, viewport_height, depth, depth);
++                for (source, backdrop) in &backdrops {
++                    let radii = backdrop.corner_radii;
++                    self.resources.pipelines.effects.composite(
++                        &self.resources.device,
++                        &self.resources.queue,
++                        &mut pass,
++                        [viewport_width, viewport_height],
++                        source,
++                        backdrop.transform,
++                        false,
++                        backdrop.bounds,
++                        [
++                            radii.top_left.0,
++                            radii.top_right.0,
++                            radii.bottom_right.0,
++                            radii.bottom_left.0,
++                        ],
++                        backdrop.content_mask.bounds,
++                        1.0,
++                    );
++                }
++                pass.set_bind_group(0, &self.resources().globals_bind_group, &[]);
++            }
++
++            // Only this segment's opaque quads may be drawn early: later ones
++            // would show through the next backdrop's blur.
++            let segment_quads: u32 = batches[batch_range.clone()]
++                .iter()
++                .map(|batch| match batch {
++                    PrimitiveBatch::Quads(range) => range.len() as u32,
++                    _ => 0,
++                })
++                .sum();
++            // The opaque quad shader draws front to back: instance i is quad
++            // `quad_count - 1 - i`.
++            let quad_count = list.quads.len() as u32;
++            pass.set_viewport(0.0, 0.0, viewport_width, viewport_height, 0.0, 1.0);
+             self.draw_instances(
+                 &instance_bindings.quads,
+                 &self.resources().pipelines.opaque_quads,
+-                instance_range(0..scene.quads.len()),
++                quad_count - (quad_cursor + segment_quads)..quad_count - quad_cursor,
+                 &mut pass,
+             );
+ 
+-            let viewport_width = size.width.0 as f32;
+-            let viewport_height = size.height.0 as f32;
+-            let mut quad_cursor: u32 = 0;
+-            let mut path_tile_cursor = 0;
+-            for batch in scene.batches() {
++            for batch in batches[batch_range].iter().cloned() {
+                 // Quad shaders assign each quad its own depth.
+                 // In every other batch type, the depth is fixed to the position of the quad cursor.
+                 let (minimum_depth, maximum_depth) = if matches!(&batch, PrimitiveBatch::Quads(_)) {
+@@ -1507,7 +1802,7 @@ impl WgpuRendererCore {
+                     ),
+                     PrimitiveBatch::Paths(range) => {
+                         let tiles_start = path_tile_cursor;
+-                        path_tile_cursor += scene.paths[range]
++                        path_tile_cursor += list.paths[range]
+                             .iter()
+                             .map(PaintedPath::tile_count)
+                             .sum::<usize>();
+@@ -1535,14 +1830,16 @@ impl WgpuRendererCore {
+                     }
+                     PrimitiveBatch::SubpixelSprites { texture_id, range } => {
+                         let resources = self.resources();
++                        // Subpixel blending leaves the target's alpha alone, which
++                        // would make text invisible in a transparent effect layer.
++                        let pipeline = match &resources.pipelines.subpixel_sprites {
++                            Some(pipeline) if !is_layer => pipeline,
++                            _ => &resources.pipelines.mono_sprites,
++                        };
+                         self.draw_sprites(
+                             &instance_bindings.subpixel_sprites,
+                             texture_id,
+-                            resources
+-                                .pipelines
+-                                .subpixel_sprites
+-                                .as_ref()
+-                                .unwrap_or(&resources.pipelines.mono_sprites),
++                            pipeline,
+                             instance_range(range),
+                             &mut pass,
+                         )?;
+@@ -1561,30 +1858,54 @@ impl WgpuRendererCore {
+                     PrimitiveBatch::Surfaces(_surfaces) => {}
+                     // Native views are only composited by the Metal renderer.
+                     PrimitiveBatch::NativeViews(_) => {}
++                    // Segments end before backdrops.
++                    PrimitiveBatch::Backdrops(_) => {}
++                    PrimitiveBatch::Effects(range) => {
++                        for layer in &list.effects[range] {
++                            let Some(source) = layer_sources.get(&layer.list) else {
++                                continue;
++                            };
++                            self.resources.pipelines.effects.composite(
++                                &self.resources.device,
++                                &self.resources.queue,
++                                &mut pass,
++                                [viewport_width, viewport_height],
++                                source,
++                                layer.transform,
++                                true,
++                                layer.source_bounds,
++                                [0.0; 4],
++                                layer.content_mask.bounds,
++                                layer.opacity,
++                            );
++                        }
++                        pass.set_bind_group(0, &self.resources().globals_bind_group, &[]);
++                    }
+                 }
+             }
+-            if let Some(queries) = queries {
++            if let Some(queries) = queries.as_deref_mut() {
+                 queries.pass_ending(&mut pass);
+             }
+         }
+-
+-        let submission = self
+-            .resources()
+-            .queue
+-            .submit(std::iter::once(encoder.finish()));
+-        Ok(submission)
++        Ok(encoder)
+     }
+ 
+-    fn ensure_depth_texture(&mut self, size: Size<DevicePixels>) {
++    fn ensure_depth_texture(&mut self, size: Size<DevicePixels>, needs_load: bool) {
+         let width = size.width.0 as u32;
+         let height = size.height.0 as u32;
++        // Once a frame needed a loadable depth texture, keep it, so frames that
++        // alternate don't recreate it.
++        let transient = self.transient_attachments
++            && !needs_load
++            && self.depth_texture.as_ref().is_none_or(|depth| depth.transient);
+         if let Some(depth_texture) = &self.depth_texture
+             && depth_texture.texture.width() == width
+             && depth_texture.texture.height() == height
++            && depth_texture.transient == transient
+         {
+             return;
+         }
+-        let usage = if self.transient_attachments {
++        let usage = if transient {
+             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TRANSIENT_ATTACHMENT
+         } else {
+             wgpu::TextureUsages::RENDER_ATTACHMENT
+@@ -1607,12 +1928,16 @@ impl WgpuRendererCore {
+                 view_formats: &[],
+             });
+         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+-        self.depth_texture = Some(DepthTexture { texture, view });
++        self.depth_texture = Some(DepthTexture {
++            texture,
++            view,
++            transient,
++        });
+     }
+ 
+     fn write_instances(
+         &mut self,
+-        scene: &Scene,
++        scene: &DrawList,
+         instance_offset: &mut u64,
+     ) -> Result<InstanceBindings> {
+         Ok(InstanceBindings {
+@@ -1676,7 +2001,7 @@ impl WgpuRendererCore {
+ 
+     fn prepare_texture_bind_groups(&mut self, scene: &Scene) {
+         let mut texture_ids = SmallVec::<[AtlasTextureId; 8]>::new();
+-        for batch in scene.batches() {
++        for batch in scene.draw_lists().flat_map(|list| list.batches()) {
+             let texture_id = match batch {
+                 PrimitiveBatch::MonochromeSprites { texture_id, .. }
+                 | PrimitiveBatch::SubpixelSprites { texture_id, .. }
+@@ -1892,7 +2217,7 @@ impl WgpuRendererCore {
+ 
+     fn write_path_tiles(
+         &mut self,
+-        scene: &Scene,
++        scene: &DrawList,
+         instance_offset: &mut u64,
+     ) -> Result<PathTileBinding> {
+         let mut paint_data = Vec::with_capacity(scene.paths.len());
+@@ -2607,12 +2932,12 @@ impl WgpuHeadlessRenderer {
+     ) -> anyhow::Result<()> {
+         self.check_gpu_errors()?;
+         self.ensure_render_target(size)?;
+-        let view = self
++        let target = self
+             .render_target
+             .as_ref()
+-            .ok_or_else(|| anyhow::anyhow!("Headless render target was not created"))?
+-            .view
+-            .clone();
++            .ok_or_else(|| anyhow::anyhow!("Headless render target was not created"))?;
++        let view = target.view.clone();
++        let texture = target.texture.clone();
+         #[cfg(feature = "bench-support")]
+         let recorded_frame = self.gpu_frame_profiler.is_some() && time_on_gpu;
+         #[cfg(feature = "bench-support")]
+@@ -2631,7 +2956,7 @@ impl WgpuHeadlessRenderer {
+         };
+         let result = self
+             .core
+-            .render_frame(scene, &view, size, wgpu::Color::BLACK, queries);
++            .render_frame(scene, &view, Some(&texture), size, wgpu::Color::BLACK, queries);
+         #[cfg(feature = "bench-support")]
+         if result.is_err() && recorded_frame {
+             if let Some(profiler) = &mut self.gpu_frame_profiler {
+@@ -2799,6 +3124,14 @@ trait FrameQueries {
+     fn pass_ending(&mut self, pass: &mut wgpu::RenderPass<'_>);
+ }
+ 
++/// The effect layers in `list` and the lists nested in them, innermost first.
++fn collect_effect_layers(scene: &Scene, list: &DrawList, layers: &mut Vec<EffectLayer>) {
++    for layer in &list.effects {
++        collect_effect_layers(scene, scene.effect_list(layer), layers);
++        layers.push(*layer);
++    }
++}
++
+ fn instance_range(range: Range<usize>) -> Range<u32> {
+     range.start as u32..range.end as u32
+ }
+-- 
+2.43.0
+

@@ -1,0 +1,52 @@
+From 4cfb83a37795f9767de748c95118feee0bc052a3 Mon Sep 17 00:00:00 2001
+From: Owen Pacetti <oap1722@gmail.com>
+Date: Mon, 7 Dec 2026 12:34:28 -0600
+Subject: [PATCH 3/5] gpui: expose scene draw lists for renderers
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/gpui/src/scene.rs | 14 ++++++++++++--
+ 1 file changed, 12 insertions(+), 2 deletions(-)
+
+diff --git a/crates/gpui/src/scene.rs b/crates/gpui/src/scene.rs
+index f083469..6d8b03e 100644
+--- a/crates/gpui/src/scene.rs
++++ b/crates/gpui/src/scene.rs
+@@ -105,6 +105,16 @@ impl Scene {
+         self.animations.clear();
+     }
+ 
++    /// The list drawn into the window.
++    pub fn root(&self) -> &DrawList {
++        &self.root
++    }
++
++    /// Every draw list: the root, then those of effect layers.
++    pub fn draw_lists(&self) -> impl Iterator<Item = &DrawList> {
++        std::iter::once(&self.root).chain(&self.effect_lists)
++    }
++
+     /// The draw list of an [`EffectLayer`], drawn offscreen before the layer
+     /// is composited.
+     pub fn effect_list(&self, layer: &EffectLayer) -> &DrawList {
+@@ -1014,7 +1024,7 @@ impl<'a> Iterator for BatchIterator<'a> {
+     }
+ }
+ 
+-#[derive(Debug)]
++#[derive(Clone, Debug)]
+ #[cfg_attr(
+     all(
+         any(target_os = "linux", target_os = "freebsd"),
+@@ -1244,7 +1254,7 @@ impl TransformationMatrix {
+     }
+ 
+     /// The smallest bounds that contain `bounds` once it is transformed.
+-    pub(crate) fn transform_bounds(&self, bounds: Bounds<ScaledPixels>) -> Bounds<ScaledPixels> {
++    pub fn transform_bounds(&self, bounds: Bounds<ScaledPixels>) -> Bounds<ScaledPixels> {
+         if *self == Self::unit() {
+             return bounds;
+         }
+-- 
+2.43.0
+

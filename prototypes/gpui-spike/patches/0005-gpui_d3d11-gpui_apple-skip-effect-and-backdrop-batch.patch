@@ -1,0 +1,45 @@
+From ebbffac092c282438b38fc64638c08ec2e26038b Mon Sep 17 00:00:00 2001
+From: Owen Pacetti <oap1722@gmail.com>
+Date: Mon, 7 Dec 2026 12:39:22 -0600
+Subject: [PATCH 5/5] gpui_d3d11, gpui_apple: skip effect and backdrop batches
+
+Not ported yet. Keeps both renderers compiling with the new batch kinds.
+D3D11 checked by a Windows cross-build; Metal untested.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/gpui_apple/src/metal_renderer.rs   | 3 +++
+ crates/gpui_d3d11/src/directx_renderer.rs | 3 +++
+ 2 files changed, 6 insertions(+)
+
+diff --git a/crates/gpui_apple/src/metal_renderer.rs b/crates/gpui_apple/src/metal_renderer.rs
+index 72f4643..f001be9 100644
+--- a/crates/gpui_apple/src/metal_renderer.rs
++++ b/crates/gpui_apple/src/metal_renderer.rs
+@@ -822,6 +822,9 @@ impl MetalRenderer {
+                     self.draw_native_views(range, instance_bindings, &command_encoder)
+                 }
+                 PrimitiveBatch::SubpixelSprites { .. } => unreachable!(),
++                // Spike: effect layers and backdrop blur are not ported to Metal yet.
++                // See prototypes/gpui-spike/SPIKE.md in the Turing repo for the plan.
++                PrimitiveBatch::Backdrops(_) | PrimitiveBatch::Effects(_) => {}
+             }
+         }
+ 
+diff --git a/crates/gpui_d3d11/src/directx_renderer.rs b/crates/gpui_d3d11/src/directx_renderer.rs
+index 00a2153..b4dac09 100644
+--- a/crates/gpui_d3d11/src/directx_renderer.rs
++++ b/crates/gpui_d3d11/src/directx_renderer.rs
+@@ -489,6 +489,9 @@ impl D3D11Renderer {
+                 PrimitiveBatch::Surfaces(range) => self.draw_surfaces(&scene.surfaces[range]),
+                 // Native views are only composited on macOS.
+                 PrimitiveBatch::NativeViews(_) => Ok(()),
++                // Spike: effect layers and backdrop blur are not ported to D3D11 yet.
++                // Content inside a transformed or blurred element is not drawn here.
++                PrimitiveBatch::Backdrops(_) | PrimitiveBatch::Effects(_) => Ok(()),
+             }
+             .with_context(|| {
+                 format!(
+-- 
+2.43.0
+

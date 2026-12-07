@@ -1,0 +1,51 @@
+{
+  "note": "1440x900 logical (1x = 1440x900 px, 2x = 2880x1800 px), headless wgpu on Windows 11, NVIDIA RTX Spark N1X via Vulkan (same exe code, cross-built), median of 30. frame = notify+refresh+layout+paint+scene+renderer submit; render+readback = one full offscreen render plus copy to CPU.",
+  "baseline_minimal_effects_off@1x": {
+    "frame_ms_median": 3.563,
+    "render_readback_ms_median": 3.871
+  },
+  "minimal_1backdrop_only@1x": {
+    "frame_ms_median": 3.949,
+    "render_readback_ms_median": 4.804
+  },
+  "minimal_3transforms_only@1x": {
+    "frame_ms_median": 3.329,
+    "render_readback_ms_median": 4.418
+  },
+  "minimal_1backdrop_3transforms@1x": {
+    "frame_ms_median": 3.547,
+    "render_readback_ms_median": 6.019
+  },
+  "baseline_all_effects_off@1x": {
+    "frame_ms_median": 3.617,
+    "render_readback_ms_median": 5.829
+  },
+  "all_3backdrops_3transforms_2blurred_panes@1x": {
+    "frame_ms_median": 3.661,
+    "render_readback_ms_median": 5.358
+  },
+  "baseline_minimal_effects_off@2x": {
+    "frame_ms_median": 4.003,
+    "render_readback_ms_median": 6.597
+  },
+  "minimal_1backdrop_only@2x": {
+    "frame_ms_median": 3.853,
+    "render_readback_ms_median": 9.812
+  },
+  "minimal_3transforms_only@2x": {
+    "frame_ms_median": 3.948,
+    "render_readback_ms_median": 8.731
+  },
+  "minimal_1backdrop_3transforms@2x": {
+    "frame_ms_median": 3.884,
+    "render_readback_ms_median": 9.521
+  },
+  "baseline_all_effects_off@2x": {
+    "frame_ms_median": 4.375,
+    "render_readback_ms_median": 10.433
+  },
+  "all_3backdrops_3transforms_2blurred_panes@2x": {
+    "frame_ms_median": 4.187,
+    "render_readback_ms_median": 8.991
+  }
+}

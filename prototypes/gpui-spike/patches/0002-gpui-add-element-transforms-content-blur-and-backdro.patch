@@ -1,0 +1,1070 @@
+From 4c8a3884cd1bd9afa555343725ba05e76a87120f Mon Sep 17 00:00:00 2001
+From: Owen Pacetti <oap1722@gmail.com>
+Date: Mon, 7 Dec 2026 12:13:28 -0600
+Subject: [PATCH 2/5] gpui: add element transforms, content blur and backdrop
+ blur to the scene
+
+Scene now holds one DrawList per render target. Window::with_effect paints a
+subtree into its own draw list, which the renderer draws offscreen and
+composites with a transform and a gaussian blur (Primitive::Effect).
+Window::paint_backdrop_blur inserts Primitive::Backdrop, which blurs what is
+already drawn behind a (transformed) rounded rectangle.
+
+Styled gains transform/scale/rotate/transform_origin, blur and backdrop_blur.
+Div applies them, and hit testing follows the transform (Hitbox::transform).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/gpui/src/elements/div.rs |  22 ++
+ crates/gpui/src/scene.rs        | 448 +++++++++++++++++++++++++++-----
+ crates/gpui/src/style.rs        |  67 +++++
+ crates/gpui/src/styled.rs       |  40 +++
+ crates/gpui/src/window.rs       |  84 +++++-
+ 5 files changed, 590 insertions(+), 71 deletions(-)
+
+diff --git a/crates/gpui/src/elements/div.rs b/crates/gpui/src/elements/div.rs
+index 217e337..c858c66 100644
+--- a/crates/gpui/src/elements/div.rs
++++ b/crates/gpui/src/elements/div.rs
+@@ -2473,6 +2473,11 @@ impl Interactivity {
+                     }
+                 }
+ 
++                let hit_transform = style
++                    .transform
++                    .filter(|transform| !transform.is_identity())
++                    .map(|transform| transform.to_matrix(bounds, 1.));
++                window.with_hit_transform(hit_transform, |window| {
+                 window.with_text_style(style.text_style().cloned(), |window| {
+                     window.with_content_mask(
+                         style.overflow_mask(bounds, window.rem_size()),
+@@ -2505,6 +2510,7 @@ impl Interactivity {
+                         },
+                     )
+                 })
++                })
+             },
+         )
+     }
+@@ -2655,6 +2661,21 @@ impl Interactivity {
+                     tab_group = self.tab_index;
+                 }
+ 
++                let transform = style
++                    .transform
++                    .filter(|transform| !transform.is_identity())
++                    .map(|transform| transform.to_matrix(bounds, window.scale_factor()));
++                if let Some(blur_radius) = style.backdrop_blur
++                    && blur_radius > Pixels::ZERO
++                {
++                    let corner_radii = style
++                        .corner_radii
++                        .to_pixels(window.rem_size())
++                        .clamp_radii_for_quad_size(bounds.size);
++                    window.paint_backdrop_blur(bounds, corner_radii, blur_radius, transform);
++                }
++                let blur_radius = style.blur.unwrap_or_default();
++                window.with_effect(transform, blur_radius, |window| {
+                 window.with_element_opacity(style.opacity, |window| {
+                     style.paint(bounds, window, cx, |window: &mut Window, cx: &mut App| {
+                         window.with_text_style(style.text_style().cloned(), |window| {
+@@ -2746,6 +2767,7 @@ impl Interactivity {
+                         });
+                     });
+                 });
++                });
+ 
+                 ((), element_state)
+             },
+diff --git a/crates/gpui/src/scene.rs b/crates/gpui/src/scene.rs
+index b9f2d82..f083469 100644
+--- a/crates/gpui/src/scene.rs
++++ b/crates/gpui/src/scene.rs
+@@ -48,10 +48,11 @@ struct Layer {
+     has_native_view: bool,
+ }
+ 
++/// The primitives drawn into one render target: the window, or the offscreen
++/// texture of an [`EffectLayer`].
+ #[derive(Default)]
+ #[expect(missing_docs)]
+-pub struct Scene {
+-    pub(crate) paint_operations: Vec<PaintOperation>,
++pub struct DrawList {
+     primitive_bounds: BoundsTree,
+     layer_stack: Vec<usize>,
+     layers: VecDeque<Layer>,
+@@ -64,28 +65,61 @@ pub struct Scene {
+     pub polychrome_sprites: Vec<PolychromeSprite>,
+     pub surfaces: Vec<PaintSurface>,
+     pub native_views: Vec<PaintNativeView>,
++    pub backdrops: Vec<BackdropBlur>,
++    pub effects: Vec<EffectLayer>,
++    /// The union of the clipped bounds of everything inserted.
++    content_bounds: Option<Bounds<ScaledPixels>>,
++}
++
++/// An effect pushed with [`Scene::push_effect`] whose draw list is still open.
++struct OpenEffect {
++    list: usize,
++    effect: PaintEffect,
++}
++
++#[derive(Default)]
++#[expect(missing_docs)]
++pub struct Scene {
++    pub(crate) paint_operations: Vec<PaintOperation>,
++    root: DrawList,
++    effect_lists: Vec<DrawList>,
++    effect_stack: Vec<OpenEffect>,
+     animations: Vec<SpriteAnimation>,
+ }
+ 
++impl std::ops::Deref for Scene {
++    type Target = DrawList;
++
++    fn deref(&self) -> &DrawList {
++        &self.root
++    }
++}
++
+ #[expect(missing_docs)]
+ impl Scene {
+     pub fn clear(&mut self) {
+         self.paint_operations.clear();
+-        self.primitive_bounds.clear();
+-        self.layer_stack.clear();
+-        self.layers.clear();
+-        self.paths.clear();
+-        self.shadows.clear();
+-        self.quads.clear();
+-        self.underlines.clear();
+-        self.monochrome_sprites.clear();
+-        self.subpixel_sprites.clear();
+-        self.polychrome_sprites.clear();
+-        self.surfaces.clear();
+-        self.native_views.clear();
++        self.root.clear();
++        self.effect_lists.clear();
++        self.effect_stack.clear();
+         self.animations.clear();
+     }
+ 
++    /// The draw list of an [`EffectLayer`], drawn offscreen before the layer
++    /// is composited.
++    pub fn effect_list(&self, layer: &EffectLayer) -> &DrawList {
++        &self.effect_lists[layer.list as usize]
++    }
++
++    /// Splits the borrow: the list being painted into, and the paint operations.
++    fn current_list(&mut self) -> (&mut DrawList, &[PaintOperation]) {
++        let list = match self.effect_stack.last() {
++            Some(open) => &mut self.effect_lists[open.list],
++            None => &mut self.root,
++        };
++        (list, &self.paint_operations)
++    }
++
+     /// Inserts a sprite that [`Self::advance_animations`] keeps moving. The
+     /// sprite's color is taken as its color before the animation's alpha.
+     pub(crate) fn insert_animated_sprite(
+@@ -93,6 +127,12 @@ impl Scene {
+         mut sprite: MonochromeSprite,
+         mut animation: SpriteAnimation,
+     ) {
++        // Animations only move sprites of the root list; inside an effect the
++        // sprite is drawn in its first pose.
++        if !self.effect_stack.is_empty() {
++            self.try_insert_primitive(sprite.into());
++            return;
++        }
+         sprite.animation = SpriteAnimationId(self.animations.len() as u32);
+         animation.base_color = sprite.color;
+         if self.try_insert_primitive(sprite.into()) {
+@@ -119,7 +159,8 @@ impl Scene {
+     /// synced animation clock, without the scene being rebuilt.
+     pub(crate) fn advance_animations(&mut self, elapsed: Duration) {
+         for animation in &self.animations {
+-            let Some(sprite) = self.monochrome_sprites.get_mut(animation.sprite_index) else {
++            let Some(sprite) = self.root.monochrome_sprites.get_mut(animation.sprite_index)
++            else {
+                 continue;
+             };
+             let pose = animation.transformation.at(elapsed);
+@@ -133,41 +174,173 @@ impl Scene {
+     }
+ 
+     pub fn push_layer(&mut self) {
++        self.current_list().0.push_layer();
++        self.paint_operations.push(PaintOperation::StartLayer);
++    }
++
++    pub fn pop_layer(&mut self) {
++        let (list, operations) = self.current_list();
++        list.pop_layer(operations);
++        self.paint_operations.push(PaintOperation::EndLayer);
++    }
++
++    /// Starts drawing into a new draw list, which is drawn offscreen and then
++    /// composited with `effect`'s transform and blur where [`Self::pop_effect`]
++    /// is called.
++    pub fn push_effect(&mut self, effect: PaintEffect) {
++        self.effect_stack.push(OpenEffect {
++            list: self.effect_lists.len(),
++            effect,
++        });
++        self.effect_lists.push(DrawList::default());
++        self.paint_operations.push(PaintOperation::StartEffect(effect));
++    }
++
++    pub fn pop_effect(&mut self) {
++        let Some(open) = self.effect_stack.pop() else {
++            debug_assert!(false, "unbalanced scene effects");
++            return;
++        };
++        let list = &mut self.effect_lists[open.list];
++        debug_assert!(list.layer_stack.is_empty(), "unbalanced layers in effect");
++        let layer = list.content_bounds.map(|content_bounds| {
++            let effect = open.effect;
++            // Blurred content spreads about three standard deviations.
++            let source_bounds = content_bounds.dilate(ScaledPixels(effect.blur_radius.0 * 3.0));
++            EffectLayer {
++                order: 0,
++                list: open.list as u32,
++                bounds: effect.transform.transform_bounds(source_bounds),
++                source_bounds,
++                content_mask: effect.content_mask,
++                transform: effect.transform,
++                blur_radius: effect.blur_radius,
++                opacity: effect.opacity,
++            }
++        });
++        if let Some(layer) = layer {
++            let index = self.paint_operations.len();
++            let (list, _) = self.current_list();
++            if !list.try_insert_primitive(&Primitive::Effect(layer), index) {
++                self.paint_operations.push(PaintOperation::EndEffect(None));
++                return;
++            }
++        }
++        self.paint_operations.push(PaintOperation::EndEffect(layer));
++    }
++
++    pub fn insert_primitive(&mut self, primitive: impl Into<Primitive>) {
++        self.try_insert_primitive(primitive.into());
++    }
++
++    /// Returns whether the primitive was kept, rather than clipped away.
++    fn try_insert_primitive(&mut self, primitive: Primitive) -> bool {
++        let index = self.paint_operations.len();
++        let (list, _) = self.current_list();
++        if !list.try_insert_primitive(&primitive, index) {
++            return false;
++        }
++        self.paint_operations
++            .push(PaintOperation::Primitive(primitive));
++        true
++    }
++
++    pub fn replay(&mut self, range: Range<usize>, prev_scene: &Scene) {
++        for operation in &prev_scene.paint_operations[range] {
++            match operation {
++                PaintOperation::Primitive(primitive) => {
++                    // Animation ids index the scene they were inserted into.
++                    if let Primitive::MonochromeSprite(sprite) = primitive
++                        && let Some(animation) =
++                            prev_scene.animations.get(sprite.animation.0 as usize)
++                    {
++                        self.insert_animated_sprite(*sprite, *animation);
++                    } else {
++                        self.insert_primitive(primitive.clone());
++                    }
++                }
++                PaintOperation::StartLayer => self.push_layer(),
++                PaintOperation::EndLayer => self.pop_layer(),
++                PaintOperation::StartEffect(effect) => self.push_effect(*effect),
++                PaintOperation::EndEffect(_) => self.pop_effect(),
++            }
++        }
++    }
++
++    pub fn finish(&mut self) {
++        debug_assert!(self.effect_stack.is_empty(), "unbalanced scene effects");
++        let keys = &mut Vec::new();
++        self.root.finish(keys);
++        for list in &mut self.effect_lists {
++            list.finish(keys);
++        }
++        self.root
++            .keep_first_painted_native_views(&self.paint_operations);
++
++        // Sorting moved the sprites, so animations learn where theirs ended up.
++        if !self.animations.is_empty() {
++            for (index, sprite) in self.root.monochrome_sprites.iter().enumerate() {
++                if let Some(animation) = self.animations.get_mut(sprite.animation.0 as usize) {
++                    animation.sprite_index = index;
++                }
++            }
++        }
++    }
++}
++
++#[expect(missing_docs)]
++impl DrawList {
++    fn clear(&mut self) {
++        self.primitive_bounds.clear();
++        self.layer_stack.clear();
++        self.layers.clear();
++        self.paths.clear();
++        self.shadows.clear();
++        self.quads.clear();
++        self.underlines.clear();
++        self.monochrome_sprites.clear();
++        self.subpixel_sprites.clear();
++        self.polychrome_sprites.clear();
++        self.surfaces.clear();
++        self.native_views.clear();
++        self.backdrops.clear();
++        self.effects.clear();
++        self.content_bounds = None;
++    }
++
++    fn push_layer(&mut self) {
+         self.layer_stack.push(self.layers.len());
+         self.layers.push_back(Layer {
+             primitives: SmallVec::new(),
+             bounds: Bounds::default(),
+             max_kind: PrimitiveKind::Shadow,
+-            max_shared_kind: PrimitiveKind::NativeView,
++            max_shared_kind: PrimitiveKind::MAX,
+             has_native_view: false,
+         });
+-        self.paint_operations.push(PaintOperation::StartLayer);
+     }
+ 
+-    pub fn pop_layer(&mut self) {
++    fn pop_layer(&mut self, operations: &[PaintOperation]) {
+         self.layer_stack.pop();
+         if self.layer_stack.is_empty() {
+             while let Some(layer) = self.layers.pop_front() {
+-                self.insert_layer(layer);
++                self.insert_layer(layer, operations);
+             }
+         }
+-        self.paint_operations.push(PaintOperation::EndLayer);
+     }
+ 
+-    fn insert_layer(&mut self, layer: Layer) {
++    fn insert_layer(&mut self, layer: Layer, operations: &[PaintOperation]) {
+         if layer.primitives.is_empty() {
+             return;
+         }
+         if layer.has_native_view {
+-            self.insert_layer_around_native_views(layer);
++            self.insert_layer_around_native_views(layer, operations);
+             return;
+         }
+         let order =
+             self.primitive_bounds
+                 .insert(layer.bounds, layer.max_kind, layer.max_shared_kind);
+         for index in layer.primitives.into_iter().flatten() {
+-            if let PaintOperation::Primitive(primitive) = &self.paint_operations[index] {
+-                let primitive = primitive.clone();
++            if let Some(primitive) = operations[index].primitive() {
+                 self.push_primitive(primitive, order);
+             }
+         }
+@@ -179,13 +352,12 @@ impl Scene {
+     /// are drawn by kind and not in the order they were painted. A native
+     /// view erases what is drawn before it, so the layer is inserted in parts:
+     /// what was painted before each view, the view, and what was painted after.
+-    fn insert_layer_around_native_views(&mut self, layer: Layer) {
++    fn insert_layer_around_native_views(&mut self, layer: Layer, operations: &[PaintOperation]) {
+         let mut part = Vec::new();
+         for index in layer.primitives.into_iter().flatten() {
+-            let PaintOperation::Primitive(primitive) = &self.paint_operations[index] else {
++            let Some(primitive) = operations[index].primitive() else {
+                 continue;
+             };
+-            let primitive = primitive.clone();
+             if primitive.kind() == PrimitiveKind::NativeView {
+                 self.insert_layer_part(std::mem::take(&mut part));
+                 self.insert_layer_part(vec![primitive]);
+@@ -202,7 +374,7 @@ impl Scene {
+         };
+         let mut bounds = first.clipped_bounds();
+         let mut max_kind = PrimitiveKind::Shadow;
+-        let mut max_shared_kind = PrimitiveKind::NativeView;
++        let mut max_shared_kind = PrimitiveKind::MAX;
+         for primitive in &primitives {
+             let kind = primitive.kind();
+             bounds = bounds.join(&primitive.clipped_bounds());
+@@ -217,16 +389,17 @@ impl Scene {
+         }
+     }
+ 
+-    pub fn insert_primitive(&mut self, primitive: impl Into<Primitive>) {
+-        self.try_insert_primitive(primitive.into());
+-    }
+-
+     /// Returns whether the primitive was kept, rather than clipped away.
+-    fn try_insert_primitive(&mut self, primitive: Primitive) -> bool {
++    /// `index` is where its paint operation goes.
++    fn try_insert_primitive(&mut self, primitive: &Primitive, index: usize) -> bool {
+         let clipped_bounds = primitive.clipped_bounds();
+         if clipped_bounds.is_empty() {
+             return false;
+         }
++        self.content_bounds = Some(match self.content_bounds {
++            Some(bounds) => bounds.union(&clipped_bounds),
++            None => clipped_bounds,
++        });
+ 
+         let kind = primitive.kind();
+         if let Some(&layer) = self.layer_stack.last()
+@@ -236,7 +409,6 @@ impl Scene {
+             layer.max_kind = layer.max_kind.max(kind);
+             layer.max_shared_kind = layer.max_shared_kind.min(kind.max_shared_kind());
+             layer.has_native_view |= kind == PrimitiveKind::NativeView;
+-            let index = self.paint_operations.len();
+             match layer.primitives.last_mut() {
+                 Some(range) if range.end == index => range.end += 1,
+                 _ => layer.primitives.push(index..index + 1),
+@@ -247,8 +419,6 @@ impl Scene {
+                 .insert(clipped_bounds, kind, kind.max_shared_kind());
+             self.push_primitive(primitive.clone(), order);
+         }
+-        self.paint_operations
+-            .push(PaintOperation::Primitive(primitive));
+         true
+     }
+ 
+@@ -280,32 +450,16 @@ impl Scene {
+                 order,
+                 ..native_view
+             }),
++            Primitive::Backdrop(backdrop) => self.backdrops.push(BackdropBlur {
++                order,
++                ..backdrop
++            }),
++            Primitive::Effect(effect) => self.effects.push(EffectLayer { order, ..effect }),
+         }
+     }
+ 
+-    pub fn replay(&mut self, range: Range<usize>, prev_scene: &Scene) {
+-        for operation in &prev_scene.paint_operations[range] {
+-            match operation {
+-                PaintOperation::Primitive(primitive) => {
+-                    // Animation ids index the scene they were inserted into.
+-                    if let Primitive::MonochromeSprite(sprite) = primitive
+-                        && let Some(animation) =
+-                            prev_scene.animations.get(sprite.animation.0 as usize)
+-                    {
+-                        self.insert_animated_sprite(*sprite, *animation);
+-                    } else {
+-                        self.insert_primitive(primitive.clone());
+-                    }
+-                }
+-                PaintOperation::StartLayer => self.push_layer(),
+-                PaintOperation::EndLayer => self.pop_layer(),
+-            }
+-        }
+-    }
+-
+-    pub fn finish(&mut self) {
++    fn finish(&mut self, keys: &mut Vec<(u64, u32)>) {
+         debug_assert!(self.layer_stack.is_empty(), "unbalanced scene layers");
+-        let keys = &mut Vec::new();
+         sort_in_place(&mut self.shadows, keys, |shadow| (shadow.order, 0));
+         sort_in_place(&mut self.quads, keys, |quad| (quad.order, 0));
+         self.paths.sort_by_key(|path| path.order);
+@@ -322,16 +476,8 @@ impl Scene {
+         self.surfaces.sort_by_key(|surface| surface.order);
+         self.native_views
+             .sort_by_key(|native_view| native_view.order);
+-        self.keep_first_painted_native_views();
+-
+-        // Sorting moved the sprites, so animations learn where theirs ended up.
+-        if !self.animations.is_empty() {
+-            for (index, sprite) in self.monochrome_sprites.iter().enumerate() {
+-                if let Some(animation) = self.animations.get_mut(sprite.animation.0 as usize) {
+-                    animation.sprite_index = index;
+-                }
+-            }
+-        }
++        self.backdrops.sort_by_key(|backdrop| backdrop.order);
++        self.effects.sort_by_key(|effect| effect.order);
+     }
+ 
+     /// Drops every occurrence of a native view but the one painted first,
+@@ -340,7 +486,7 @@ impl Scene {
+     /// That is the occurrence whose hitbox takes the view's mouse input. It
+     /// isn't always the first in the drawing order, which depends on what each
+     /// occurrence overlaps.
+-    fn keep_first_painted_native_views(&mut self) {
++    fn keep_first_painted_native_views(&mut self, operations: &[PaintOperation]) {
+         let native_views = &self.native_views;
+         let is_repeated = native_views.iter().enumerate().any(|(index, native_view)| {
+             native_views[..index]
+@@ -351,7 +497,7 @@ impl Scene {
+             return;
+         }
+         let mut first_painted: Vec<(NativeViewId, HitboxId)> = Vec::new();
+-        for operation in &self.paint_operations {
++        for operation in operations {
+             if let PaintOperation::Primitive(Primitive::NativeView(native_view)) = operation
+                 && !first_painted.iter().any(|(id, _)| *id == native_view.id)
+             {
+@@ -389,6 +535,10 @@ impl Scene {
+             surfaces_iter: self.surfaces.iter().peekable(),
+             native_views_start: 0,
+             native_views_iter: self.native_views.iter().peekable(),
++            backdrops_start: 0,
++            backdrops_iter: self.backdrops.iter().peekable(),
++            effects_start: 0,
++            effects_iter: self.effects.iter().peekable(),
+         }
+     }
+ }
+@@ -463,9 +613,16 @@ pub(crate) enum PrimitiveKind {
+     PolychromeSprite,
+     Surface,
+     NativeView,
++    /// Last among the kinds, so that a backdrop shares the draw order of what
++    /// it blurs only by being drawn after it.
++    Backdrop,
++    Effect,
+ }
+ 
+ impl PrimitiveKind {
++    /// The greatest kind, for taking minimums.
++    const MAX: Self = Self::Effect;
++
+     /// We guarantee that overlapping primitives are drawn in paint order.
+     /// But, to improve GPU draw batching, the renderer sorts primitives that
+     /// share a draw order by kind, then by atlas texture, and only then in
+@@ -486,6 +643,20 @@ pub(crate) enum PaintOperation {
+     Primitive(Primitive),
+     StartLayer,
+     EndLayer,
++    StartEffect(PaintEffect),
++    /// The layer inserted into the parent draw list, if any content was kept.
++    EndEffect(Option<EffectLayer>),
++}
++
++impl PaintOperation {
++    /// The primitive this operation inserted into its draw list.
++    fn primitive(&self) -> Option<Primitive> {
++        match self {
++            PaintOperation::Primitive(primitive) => Some(primitive.clone()),
++            PaintOperation::EndEffect(Some(layer)) => Some(Primitive::Effect(*layer)),
++            _ => None,
++        }
++    }
+ }
+ 
+ #[derive(Clone)]
+@@ -500,6 +671,8 @@ pub enum Primitive {
+     PolychromeSprite(PolychromeSprite),
+     Surface(PaintSurface),
+     NativeView(PaintNativeView),
++    Backdrop(BackdropBlur),
++    Effect(EffectLayer),
+ }
+ 
+ #[expect(missing_docs)]
+@@ -515,6 +688,8 @@ impl Primitive {
+             Primitive::PolychromeSprite(_) => PrimitiveKind::PolychromeSprite,
+             Primitive::Surface(_) => PrimitiveKind::Surface,
+             Primitive::NativeView(_) => PrimitiveKind::NativeView,
++            Primitive::Backdrop(_) => PrimitiveKind::Backdrop,
++            Primitive::Effect(_) => PrimitiveKind::Effect,
+         }
+     }
+ 
+@@ -529,6 +704,8 @@ impl Primitive {
+             Primitive::PolychromeSprite(sprite) => &sprite.bounds,
+             Primitive::Surface(surface) => &surface.bounds,
+             Primitive::NativeView(native_view) => &native_view.bounds,
++            Primitive::Backdrop(backdrop) => &backdrop.bounds,
++            Primitive::Effect(effect) => &effect.bounds,
+         }
+     }
+ 
+@@ -536,6 +713,7 @@ impl Primitive {
+         match self {
+             Primitive::MonochromeSprite(sprite) => sprite.transformation,
+             Primitive::SubpixelSprite(sprite) => sprite.transformation,
++            Primitive::Backdrop(backdrop) => backdrop.transform,
+             _ => TransformationMatrix::unit(),
+         }
+     }
+@@ -557,6 +735,8 @@ impl Primitive {
+             Primitive::PolychromeSprite(sprite) => &sprite.content_mask,
+             Primitive::Surface(surface) => &surface.content_mask,
+             Primitive::NativeView(native_view) => &native_view.content_mask,
++            Primitive::Backdrop(backdrop) => &backdrop.content_mask,
++            Primitive::Effect(effect) => &effect.content_mask,
+         }
+     }
+ }
+@@ -587,6 +767,10 @@ struct BatchIterator<'a> {
+     surfaces_iter: Peekable<slice::Iter<'a, PaintSurface>>,
+     native_views_start: usize,
+     native_views_iter: Peekable<slice::Iter<'a, PaintNativeView>>,
++    backdrops_start: usize,
++    backdrops_iter: Peekable<slice::Iter<'a, BackdropBlur>>,
++    effects_start: usize,
++    effects_iter: Peekable<slice::Iter<'a, EffectLayer>>,
+ }
+ 
+ impl<'a> Iterator for BatchIterator<'a> {
+@@ -629,6 +813,14 @@ impl<'a> Iterator for BatchIterator<'a> {
+                     .map(|native_view| native_view.order),
+                 PrimitiveKind::NativeView,
+             ),
++            (
++                self.backdrops_iter.peek().map(|backdrop| backdrop.order),
++                PrimitiveKind::Backdrop,
++            ),
++            (
++                self.effects_iter.peek().map(|effect| effect.order),
++                PrimitiveKind::Effect,
++            ),
+         ];
+         orders_and_kinds.sort_by_key(|(order, kind)| (order.unwrap_or(u32::MAX), *kind));
+ 
+@@ -790,6 +982,34 @@ impl<'a> Iterator for BatchIterator<'a> {
+                     native_views_start..native_views_end,
+                 ))
+             }
++            PrimitiveKind::Backdrop => {
++                let start = self.backdrops_start;
++                let mut end = start + 1;
++                self.backdrops_iter.next();
++                while self
++                    .backdrops_iter
++                    .next_if(|backdrop| (backdrop.order, batch_kind) < max_order_and_kind)
++                    .is_some()
++                {
++                    end += 1;
++                }
++                self.backdrops_start = end;
++                Some(PrimitiveBatch::Backdrops(start..end))
++            }
++            PrimitiveKind::Effect => {
++                let start = self.effects_start;
++                let mut end = start + 1;
++                self.effects_iter.next();
++                while self
++                    .effects_iter
++                    .next_if(|effect| (effect.order, batch_kind) < max_order_and_kind)
++                    .is_some()
++                {
++                    end += 1;
++                }
++                self.effects_start = end;
++                Some(PrimitiveBatch::Effects(start..end))
++            }
+         }
+     }
+ }
+@@ -823,6 +1043,11 @@ pub enum PrimitiveBatch {
+     },
+     Surfaces(Range<usize>),
+     NativeViews(Range<usize>),
++    /// Each backdrop blurs what was drawn before it, so the renderer has to
++    /// end its pass and read the target back.
++    Backdrops(Range<usize>),
++    /// Layers drawn offscreen from their own draw lists, then composited.
++    Effects(Range<usize>),
+ }
+ 
+ impl PrimitiveBatch {
+@@ -856,6 +1081,8 @@ impl PrimitiveBatch {
+             }
+             Self::Surfaces(range) => format!("surfaces ({})", range.len()),
+             Self::NativeViews(range) => format!("native views ({})", range.len()),
++            Self::Backdrops(range) => format!("backdrops ({})", range.len()),
++            Self::Effects(range) => format!("effects ({})", range.len()),
+         }
+     }
+ }
+@@ -1041,6 +1268,27 @@ impl TransformationMatrix {
+         Bounds::from_corners(top_left, bottom_right)
+     }
+ 
++    /// The transformation that undoes this one, if it can be undone.
++    pub fn inverse(&self) -> Option<Self> {
++        let [[a, b], [c, d]] = self.rotation_scale;
++        let determinant = a * d - b * c;
++        if determinant.abs() < f32::EPSILON {
++            return None;
++        }
++        let rotation_scale = [
++            [d / determinant, -b / determinant],
++            [-c / determinant, a / determinant],
++        ];
++        let [x, y] = self.translation;
++        Some(Self {
++            rotation_scale,
++            translation: [
++                -(rotation_scale[0][0] * x + rotation_scale[0][1] * y),
++                -(rotation_scale[1][0] * x + rotation_scale[1][1] * y),
++            ],
++        })
++    }
++
+     /// Apply transformation to a point, mainly useful for debugging
+     pub fn apply(&self, point: Point<Pixels>) -> Point<Pixels> {
+         let input = [point.x.0, point.y.0];
+@@ -1208,6 +1456,66 @@ impl From<PaintNativeView> for Primitive {
+     }
+ }
+ 
++/// What [`Scene::push_effect`] applies to everything painted until the
++/// matching [`Scene::pop_effect`].
++#[derive(Clone, Copy, Debug)]
++pub struct PaintEffect {
++    /// Maps the painted content, in device pixels, to where it is shown.
++    pub transform: TransformationMatrix,
++    /// The standard deviation of the gaussian blur, in device pixels.
++    pub blur_radius: ScaledPixels,
++    /// Multiplies the alpha of the composited layer.
++    pub opacity: f32,
++    /// The clip applied to the composited layer, after the transform.
++    pub content_mask: ContentMask<ScaledPixels>,
++}
++
++/// A draw list rendered into an offscreen texture, then composited.
++#[derive(Clone, Copy, Debug)]
++#[repr(C)]
++pub struct EffectLayer {
++    /// The layer's position among the primitives of its parent list.
++    pub order: DrawOrder,
++    /// Index of the layer's draw list; see [`Scene::effect_list`].
++    pub list: u32,
++    /// Where the composited layer can show, in device pixels.
++    pub bounds: Bounds<ScaledPixels>,
++    /// The part of the offscreen texture that is composited, before the transform.
++    pub source_bounds: Bounds<ScaledPixels>,
++    /// The clip applied after the transform.
++    pub content_mask: ContentMask<ScaledPixels>,
++    /// Maps texture positions to target positions, both in device pixels.
++    pub transform: TransformationMatrix,
++    /// The standard deviation of the gaussian blur, in device pixels.
++    pub blur_radius: ScaledPixels,
++    /// Multiplies the alpha of the composited layer.
++    pub opacity: f32,
++}
++
++/// Blurs what is drawn before it within a (transformed) rounded rectangle.
++#[derive(Clone, Copy, Debug)]
++#[repr(C)]
++pub struct BackdropBlur {
++    /// The backdrop's position in the drawing order.
++    pub order: DrawOrder,
++    /// The standard deviation of the gaussian blur, in device pixels.
++    pub blur_radius: ScaledPixels,
++    /// The blurred rounded rectangle, before the transform, in device pixels.
++    pub bounds: Bounds<ScaledPixels>,
++    /// The corner radii of `bounds`, in device pixels.
++    pub corner_radii: Corners<ScaledPixels>,
++    /// The clip applied after the transform.
++    pub content_mask: ContentMask<ScaledPixels>,
++    /// Maps `bounds` to where the blur shows.
++    pub transform: TransformationMatrix,
++}
++
++impl From<BackdropBlur> for Primitive {
++    fn from(backdrop: BackdropBlur) -> Self {
++        Primitive::Backdrop(backdrop)
++    }
++}
++
+ #[derive(Clone, Copy, Debug, PartialEq)]
+ #[repr(C)]
+ #[expect(missing_docs)]
+diff --git a/crates/gpui/src/style.rs b/crates/gpui/src/style.rs
+index 7ec12d3..dc36399 100644
+--- a/crates/gpui/src/style.rs
++++ b/crates/gpui/src/style.rs
+@@ -301,6 +301,18 @@ pub struct Style {
+     /// The opacity of this element
+     pub opacity: Option<f32>,
+ 
++    /// Scales, rotates and moves this element and its children when painted,
++    /// like the CSS `transform` property. Layout is not affected.
++    pub transform: Option<ElementTransform>,
++
++    /// Blurs this element and its children (CSS `filter: blur()`), as a
++    /// standard deviation in pixels.
++    pub blur: Option<Pixels>,
++
++    /// Blurs what is drawn behind this element, within its rounded bounds,
++    /// before its background is painted (CSS `backdrop-filter: blur()`).
++    pub backdrop_blur: Option<Pixels>,
++
+     /// The grid columns of this element
+     /// Roughly equivalent to the Tailwind `grid-cols-<number>`
+     pub grid_cols: Option<GridTemplate>,
+@@ -344,6 +356,58 @@ pub enum Visibility {
+     Hidden,
+ }
+ 
++/// A 2D transform applied to an element when it is painted.
++///
++/// Points are scaled, then rotated, about `origin`, then moved by `translate`.
++#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
++pub struct ElementTransform {
++    /// Horizontal and vertical scale factors.
++    pub scale: (f32, f32),
++    /// Clockwise rotation, in degrees.
++    pub rotate_degrees: f32,
++    /// Offset applied after scaling and rotating, in pixels.
++    pub translate: (f32, f32),
++    /// The fixed point of the scale and rotation, as a fraction of the element's
++    /// size: (0.5, 0.5) is the center.
++    pub origin: (f32, f32),
++}
++
++impl Default for ElementTransform {
++    fn default() -> Self {
++        Self {
++            scale: (1., 1.),
++            rotate_degrees: 0.,
++            translate: (0., 0.),
++            origin: (0.5, 0.5),
++        }
++    }
++}
++
++impl ElementTransform {
++    /// Whether the transform leaves every point where it is.
++    pub fn is_identity(&self) -> bool {
++        self.scale == (1., 1.) && self.rotate_degrees == 0. && self.translate == (0., 0.)
++    }
++
++    /// The matrix that maps points of `bounds` to where they are painted, in
++    /// the same units as `bounds`, multiplied by `scale_factor`.
++    pub fn to_matrix(&self, bounds: Bounds<Pixels>, scale_factor: f32) -> crate::TransformationMatrix {
++        let origin = point(
++            crate::ScaledPixels((bounds.origin.x.0 + bounds.size.width.0 * self.origin.0) * scale_factor),
++            crate::ScaledPixels((bounds.origin.y.0 + bounds.size.height.0 * self.origin.1) * scale_factor),
++        );
++        let moved = point(
++            origin.x + crate::ScaledPixels(self.translate.0 * scale_factor),
++            origin.y + crate::ScaledPixels(self.translate.1 * scale_factor),
++        );
++        crate::TransformationMatrix::unit()
++            .translate(moved)
++            .rotate(crate::radians(self.rotate_degrees.to_radians()))
++            .scale(size(self.scale.0, self.scale.1))
++            .translate(point(-origin.x, -origin.y))
++    }
++}
++
+ /// The possible values of the box-shadow property
+ #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+ pub struct BoxShadow {
+@@ -809,6 +873,9 @@ impl Default for Style {
+             text: TextStyleRefinement::default(),
+             mouse_cursor: None,
+             opacity: None,
++            transform: None,
++            blur: None,
++            backdrop_blur: None,
+             grid_rows: None,
+             grid_cols: None,
+             grid_location: None,
+diff --git a/crates/gpui/src/styled.rs b/crates/gpui/src/styled.rs
+index aa77a20..c6a3596 100644
+--- a/crates/gpui/src/styled.rs
++++ b/crates/gpui/src/styled.rs
+@@ -748,6 +748,46 @@ pub trait Styled: Sized {
+         self
+     }
+ 
++    /// Sets the paint-time transform of this element and its children.
++    fn transform(mut self, transform: crate::ElementTransform) -> Self {
++        self.style().transform = Some(transform);
++        self
++    }
++
++    /// Scales this element and its children about their center when painted.
++    fn scale(mut self, scale: f32) -> Self {
++        self.style().transform.get_or_insert_with(Default::default).scale = (scale, scale);
++        self
++    }
++
++    /// Rotates this element and its children clockwise about their center when painted.
++    fn rotate(mut self, degrees: f32) -> Self {
++        self.style()
++            .transform
++            .get_or_insert_with(Default::default)
++            .rotate_degrees = degrees;
++        self
++    }
++
++    /// Sets the fixed point of [`Styled::scale`] and [`Styled::rotate`], as a
++    /// fraction of the element's size.
++    fn transform_origin(mut self, x: f32, y: f32) -> Self {
++        self.style().transform.get_or_insert_with(Default::default).origin = (x, y);
++        self
++    }
++
++    /// Blurs this element and its children, with a standard deviation of `radius`.
++    fn blur(mut self, radius: impl Into<crate::Pixels>) -> Self {
++        self.style().blur = Some(radius.into());
++        self
++    }
++
++    /// Blurs what is drawn behind this element, within its rounded bounds.
++    fn backdrop_blur(mut self, radius: impl Into<crate::Pixels>) -> Self {
++        self.style().backdrop_blur = Some(radius.into());
++        self
++    }
++
+     /// Sets the grid columns of this element.
+     fn grid_cols(mut self, cols: u16) -> Self {
+         self.style().grid_cols = Some(GridTemplate {
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+index 73cd01d..e116032 100644
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -19,7 +19,7 @@ use crate::{
+     PlatformInput, PlatformInputHandler, PlatformWindow, Point, PolychromeSprite, Priority,
+     PromptButton, PromptLevel, Quad, Render, RenderGlyphParams, RenderImage, RenderImageParams,
+     RenderSvgParams, Replay, ResizeEdge, SMOOTH_SVG_SCALE_FACTOR, SUBPIXEL_VARIANTS_X,
+-    SUBPIXEL_VARIANTS_Y, ScaledPixels, Scene, Shadow, SharedString, Size, SpriteAnimation,
++    SUBPIXEL_VARIANTS_Y, BackdropBlur, PaintEffect, ScaledPixels, Scene, Shadow, SharedString, Size, SpriteAnimation,
+     SpriteAnimationId, StrikethroughStyle, Style, SubpixelSprite, Subscription, SystemWindowTab,
+     SystemWindowTabController, TabStopMap, Task, TextInputConfiguration, TextInputStateChange,
+     TextRenderingMode, TextStyle, TextStyleRefinement, ThermalState, TransformationMatrix,
+@@ -856,6 +856,9 @@ pub struct Hitbox {
+     pub content_mask: ContentMask<Pixels>,
+     /// Flags that specify hitbox behavior.
+     pub behavior: HitboxBehavior,
++    /// Maps window positions into the hitbox's untransformed space, when an
++    /// element around it is painted with a transform.
++    pub transform: Option<TransformationMatrix>,
+ }
+ 
+ impl Hitbox {
+@@ -1187,6 +1190,9 @@ impl Frame {
+         let mut hit_test = HitTest::default();
+         for hitbox in self.hitboxes.iter().rev() {
+             let bounds = hitbox.bounds.intersect(&hitbox.content_mask.bounds);
++            let position = hitbox
++                .transform
++                .map_or(position, |transform| transform.apply(position));
+             if bounds.contains(&position) {
+                 hit_test.ids.push(hitbox.id);
+                 if !set_hover_hitbox_count
+@@ -1472,6 +1478,7 @@ pub struct Window {
+     pub(crate) text_style_stack: Vec<TextStyleRefinement>,
+     pub(crate) rendered_entity_stack: Vec<EntityId>,
+     pub(crate) element_offset_stack: Vec<Point<Pixels>>,
++    hit_transform_stack: Vec<TransformationMatrix>,
+     pub(crate) element_opacity: f32,
+     pub(crate) content_mask_stack: Vec<ContentMask<Pixels>>,
+     pub(crate) requested_autoscroll: Option<Bounds<Pixels>>,
+@@ -2679,6 +2686,7 @@ impl Window {
+             text_style_stack: Vec::new(),
+             rendered_entity_stack: Vec::new(),
+             element_offset_stack: Vec::new(),
++            hit_transform_stack: Vec::new(),
+             content_mask_stack: Vec::new(),
+             element_opacity: 1.0,
+             requested_autoscroll: None,
+@@ -5280,6 +5288,79 @@ impl Window {
+         result
+     }
+ 
++    /// Hit tests hitboxes inserted in `f` as if they were painted with
++    /// `transform`, which maps window positions (in logical pixels) to where
++    /// they are painted, after any transform already applied around them.
++    ///
++    /// This method should only be called as part of the prepaint phase of element drawing.
++    pub fn with_hit_transform<R>(
++        &mut self,
++        transform: Option<TransformationMatrix>,
++        f: impl FnOnce(&mut Self) -> R,
++    ) -> R {
++        let Some(inverse) = transform.and_then(|transform| transform.inverse()) else {
++            return f(self);
++        };
++        let inverse = match self.hit_transform_stack.last() {
++            Some(outer) => inverse.compose(*outer),
++            None => inverse,
++        };
++        self.hit_transform_stack.push(inverse);
++        let result = f(self);
++        self.hit_transform_stack.pop();
++        result
++    }
++
++    /// Paints `f` into an offscreen layer, then composites the layer with
++    /// `transform` (in device pixels) and a gaussian blur of `blur_radius`.
++    /// Does nothing special when there is neither.
++    ///
++    /// This method should only be called as part of the paint phase of element drawing.
++    pub fn with_effect<R>(
++        &mut self,
++        transform: Option<TransformationMatrix>,
++        blur_radius: Pixels,
++        f: impl FnOnce(&mut Self) -> R,
++    ) -> R {
++        self.invalidator.debug_assert_paint();
++        if transform.is_none() && blur_radius <= Pixels::ZERO {
++            return f(self);
++        }
++        let effect = PaintEffect {
++            transform: transform.unwrap_or_default(),
++            blur_radius: ScaledPixels(blur_radius.0.max(0.) * self.scale_factor()),
++            opacity: 1.,
++            content_mask: self.snapped_content_mask(),
++        };
++        self.next_frame.scene.push_effect(effect);
++        let result = f(self);
++        self.next_frame.scene.pop_effect();
++        result
++    }
++
++    /// Blurs what is drawn so far behind the rounded rectangle `bounds`,
++    /// shown where `transform` (in device pixels) puts that rectangle.
++    ///
++    /// This method should only be called as part of the paint phase of element drawing.
++    pub fn paint_backdrop_blur(
++        &mut self,
++        bounds: Bounds<Pixels>,
++        corner_radii: Corners<Pixels>,
++        blur_radius: Pixels,
++        transform: Option<TransformationMatrix>,
++    ) {
++        self.invalidator.debug_assert_paint();
++        let scale_factor = self.scale_factor();
++        self.next_frame.scene.insert_primitive(BackdropBlur {
++            order: 0,
++            blur_radius: ScaledPixels(blur_radius.0 * scale_factor),
++            bounds: bounds.scale(scale_factor),
++            corner_radii: corner_radii.scale(scale_factor),
++            content_mask: self.snapped_content_mask(),
++            transform: transform.unwrap_or_default(),
++        });
++    }
++
+     /// Paint the drop (non-inset) shadows from `shadows` into the scene at the current
+     /// z-index. Inset shadows are skipped; paint those with [`Self::paint_inset_shadows`]
+     /// after the element's background so they layer on top of the fill.
+@@ -6231,6 +6312,7 @@ impl Window {
+             bounds,
+             content_mask,
+             behavior,
++            transform: self.hit_transform_stack.last().copied(),
+         };
+         self.next_frame.hitboxes.push(hitbox.clone());
+         hitbox
+-- 
+2.43.0
+

@@ -1,0 +1,3 @@
+inside rotated card only     at (1190.6, 124.2) in layout box: false  hovered: true  expected: true  OK
+inside unrotated box only    at ( 988.0,  86.0) in layout box: true   hovered: false expected: false OK
+card center                  at (1084.0, 131.0) in layout box: true   hovered: true  expected: true  OK

@@ -1,0 +1,41 @@
+[workspace]
+members = ["."]
+resolver = "3"
+
+[package]
+name = "gpui-spike"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# GPUI comes from the local fork (~/code/research/zed-gpui-fork, branch turing-spike),
+# which is Zed main 344bcda plus the transform / blur patches in patches/.
+# Path dependencies keep the build identical to ui-gpui except for the fork.
+[dependencies]
+gpui = { path = "../../../zed-gpui-fork/crates/gpui" }
+gpui_platform = { path = "../../../zed-gpui-fork/crates/gpui_platform", default-features = false }
+anyhow = "1"
+log = "0.4"
+web-time = "1"
+gpui_wgpu = { path = "../../../zed-gpui-fork/crates/gpui_wgpu", optional = true, features = ["test-support"] }
+image = { version = "0.25", optional = true, default-features = false, features = ["png"] }
+
+[features]
+# --screenshot / --bench support (headless GPUI + wgpu offscreen renderer).
+shot = ["gpui/test-support", "gpui_platform/test-support", "dep:gpui_wgpu", "dep:image"]
+
+[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
+gpui_platform = { path = "../../../zed-gpui-fork/crates/gpui_platform", default-features = false, features = ["wayland", "x11"] }
+
+# Zed's own [patch] section is not applied to dependents, so the patches GPUI
+# needs are copied here (same revs as zed's Cargo.toml, same as ui-gpui).
+[patch.crates-io]
+async-task = { git = "https://github.com/smol-rs/async-task", rev = "41fd3359c75e221bd8b187a8ee361aa309c1714c" }
+calloop = { git = "https://github.com/zed-industries/calloop", rev = "3759371fee14c40066d64777e2a36b6ffcc22590" }
+async-process = { git = "https://github.com/zed-industries/async-process.git", rev = "0b6d6713570af61806e1e5cb40e0f757cb93fd9d" }
+
+[profile.release]
+debug = false
+strip = true
+lto = "thin"
+codegen-units = 16

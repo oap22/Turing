@@ -1,0 +1,6 @@
+[env]
+# fontconfig is loaded at run time (no libfontconfig1-dev on this box).
+RUST_FONTCONFIG_DLOPEN = "1"
+
+[target.aarch64-unknown-linux-gnu]
+rustflags = ["-L", "native=shim/lib"]
