@@ -443,10 +443,11 @@ impl Shell {
             .top(px(10. * (1.0 - st)))
             .opacity(op)
             .rounded(px(12.))
-            .bg(mix(BG, PANE, 0.7 + 0.3 * f))
+            .bg(glass_a(mix(BG, PANE, 0.7 + 0.3 * f), 0.68))
             .border_1()
             .border_color(c(LINE))
             .overflow_hidden()
+            .when(glass(), |d| d.child(div().absolute().top_0().left_0().right_0().h(px(1.)).bg(ca(FG, 0.08))))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |s, _: &MouseDownEvent, _, cx| {

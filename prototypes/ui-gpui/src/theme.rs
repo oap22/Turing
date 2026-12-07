@@ -242,6 +242,22 @@ fn to_hsla(hex: u32) -> Hsla {
 pub fn c(hex: u32) -> Hsla {
     to_hsla(resolve(hex))
 }
+static GLASS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// TOK-14: pane material. Glass makes panes 68 %, cards 70 % and the expander 80 % opaque, with a
+/// 1 px top highlight on panes. The backdrop blur and saturate cannot be done (GPUI has no blur).
+pub fn set_glass(on: bool) {
+    GLASS.store(on, std::sync::atomic::Ordering::Relaxed)
+}
+pub fn glass() -> bool {
+    GLASS.load(std::sync::atomic::Ordering::Relaxed)
+}
+/// `h` at alpha `a` when Glass is on, solid otherwise.
+pub fn glass_a(mut h: Hsla, a: f32) -> Hsla {
+    if glass() {
+        h.a = a;
+    }
+    h
+}
 pub fn ca(hex: u32, a: f32) -> Hsla {
     let mut h = c(hex);
     h.a = a;

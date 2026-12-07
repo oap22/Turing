@@ -386,7 +386,7 @@ impl Shell {
                 .h(px(r.h.max(1.0)))
                 .opacity(ex.op.get(now).clamp(0.0, 1.0))
                 .rounded(px(12.))
-                .bg(c(PANE))
+                .bg(glass_a(c(PANE), 0.80))
                 .border_1()
                 .border_color(c(LINE))
                 .shadow(vec![BoxShadow { color: gpui::hsla(0., 0., 0., 0.25), offset: point(px(0.), px(20.)), blur_radius: px(60.), spread_radius: px(0.), inset: false }])

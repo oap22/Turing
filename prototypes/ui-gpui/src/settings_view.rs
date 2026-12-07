@@ -30,6 +30,7 @@ impl Shell {
     /// The mockup's `applyAll(animate)`: theme tokens (with the crossfade), motion, save.
     pub fn apply_all(&mut self, animate: bool, window: &Window) {
         crate::motion::set_style(&self.settings.motion, self.settings.slow);
+        crate::theme::set_glass(self.settings.material == "glass");
         let dark = self.is_dark(window);
         let name = if dark { self.settings.dark_theme.clone() } else { self.settings.light_theme.clone() };
         let pal = derive(&theme(&name));

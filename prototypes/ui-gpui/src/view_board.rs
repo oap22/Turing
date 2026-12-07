@@ -189,7 +189,7 @@ impl Shell {
             .h(px(r.h))
             .opacity(opacity * if settled && !hovered { 0.75 } else { 1.0 })
             .rounded(px(12.))
-            .bg(c(PANE))
+            .bg(glass_a(c(PANE), 0.70))
             .border_1()
             .border_color(if hovered { ca(FG, 0.22) } else { c(LINE) })
             .overflow_hidden()

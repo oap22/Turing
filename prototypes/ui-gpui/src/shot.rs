@@ -330,6 +330,10 @@ fn v3_scene(s: &mut Shell, v: &str, old: Instant, window: &mut gpui::Window, cx:
             s.settings.appearance = "light".into();
             s.apply_all(false, window);
         }
+        if *w == "glass" {
+            s.settings.material = "glass".into();
+            s.apply_all(false, window);
+        }
         if let Some(th) = w.strip_prefix("theme=") {
             s.settings.dark_theme = th.replace('_', " ");
             s.apply_all(false, window);
