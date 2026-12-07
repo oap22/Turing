@@ -26,8 +26,21 @@ fn spring_table() -> &'static [f32; 41] {
     })
 }
 
-/// The mockup's spring ease. x in [0,1].
+static MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// The motion setting picks `--ease`: 0 natural (spring), 1 snappy, 2 off (linear).
+pub fn set_mode(m: &str) {
+    MODE.store(match m { "snappy" => 1, "off" => 2, _ => 0 }, std::sync::atomic::Ordering::Relaxed);
+}
+/// The mockup's `--ease` for the current motion setting. x in [0,1].
 pub fn ease(x: f32) -> f32 {
+    match MODE.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => cubic_bezier(0.2, 0.8, 0.2, 1.0, x),
+        2 => x.clamp(0.0, 1.0),
+        _ => spring(x),
+    }
+}
+/// The spring itself (z 0.88, w 10).
+pub fn spring(x: f32) -> f32 {
     let x = x.clamp(0.0, 1.0);
     let t = spring_table();
     let s = x * 40.0;

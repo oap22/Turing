@@ -29,16 +29,16 @@ pub fn health(out: &mut Vec<Shape>, p: &Painter, body: Rect, m: &Machine) {
         let c = pos2(inner.left() + 52.0, top + hx_h / 2.0);
         let hf = (h0.v / h0.max).min(1.0);
         let k = 104.0 / 112.0;
-        ring(out, c, 49.0 * k, hf, lvl(hf, h0.name), LINE, 7.0 * k);
-        let num = p.layout_no_wrap(format!("{}", h0.v), mono(26.0), FG);
-        let unit = p.layout_no_wrap(h0.unit.to_string(), mono(12.0), MUTE);
+        ring(out, c, 49.0 * k, hf, lvl(hf, h0.name), LINE(), 7.0 * k);
+        let num = p.layout_no_wrap(format!("{}", h0.v), mono(26.0), FG());
+        let unit = p.layout_no_wrap(h0.unit.to_string(), mono(12.0), MUTE());
         let tw = num.size().x + 1.0 + unit.size().x;
         let ny = c.y - 9.0 - num.size().y / 2.0;
         let x0 = c.x - tw / 2.0;
         let (nw, nh, uh) = (num.size().x, num.size().y, unit.size().y);
-        out.push(Shape::galley(pos2(x0, ny), num, FG));
-        out.push(Shape::galley(pos2(x0 + nw + 1.0, ny + nh - uh - 3.0), unit, MUTE));
-        txt(out, p, pos2(c.x, c.y + 14.0), Align2::CENTER_CENTER, h0.name, f(11.5), MUTE);
+        out.push(Shape::galley(pos2(x0, ny), num, FG()));
+        out.push(Shape::galley(pos2(x0 + nw + 1.0, ny + nh - uh - 3.0), unit, MUTE()));
+        txt(out, p, pos2(c.x, c.y + 14.0), Align2::CENTER_CENTER, h0.name, f(11.5), MUTE());
         inner.left() + 104.0 + 20.0
     };
     let rw = inner.right() - rows_x;
@@ -49,18 +49,18 @@ pub fn health(out: &mut Vec<Shape>, p: &Painter, body: Rect, m: &Machine) {
         let x = &m.m[i];
         let fr = (x.v / x.max).min(1.0);
         let cy = y + row_h / 2.0;
-        let b = txt_clip(p, x.name, fm(12.5), FG, label_w.max(1.0), 1, None);
-        out.push(Shape::galley(pos2(rows_x, y), b, FG));
-        let d = txt_clip(p, &m.detail(i), f(11.5), MUTE, label_w.max(1.0), 1, None);
-        out.push(Shape::galley(pos2(rows_x, y + 17.5), d, MUTE));
+        let b = txt_clip(p, x.name, fm(12.5), FG(), label_w.max(1.0), 1, None);
+        out.push(Shape::galley(pos2(rows_x, y), b, FG()));
+        let d = txt_clip(p, &m.detail(i), f(11.5), MUTE(), label_w.max(1.0), 1, None);
+        out.push(Shape::galley(pos2(rows_x, y + 17.5), d, MUTE()));
         let sp = Rect::from_min_size(pos2(rows_x + label_w + 12.0, cy - 12.0), vec2(spark_w, 24.0));
         let v: Vec<f32> = x.hist.iter().copied().collect();
-        spark_shapes(out, sp, &v, C3, 0.12);
-        let unit = p.layout_no_wrap(x.unit.to_string(), mono(11.0), MUTE);
+        spark_shapes(out, sp, &v, C3(), 0.12);
+        let unit = p.layout_no_wrap(x.unit.to_string(), mono(11.0), MUTE());
         let uw = unit.size().x;
         let right = inner.right();
-        let vr = txt(out, p, pos2(right - uw - 2.0, cy + 7.0), Align2::RIGHT_BOTTOM, &format!("{}", x.v), mono(15.0), FG);
-        out.push(Shape::galley(pos2(right - uw, vr.bottom() - unit.size().y - 1.0), unit, MUTE));
+        let vr = txt(out, p, pos2(right - uw - 2.0, cy + 7.0), Align2::RIGHT_BOTTOM, &format!("{}", x.v), mono(15.0), FG());
+        out.push(Shape::galley(pos2(right - uw, vr.bottom() - unit.size().y - 1.0), unit, MUTE()));
         let my = y + row_h + 4.0;
         let mr = Rect::from_min_max(pos2(rows_x, my), pos2(right, my + 3.0));
         fill_rect(out, mr, 2.0, h(6.0));
@@ -70,38 +70,38 @@ pub fn health(out: &mut Vec<Shape>, p: &Painter, body: Rect, m: &Machine) {
     // top jobs
     let mut y = top + hx_h + 14.0;
     let title = format!("TOP JOBS · SHARE OF {}", if h0.name.contains("CPU") { "CPU" } else { "GPU" });
-    let tr = txt(out, p, pos2(inner.left(), y + 7.7), Align2::LEFT_CENTER, &title, fm(11.0), MUTE);
-    out.push(Shape::line_segment([pos2(tr.right() + 10.0, y + 7.7), pos2(inner.right(), y + 7.7)], Stroke::new(1.0, LINE)));
+    let tr = txt(out, p, pos2(inner.left(), y + 7.7), Align2::LEFT_CENTER, &title, fm(11.0), MUTE());
+    out.push(Shape::line_segment([pos2(tr.right() + 10.0, y + 7.7), pos2(inner.right(), y + 7.7)], Stroke::new(1.0, LINE())));
     y += 19.4;
     let w = inner.width();
     let fr = if narrow { (w - 8.0 - 40.0 - 20.0).max(0.0) } else { ((w - 8.0 - 56.0 - 40.0 - 40.0) / 2.0).max(0.0) };
     for q in &m.procs {
         let cy = y + 12.0;
-        out.push(Shape::circle_filled(pos2(inner.left() + 4.0, cy), 3.5, if q.share > 5.0 { RUN } else { OK }));
+        out.push(Shape::circle_filled(pos2(inner.left() + 4.0, cy), 3.5, if q.share > 5.0 { RUN() } else { OK() }));
         let nx = inner.left() + 18.0;
-        let n = txt_clip(p, q.name, mono(12.0), FG, fr.max(1.0), 1, None);
+        let n = txt_clip(p, q.name, mono(12.0), FG(), fr.max(1.0), 1, None);
         let nh = n.size().y;
-        out.push(Shape::galley(pos2(nx, cy - nh / 2.0), n, FG));
+        out.push(Shape::galley(pos2(nx, cy - nh / 2.0), n, FG()));
         if !narrow {
             let wx = nx + fr + 10.0;
-            let wg = txt_clip(p, q.what, f(12.0), MUTE, fr.max(1.0), 1, None);
+            let wg = txt_clip(p, q.what, f(12.0), MUTE(), fr.max(1.0), 1, None);
             let wh = wg.size().y;
-            out.push(Shape::galley(pos2(wx, cy - wh / 2.0), wg, MUTE));
+            out.push(Shape::galley(pos2(wx, cy - wh / 2.0), wg, MUTE()));
             let gr = Rect::from_min_size(pos2(wx + fr + 10.0, cy - 2.0), vec2(56.0, 4.0));
             fill_rect(out, gr, 2.0, h(6.0));
-            fill_rect(out, Rect::from_min_size(gr.min, vec2(56.0 * q.share / 100.0, 4.0)), 2.0, C3);
+            fill_rect(out, Rect::from_min_size(gr.min, vec2(56.0 * q.share / 100.0, 4.0)), 2.0, C3());
         }
-        txt(out, p, pos2(inner.right(), cy), Align2::RIGHT_CENTER, &format!("{}%", q.share), mono(12.0), MUTE);
+        txt(out, p, pos2(inner.right(), cy), Align2::RIGHT_CENTER, &format!("{}%", q.share), mono(12.0), MUTE());
         y += 24.0;
     }
     // footer
     let fy = body.bottom() - 8.0 - 8.5;
-    out.push(Shape::circle_filled(pos2(body.left() + 14.0 + 3.5, fy), 3.5, OK));
-    let rt = txt(out, p, pos2(body.right() - 10.0, fy), Align2::RIGHT_CENTER, &format!("{} · {}", h0.name, m.detail(0)), mono(11.5), MUTE);
+    out.push(Shape::circle_filled(pos2(body.left() + 14.0 + 3.5, fy), 3.5, OK()));
+    let rt = txt(out, p, pos2(body.right() - 10.0, fy), Align2::RIGHT_CENTER, &format!("{} · {}", h0.name, m.detail(0)), mono(11.5), MUTE());
     let lw = (rt.left() - 8.0 - (body.left() + 29.0)).max(1.0);
-    let lg = txt_clip(p, &format!("Healthy · {} · up {}", m.jobs, m.up), f(12.0), MUTE, lw, 1, None);
+    let lg = txt_clip(p, &format!("Healthy · {} · up {}", m.jobs, m.up), f(12.0), MUTE(), lw, 1, None);
     let lh = lg.size().y;
-    out.push(Shape::galley(pos2(body.left() + 29.0, fy - lh / 2.0), lg, MUTE));
+    out.push(Shape::galley(pos2(body.left() + 29.0, fy - lh / 2.0), lg, MUTE()));
 }
 
 // ---------------- Runs ----------------
@@ -113,7 +113,7 @@ pub fn run_row_rect(body: Rect, i: usize, scroll: f32) -> Rect {
 
 pub fn runs(out: &mut Vec<Shape>, p: &Painter, body: Rect, rows: &[RunRow], machine: &str, sel: (usize, usize), hover: Option<usize>, scroll: f32) {
     if rows.is_empty() {
-        txt(out, p, body.center(), Align2::CENTER_CENTER, &format!("No runs on {machine}"), f(13.0), MUTE);
+        txt(out, p, body.center(), Align2::CENTER_CENTER, &format!("No runs on {machine}"), f(13.0), MUTE());
         return;
     }
     for (i, r) in rows.iter().enumerate() {
@@ -129,17 +129,17 @@ pub fn runs(out: &mut Vec<Shape>, p: &Painter, body: Rect, rows: &[RunRow], mach
         }
         let cy = rr.center().y;
         let x = rr.left() + 8.0;
-        out.push(Shape::circle_filled(pos2(x + 7.0, cy), 3.5, if r.running { RUN } else { OK }));
+        out.push(Shape::circle_filled(pos2(x + 7.0, cy), 3.5, if r.running { RUN() } else { OK() }));
         let vx = rr.right() - 8.0;
         let pgx = vx - 46.0 - 10.0 - 64.0;
         let nw = (pgx - 10.0 - (x + 24.0)).max(1.0);
-        let n = txt_clip(p, &r.name, f(13.0), FG, nw, 1, None);
+        let n = txt_clip(p, &r.name, f(13.0), FG(), nw, 1, None);
         let nh = n.size().y;
-        out.push(Shape::galley(pos2(x + 24.0, cy - nh / 2.0), n, FG));
+        out.push(Shape::galley(pos2(x + 24.0, cy - nh / 2.0), n, FG()));
         let pg = Rect::from_min_size(pos2(pgx, cy - 1.5), vec2(64.0, 3.0));
         fill_rect(out, pg, 2.0, h(8.0));
-        fill_rect(out, Rect::from_min_size(pg.min, vec2(64.0 * r.p, 3.0)), 2.0, alpha(FG, 0.55));
-        txt(out, p, pos2(vx, cy), Align2::RIGHT_CENTER, &format!("{:.3}", r.v), mono(12.0), MUTE);
+        fill_rect(out, Rect::from_min_size(pg.min, vec2(64.0 * r.p, 3.0)), 2.0, alpha(FG(), 0.55));
+        txt(out, p, pos2(vx, cy), Align2::RIGHT_CENTER, &format!("{:.3}", r.v), mono(12.0), MUTE());
     }
 }
 
@@ -170,21 +170,21 @@ pub fn chart(out: &mut Vec<Shape>, p: &Painter, body: Rect, s: &Series, arms: [u
     // four quiet grid lines + y labels
     for i in 0..=3 {
         let py = (plot.top() + ph * i as f32 / 3.0).round();
-        out.push(Shape::line_segment([pos2(plot.left(), py + 0.5), pos2(plot.right(), py + 0.5)], Stroke::new(1.0, alpha(LINE, 0.7))));
+        out.push(Shape::line_segment([pos2(plot.left(), py + 0.5), pos2(plot.right(), py + 0.5)], Stroke::new(1.0, alpha(LINE(), 0.7))));
         let y = hi - (hi - lo) * i as f32 / 3.0;
-        txt(out, p, pos2(plot.left() - 8.0, py), Align2::RIGHT_CENTER, &format!("{y:.2}"), mono(11.0), MUTE);
+        txt(out, p, pos2(plot.left() - 8.0, py), Align2::RIGHT_CENTER, &format!("{y:.2}"), mono(11.0), MUTE());
     }
     // x labels
     let step = chart::nice_step(v.span(), 5.0);
     let mut x = (v.x0 / step).ceil() * step;
     while x <= v.x1 + 1e-6 {
         let fx = ((x - v.x0) / v.span()) as f32 * plot.width();
-        txt(out, p, pos2(plot.left() + fx, body.bottom() - 4.0), Align2::CENTER_BOTTOM, &chart::fmt_count(x), mono(11.0), MUTE);
+        txt(out, p, pos2(plot.left() + fx, body.bottom() - 4.0), Align2::CENTER_BOTTOM, &chart::fmt_count(x), mono(11.0), MUTE());
         x += step;
     }
     let mut end = [(f32::NAN, f32::NAN, 0usize); 2]; // (y px, value, column)
     for k in 0..2 {
-        let col = ARM_COL[k];
+        let col = ARM_COL()[k];
         // band: min..max across seeds, one mesh of quads between neighbouring columns
         let mut m = Mesh::default();
         let fc = alpha(col, 0.16);
@@ -231,9 +231,9 @@ pub fn chart(out: &mut Vec<Shape>, p: &Painter, body: Rect, s: &Series, arms: [u
         let ex = xs(end[k].2);
         let lab_y = ys[k] - 8.0;
         if ex > plot.right() - 4.0 {
-            txt(out, p, pos2(plot.right() - 2.0, lab_y), Align2::RIGHT_BOTTOM, name, fm(12.0), ARM_COL[k]);
+            txt(out, p, pos2(plot.right() - 2.0, lab_y), Align2::RIGHT_BOTTOM, name, fm(12.0), ARM_COL()[k]);
         } else {
-            txt(out, p, pos2(ex + 6.0, ys[k]), Align2::LEFT_CENTER, name, fm(12.0), ARM_COL[k]);
+            txt(out, p, pos2(ex + 6.0, ys[k]), Align2::LEFT_CENTER, name, fm(12.0), ARM_COL()[k]);
         }
     }
     // hover crosshair + readout
@@ -247,7 +247,7 @@ pub fn chart(out: &mut Vec<Shape>, p: &Painter, body: Rect, s: &Series, arms: [u
     {
         let i = ((hp.x - plot.left()).max(0.0) as usize).min(cols.len() - 1);
         let x = xs(i).round() + 0.5;
-        out.push(Shape::line_segment([pos2(x, plot.top()), pos2(x, plot.bottom())], Stroke::new(1.0, alpha(FG, 0.4))));
+        out.push(Shape::line_segment([pos2(x, plot.top()), pos2(x, plot.bottom())], Stroke::new(1.0, alpha(FG(), 0.4))));
         let mut vals = [f32::NAN; 2];
         for k in 0..2 {
             let val = cols[i].arm[k].2;
@@ -256,15 +256,15 @@ pub fn chart(out: &mut Vec<Shape>, p: &Painter, body: Rect, s: &Series, arms: [u
                 continue;
             }
             let y = ymap(val);
-            out.push(Shape::circle_filled(pos2(x, y), 5.5, PANE));
-            out.push(Shape::circle_filled(pos2(x, y), 3.5, ARM_COL[k]));
+            out.push(Shape::circle_filled(pos2(x, y), 5.5, PANE()));
+            out.push(Shape::circle_filled(pos2(x, y), 3.5, ARM_COL()[k]));
         }
         readout = (v.x0 + (i as f64 + 0.5) * v.span() / cols.len() as f64, vals);
     }
-    let sr = txt(out, p, pos2(plot.left(), body.top() + 2.0), Align2::LEFT_TOP, &chart::fmt_count(readout.0.round()), mono(12.0), MUTE);
+    let sr = txt(out, p, pos2(plot.left(), body.top() + 2.0), Align2::LEFT_TOP, &chart::fmt_count(readout.0.round()), mono(12.0), MUTE());
     let d = readout.1[1] - readout.1[0];
     let ds = if d.is_nan() { "Δ  —".to_string() } else { format!("Δ {}{:.3}", if d >= 0.0 { "+" } else { "−" }, d.abs()) };
-    txt(out, p, pos2(sr.right() + 14.0, body.top() + 2.0), Align2::LEFT_TOP, &ds, mono(12.0), FG);
+    txt(out, p, pos2(sr.right() + 14.0, body.top() + 2.0), Align2::LEFT_TOP, &ds, mono(12.0), FG());
 }
 
 // ---------------- btop ----------------
@@ -286,15 +286,15 @@ fn vis(l: &Line) -> usize {
         .sum()
 }
 fn a(i: usize, s: impl Into<String>) -> Seg {
-    Seg::T(s.into(), ANSI[i])
+    Seg::T(s.into(), ANSI()[i])
 }
 fn fg(s: impl Into<String>) -> Seg {
-    Seg::T(s.into(), FG)
+    Seg::T(s.into(), FG())
 }
 fn pad(mut l: Line, n: usize) -> Line {
     let v = vis(&l);
     if v < n {
-        l.push(Seg::T(" ".repeat(n - v), FG));
+        l.push(Seg::T(" ".repeat(n - v), FG()));
     }
     l
 }
@@ -348,7 +348,7 @@ fn graph(d: &[f32], w: usize, rows: usize) -> Vec<Line> {
                     if hgt <= 0.0 { 0 } else if hgt >= 4.0 { 4 } else { hgt.ceil() as u8 }
                 })
                 .collect();
-            vec![Seg::G(cells, ANSI[gc(lv / (rows.max(2) - 1) as f32)])]
+            vec![Seg::G(cells, ANSI()[gc(lv / (rows.max(2) - 1) as f32)])]
         })
         .collect()
 }
@@ -481,7 +481,7 @@ pub const BTOP_FONT: f32 = 12.0;
 pub const BTOP_LH: f32 = 12.0 * 1.35;
 
 pub fn cell_w(p: &Painter, size: f32) -> f32 {
-    p.layout_no_wrap("0".into(), mono(size), FG).size().x
+    p.layout_no_wrap("0".into(), mono(size), FG()).size().x
 }
 
 pub fn btop(out: &mut Vec<Shape>, p: &Painter, body: Rect, m: &Machine, net: &[f32]) {
@@ -508,10 +508,10 @@ pub fn btop(out: &mut Vec<Shape>, p: &Painter, body: Rect, m: &Machine, net: &[f
                 }
                 Seg::Hi(t) => {
                     let n = t.chars().count();
-                    out.push(Shape::Rect(RectShape::filled(Rect::from_min_size(pos2(x, y), vec2(n as f32 * cw, BTOP_LH)), 0.0, alpha(ANSI[4], 0.32))));
-                    let g = p.layout_no_wrap(t.clone(), mono(BTOP_FONT), FG);
+                    out.push(Shape::Rect(RectShape::filled(Rect::from_min_size(pos2(x, y), vec2(n as f32 * cw, BTOP_LH)), 0.0, alpha(ANSI()[4], 0.32))));
+                    let g = p.layout_no_wrap(t.clone(), mono(BTOP_FONT), FG());
                     let gy = y + (BTOP_LH - g.size().y) / 2.0;
-                    out.push(Shape::galley(pos2(x, gy), g, FG));
+                    out.push(Shape::galley(pos2(x, gy), g, FG()));
                     col += n;
                 }
                 Seg::G(cells, c) => {
@@ -538,17 +538,17 @@ pub fn btop(out: &mut Vec<Shape>, p: &Painter, body: Rect, m: &Machine, net: &[f
 pub type Span = (String, Color32);
 
 pub fn prompt(machine: &str) -> Vec<Span> {
-    vec![(format!("owen@{machine}"), ANSI[2]), (" ".into(), FG), ("~/code/world-models".into(), ANSI[4]), (" ".into(), FG), ("❯".into(), ANSI[5]), (" ".into(), FG)]
+    vec![(format!("owen@{machine}"), ANSI()[2]), (" ".into(), FG()), ("~/code/world-models".into(), ANSI()[4]), (" ".into(), FG()), ("❯".into(), ANSI()[5]), (" ".into(), FG())]
 }
 
 /// The mockup's `termBoot`.
 pub fn term_boot(machine: &str) -> Vec<Vec<Span>> {
     let mut l0 = prompt(machine);
-    l0.push(("turing status".into(), FG));
+    l0.push(("turing status".into(), FG()));
     vec![
         l0,
-        vec![("mem-carry".into(), ANSI[5]), ("  b03 ".into(), FG), ("running".into(), ANSI[3]), (" · carry2x ahead".into(), FG)],
-        vec![("gh-fine-tune".into(), ANSI[5]), ("  b04 ".into(), FG), ("waiting on you".into(), ANSI[4])],
+        vec![("mem-carry".into(), ANSI()[5]), ("  b03 ".into(), FG()), ("running".into(), ANSI()[3]), (" · carry2x ahead".into(), FG())],
+        vec![("gh-fine-tune".into(), ANSI()[5]), ("  b04 ".into(), FG()), ("waiting on you".into(), ANSI()[4])],
         vec![],
     ]
 }
@@ -564,12 +564,12 @@ pub fn term(out: &mut Vec<Shape>, p: &Painter, body: Rect, lines: &[Vec<Span>], 
         for (t, c) in l {
             job.append(t, 0.0, fmt(*c));
         }
-        job.append("\n", 0.0, fmt(FG));
+        job.append("\n", 0.0, fmt(FG()));
     }
     for (t, c) in prompt(machine) {
         job.append(&t, 0.0, fmt(c));
     }
-    job.append(buf, 0.0, fmt(FG));
+    job.append(buf, 0.0, fmt(FG()));
     job.wrap.max_width = inner.width().max(10.0);
     job.wrap.break_anywhere = true;
     let g = p.layout_job(job);
@@ -580,14 +580,14 @@ pub fn term(out: &mut Vec<Shape>, p: &Painter, body: Rect, lines: &[Vec<Span>], 
     let gh = g.size().y.max(cur.bottom());
     let oy = if gh > inner.height() { inner.height() - gh } else { 0.0 };
     let origin = pos2(inner.left(), inner.top() + oy);
-    out.push(Shape::galley(origin, g, FG));
+    out.push(Shape::galley(origin, g, FG()));
     let cr = Rect::from_min_size(origin + cur.min.to_vec2(), vec2(cw, TERM_LH));
     // block cursor; hollow when the pane is not focused (crossfades with focus)
     if foc > 0.0 {
-        out.push(Shape::Rect(RectShape::filled(cr, 0.0, alpha(FOCUS, foc))));
+        out.push(Shape::Rect(RectShape::filled(cr, 0.0, alpha(FOCUS(), foc))));
     }
     if foc < 1.0 {
-        out.push(Shape::Rect(RectShape::stroke(cr, 0.0, Stroke::new(1.0, alpha(FOCUS, 1.0 - foc)), egui::StrokeKind::Inside)));
+        out.push(Shape::Rect(RectShape::stroke(cr, 0.0, Stroke::new(1.0, alpha(FOCUS(), 1.0 - foc)), egui::StrokeKind::Inside)));
     }
 }
 
@@ -604,43 +604,43 @@ pub fn state(out: &mut Vec<Shape>, p: &Painter, body: Rect, s: &Series, ask: boo
     let s2 = chart::stats(s, 1);
     let mut job = LayoutJob::default();
     let hl = |col| TextFormat { font_id: fm(19.0), color: col, line_height: Some(19.0 * 1.3), ..Default::default() };
-    job.append("carry2x is ahead of control by ", 0.0, hl(FG));
-    job.append(&chart::f3(s2.m), 0.0, hl(OK));
-    job.append(".", 0.0, hl(FG));
+    job.append("carry2x is ahead of control by ", 0.0, hl(FG()));
+    job.append(&chart::f3(s2.m), 0.0, hl(OK()));
+    job.append(".", 0.0, hl(FG()));
     job.wrap.max_width = text_w.min(46.0 * 9.6); // max-width 46ch
     let g = p.layout_job(job);
     let left = chart::LEN[2] < chart::N;
     let pct = (chart::LEN[2] as f32 / chart::N as f32 * 100.0).round();
     let mins = ((chart::N - chart::LEN[2]) as f32 / chart::N as f32 * 200.0 * 0.7).round();
     let sub_s = if left { format!("carry4x is {pct}% done, about {mins} min left.") } else { "All arms finished. The verdict is ready to review.".into() };
-    let sub = txt_clip(p, &sub_s, f(13.0), MUTE, text_w, 2, None);
+    let sub = txt_clip(p, &sub_s, f(13.0), MUTE(), text_w, 2, None);
     let th = g.size().y + 5.0 + sub.size().y;
     let ty = c.center().y - th / 2.0;
-    out.push(Shape::galley(pos2(c.left(), ty), g.clone(), FG));
-    out.push(Shape::galley(pos2(c.left(), ty + g.size().y + 5.0), sub, MUTE));
+    out.push(Shape::galley(pos2(c.left(), ty), g.clone(), FG()));
+    out.push(Shape::galley(pos2(c.left(), ty + g.size().y + 5.0), sub, MUTE()));
     if !ask {
         return None;
     }
     // the "need" box
     let bh = 10.0 + 18.0 + 9.0 + 26.0 + 10.0;
     let nb = Rect::from_min_size(pos2(c.right() - need_w, c.center().y - bh / 2.0), vec2(need_w, bh));
-    out.push(Shape::Rect(RectShape::stroke(nb, 12.0, Stroke::new(1.0, mix(LINE, WAIT, 0.45)), StrokeKind::Inside)));
+    out.push(Shape::Rect(RectShape::stroke(nb, 12.0, Stroke::new(1.0, mix(LINE(), WAIT(), 0.45)), StrokeKind::Inside)));
     let qy = nb.top() + 10.0 + 9.0;
-    icon_msg(out, pos2(nb.left() + 12.0 + 7.0, qy), WAIT);
-    let q = txt_clip(p, "Batch cap reached. Continue?", fm(13.0), FG, (need_w - 24.0 - 22.0).max(10.0), 1, None);
+    icon_msg(out, pos2(nb.left() + 12.0 + 7.0, qy), WAIT());
+    let q = txt_clip(p, "Batch cap reached. Continue?", fm(13.0), FG(), (need_w - 24.0 - 22.0).max(10.0), 1, None);
     let qh = q.size().y;
-    out.push(Shape::galley(pos2(nb.left() + 12.0 + 22.0, qy - qh / 2.0), q, FG));
+    out.push(Shape::galley(pos2(nb.left() + 12.0 + 22.0, qy - qh / 2.0), q, FG()));
     let by = qy + 9.0 + 9.0;
-    let cw = p.layout_no_wrap("Continue".into(), fm(12.0), BG).size().x + 20.0;
-    let sw = p.layout_no_wrap("Stop here".into(), fm(12.0), FG).size().x + 20.0;
+    let cw = p.layout_no_wrap("Continue".into(), fm(12.0), BG()).size().x + 20.0;
+    let sw = p.layout_no_wrap("Stop here".into(), fm(12.0), FG()).size().x + 20.0;
     let cb = Rect::from_min_size(pos2(nb.left() + 12.0, by), vec2(cw, 26.0));
     let sb = Rect::from_min_size(pos2(cb.right() + 6.0, by), vec2(sw, 26.0));
     let hc = hover.is_some_and(|q| cb.contains(q));
     let hs = hover.is_some_and(|q| sb.contains(q));
-    out.push(Shape::Rect(RectShape::filled(cb, 7.0, if hc { mix(WAIT, FG, 0.25) } else { WAIT })));
-    txt(out, p, cb.center(), Align2::CENTER_CENTER, "Continue", fm(12.0), BG);
-    out.push(Shape::Rect(RectShape::new(sb, 7.0, if hs { h(8.0) } else { Color32::TRANSPARENT }, Stroke::new(1.0, LINE), StrokeKind::Inside)));
-    txt(out, p, sb.center(), Align2::CENTER_CENTER, "Stop here", fm(12.0), FG);
+    out.push(Shape::Rect(RectShape::filled(cb, 7.0, if hc { mix(WAIT(), FG(), 0.25) } else { WAIT() })));
+    txt(out, p, cb.center(), Align2::CENTER_CENTER, "Continue", fm(12.0), BG());
+    out.push(Shape::Rect(RectShape::new(sb, 7.0, if hs { h(8.0) } else { Color32::TRANSPARENT }, Stroke::new(1.0, LINE()), StrokeKind::Inside)));
+    txt(out, p, sb.center(), Align2::CENTER_CENTER, "Stop here", fm(12.0), FG());
     Some((cb, sb))
 }
 
@@ -663,7 +663,7 @@ pub fn batch(out: &mut Vec<Shape>, p: &Painter, body: Rect, s: &Series) {
     }
     let (lo, hi) = (-0.04f32, 0.08f32);
     let x = |v: f32| x0 + (v - lo) / (hi - lo) * (x1 - x0);
-    let cap = txt_clip(p, "Difference from control, each dot one seed. Dashed line: smallest gain worth having.", f(11.0), MUTE, x1 - x0, 3, Some(11.0 * 1.45));
+    let cap = txt_clip(p, "Difference from control, each dot one seed. Dashed line: smallest gain worth having.", f(11.0), MUTE(), x1 - x0, 3, Some(11.0 * 1.45));
     let total = 14.0 + 16.0 + 30.0 + 16.0 + 30.0 + 16.0 + cap.size().y;
     let mut y = (c.center().y - total / 2.0).max(c.top());
     // axis
@@ -674,32 +674,32 @@ pub fn batch(out: &mut Vec<Shape>, p: &Painter, body: Rect, s: &Series) {
             3 => Align2::RIGHT_CENTER,
             _ => Align2::CENTER_CENTER,
         };
-        txt(out, p, pos2(x(*v), y + 7.0), a, &l, mono(11.0), MUTE);
+        txt(out, p, pos2(x(*v), y + 7.0), a, &l, mono(11.0), MUTE());
     }
     y += 14.0 + 16.0;
-    let c2 = ARM_COL[1];
+    let c2 = ARM_COL()[1];
     for arm in 1..3 {
         let st = chart::stats(s, arm);
         let cy = y + 15.0;
-        txt(out, p, pos2(c.left(), cy), Align2::LEFT_CENTER, chart::ARMS[arm], fm(13.0), FG);
+        txt(out, p, pos2(c.left(), cy), Align2::LEFT_CENTER, chart::ARMS[arm], fm(13.0), FG());
         // zero line
-        out.push(Shape::line_segment([pos2(x(0.0), y), pos2(x(0.0), y + 30.0)], Stroke::new(1.0, LINE)));
+        out.push(Shape::line_segment([pos2(x(0.0), y), pos2(x(0.0), y + 30.0)], Stroke::new(1.0, LINE())));
         // dashed MDE line
         out.extend(Shape::dashed_line(&[pos2(x(chart::MDE), y), pos2(x(chart::MDE), y + 30.0)], Stroke::new(1.0, c2), 3.0, 3.0));
         // CI bar
-        out.push(Shape::Rect(RectShape::filled(Rect::from_min_max(pos2(x(st.lo), cy - 3.0), pos2(x(st.hi), cy + 3.0)), 3.0, alpha(FG, 0.16))));
+        out.push(Shape::Rect(RectShape::filled(Rect::from_min_max(pos2(x(st.lo), cy - 3.0), pos2(x(st.hi), cy + 3.0)), 3.0, alpha(FG(), 0.16))));
         for d in st.d {
             out.push(Shape::circle_filled(pos2(x(d), cy), 3.5, alpha(c2, 0.85)));
         }
-        out.push(Shape::Rect(RectShape::filled(Rect::from_center_size(pos2(x(st.m), cy), vec2(3.0, 16.0)), 2.0, FG)));
+        out.push(Shape::Rect(RectShape::filled(Rect::from_center_size(pos2(x(st.m), cy), vec2(3.0, 16.0)), 2.0, FG())));
         let (vt, vc) = match st.out {
-            chart::Verdict::Running => ("Running", RUN),
-            chart::Verdict::Better => ("Better", OK),
-            chart::Verdict::NoGain => ("No real gain", MUTE),
-            chart::Verdict::NotSure => ("Not sure yet", MUTE),
+            chart::Verdict::Running => ("Running", RUN()),
+            chart::Verdict::Better => ("Better", OK()),
+            chart::Verdict::NoGain => ("No real gain", MUTE()),
+            chart::Verdict::NotSure => ("Not sure yet", MUTE()),
         };
         txt(out, p, pos2(c.right(), cy), Align2::RIGHT_CENTER, vt, fm(12.0), vc);
         y += 30.0 + 16.0;
     }
-    out.push(Shape::galley(pos2(x0, y), cap, MUTE));
+    out.push(Shape::galley(pos2(x0, y), cap, MUTE()));
 }

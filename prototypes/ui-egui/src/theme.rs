@@ -5,32 +5,240 @@ use egui::text::LayoutJob;
 use egui::{Align2, Color32, FontFamily, FontId, Galley, Mesh, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, TextFormat, pos2, vec2};
 use std::sync::Arc;
 
-// ---------- theme (Kanagawa Dragon, from the mockup's computed CSS) ----------
-pub const BG: Color32 = Color32::from_rgb(0x0e, 0x0d, 0x0d);
-pub const SIDE: Color32 = Color32::from_rgb(0x11, 0x0f, 0x0f);
-pub const PANE: Color32 = Color32::from_rgb(0x1e, 0x1c, 0x1c);
-pub const LINE: Color32 = Color32::from_rgb(0x2f, 0x2d, 0x2d);
-pub const FG: Color32 = Color32::from_rgb(0xc5, 0xc9, 0xc5);
-pub const MUTE: Color32 = Color32::from_rgb(0x83, 0x86, 0x83);
-pub const FOCUS: Color32 = Color32::from_rgb(0xc8, 0xc0, 0x93);
-pub const OK: Color32 = Color32::from_rgb(0x8a, 0x9a, 0x7b);
-pub const RUN: Color32 = Color32::from_rgb(0xc4, 0xb2, 0x8a);
-pub const BAD: Color32 = Color32::from_rgb(0xc4, 0x74, 0x6e);
-pub const WAIT: Color32 = Color32::from_rgb(0x8b, 0xa4, 0xb0);
-pub const SERIES: [Color32; 6] = [
-    Color32::from_rgb(0x8b, 0xa4, 0xb0),
-    Color32::from_rgb(0xc4, 0xb2, 0x8a),
-    Color32::from_rgb(0xa2, 0x92, 0xa3),
-    Color32::from_rgb(0x8e, 0xa4, 0xa2),
-    Color32::from_rgb(0x8a, 0x9a, 0x7b),
-    Color32::from_rgb(0xc4, 0x74, 0x6e),
-];
+// ---------- runtime theme (the mockup's `derive()`, shell.html l.415) ----------
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pal {
+    pub bg: Color32,
+    pub pane: Color32,
+    pub side: Color32,
+    pub fg: Color32,
+    pub line: Color32,
+    pub mute: Color32,
+    pub focus: Color32,
+    pub ok: Color32,
+    pub run: Color32,
+    pub bad: Color32,
+    pub wait: Color32,
+    pub c1: Color32,
+    pub c2: Color32,
+    pub c3: Color32,
+    pub cursor: Color32,
+    pub dark: bool,
+    pub ansi: [Color32; 16],
+    pub arm: [Color32; 2],
+}
+
+pub struct Theme {
+    pub name: &'static str,
+    pub family: &'static str,
+    pub dark: bool,
+    pub bg: Color32,
+    pub fg: Color32,
+    pub cursor: Color32,
+    pub selbg: Color32,
+    pub ansi: [Color32; 16],
+}
+
+pub fn hex(h: &str) -> Color32 {
+    let h = h.trim_start_matches('#');
+    let v = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).unwrap_or(0);
+    Color32::from_rgb(v(0), v(2), v(4))
+}
+
+pub fn themes() -> &'static [Theme] {
+    static T: std::sync::OnceLock<Vec<Theme>> = std::sync::OnceLock::new();
+    T.get_or_init(|| {
+        crate::themes_raw::RAW
+            .iter()
+            .map(|r| Theme {
+                name: r.0,
+                family: r.1,
+                dark: r.2,
+                bg: hex(r.3),
+                fg: hex(r.4),
+                cursor: hex(r.5),
+                selbg: hex(r.6),
+                ansi: std::array::from_fn(|i| hex(&r.7[i * 6..i * 6 + 6])),
+            })
+            .collect()
+    })
+}
+pub fn theme_by_name(n: &str) -> &'static Theme {
+    themes().iter().find(|t| t.name == n).unwrap_or(&themes()[1])
+}
+
+fn lum(c: Color32) -> f32 {
+    let f = |v: u8| {
+        let v = v as f32 / 255.0;
+        if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * f(c.r()) + 0.7152 * f(c.g()) + 0.0722 * f(c.b())
+}
+pub fn contrast(a: Color32, b: Color32) -> f32 {
+    let (x, y) = (lum(a), lum(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+/// Mix `c` toward `fg` in 5 % steps until it reaches `ratio` against `bg`.
+pub fn ensure(c: Color32, bg: Color32, fg: Color32, ratio: f32) -> Color32 {
+    let (mut t, mut o) = (0.0f32, c);
+    while contrast(o, bg) < ratio && t < 1.0 {
+        t += 0.05;
+        o = mix(c, fg, t);
+    }
+    o
+}
+pub fn derive(th: &Theme) -> Pal {
+    let d = th.dark;
+    let (bg, fg) = (th.bg, th.fg);
+    let pane = if d { mix(bg, fg, 0.035) } else { mix(bg, Color32::WHITE, 0.55) };
+    let a = th.ansi;
+    Pal {
+        bg: mix(bg, Color32::BLACK, if d { 0.4 } else { 0.07 }),
+        pane,
+        side: mix(bg, Color32::BLACK, if d { 0.3 } else { 0.045 }),
+        fg,
+        line: mix(pane, fg, if d { 0.1 } else { 0.13 }),
+        mute: ensure(mix(fg, bg, 0.42), pane, fg, 4.5),
+        focus: ensure(th.cursor, pane, fg, 3.0),
+        ok: ensure(a[2], pane, fg, 3.0),
+        run: ensure(a[3], pane, fg, 3.0),
+        bad: ensure(a[1], pane, fg, 3.0),
+        wait: ensure(a[4], pane, fg, 3.0),
+        c1: ensure(mix(fg, bg, 0.45), pane, fg, 2.2),
+        c2: ensure(a[5], pane, fg, 3.0),
+        c3: ensure(a[6], pane, fg, 3.0),
+        cursor: th.cursor,
+        dark: d,
+        ansi: a,
+        // SPEC-v2 chart colours, kept readable on light panes
+        arm: [ensure(hex("#7fb4ca"), pane, fg, 3.0), ensure(hex("#e6c384"), pane, fg, 3.0)],
+    }
+}
+fn lerp_pal(a: &Pal, b: &Pal, t: f32) -> Pal {
+    let m = |x: Color32, y: Color32| mix(x, y, t);
+    Pal {
+        bg: m(a.bg, b.bg),
+        pane: m(a.pane, b.pane),
+        side: m(a.side, b.side),
+        fg: m(a.fg, b.fg),
+        line: m(a.line, b.line),
+        mute: m(a.mute, b.mute),
+        focus: m(a.focus, b.focus),
+        ok: m(a.ok, b.ok),
+        run: m(a.run, b.run),
+        bad: m(a.bad, b.bad),
+        wait: m(a.wait, b.wait),
+        c1: m(a.c1, b.c1),
+        c2: m(a.c2, b.c2),
+        c3: m(a.c3, b.c3),
+        cursor: m(a.cursor, b.cursor),
+        dark: if t < 0.5 { a.dark } else { b.dark },
+        ansi: std::array::from_fn(|i| m(a.ansi[i], b.ansi[i])),
+        arm: std::array::from_fn(|i| m(a.arm[i], b.arm[i])),
+    }
+}
+
+struct ThemeState {
+    from: Pal,
+    to: Pal,
+    t0: f64,
+    dur: f64,
+    cur: Pal,
+    sys_dark: bool,
+}
+thread_local! {
+    static TS: std::cell::RefCell<Option<ThemeState>> = const { std::cell::RefCell::new(None) };
+    static CUR: std::cell::Cell<Option<Pal>> = const { std::cell::Cell::new(None) };
+}
+/// The theme the settings ask for (`curTheme()`).
+pub fn cur_theme(sys_dark: bool) -> &'static Theme {
+    let ap = crate::settings::get("appearance");
+    let dark = ap == "dark" || (ap == "system" && sys_dark);
+    theme_by_name(&crate::settings::get(if dark { "darkTheme" } else { "lightTheme" }))
+}
+/// Re-derive from the settings (`applyAll`). `animate` crossfades over `theme` 200 linear.
+pub fn apply(animate: bool, now: f64) {
+    TS.with(|ts| {
+        let mut ts = ts.borrow_mut();
+        let sys = ts.as_ref().map(|s| s.sys_dark).unwrap_or(true);
+        let to = derive(cur_theme(sys));
+        let cur = ts.as_ref().map(|s| s.cur).unwrap_or(to);
+        let dur = if animate { dur("theme") } else { 0.0 };
+        *ts = Some(ThemeState { from: cur, to, t0: now, dur, cur: if dur > 0.0 { cur } else { to }, sys_dark: sys });
+        CUR.with(|c| c.set(Some(if dur > 0.0 { cur } else { to })));
+    });
+}
+/// Report the system's light/dark preference; re-applies when it changes.
+pub fn set_system_dark(dark: bool, now: f64) {
+    let changed = TS.with(|ts| {
+        let mut ts = ts.borrow_mut();
+        match ts.as_mut() {
+            Some(s) if s.sys_dark != dark => {
+                s.sys_dark = dark;
+                true
+            }
+            None => {
+                *ts = Some(ThemeState { from: derive(cur_theme(dark)), to: derive(cur_theme(dark)), t0: now, dur: 0.0, cur: derive(cur_theme(dark)), sys_dark: dark });
+                true
+            }
+            _ => false,
+        }
+    });
+    if changed {
+        apply(crate::settings::is("appearance", "system"), now);
+    }
+}
+/// Advance the crossfade. Returns true while it runs.
+pub fn tick(now: f64) -> bool {
+    TS.with(|ts| {
+        let mut ts = ts.borrow_mut();
+        if ts.is_none() {
+            let p = derive(cur_theme(true));
+            *ts = Some(ThemeState { from: p, to: p, t0: now, dur: 0.0, cur: p, sys_dark: true });
+        }
+        let s = ts.as_mut().unwrap();
+        let k = if s.dur <= 0.0 { 1.0 } else { ((now - s.t0) / s.dur).clamp(0.0, 1.0) as f32 };
+        s.cur = if k >= 1.0 { s.to } else { lerp_pal(&s.from, &s.to, k) };
+        CUR.with(|c| c.set(Some(s.cur)));
+        k < 1.0
+    })
+}
+#[inline]
+pub fn pal() -> Pal {
+    CUR.with(|c| match c.get() {
+        Some(p) => p,
+        None => {
+            let p = derive(theme_by_name("Kanagawa Dragon"));
+            c.set(Some(p));
+            p
+        }
+    })
+}
+
+#[allow(non_snake_case)] pub fn BG() -> Color32 { pal().bg }
+#[allow(non_snake_case)] pub fn SIDE() -> Color32 { pal().side }
+#[allow(non_snake_case)] pub fn PANE() -> Color32 { pal().pane }
+#[allow(non_snake_case)] pub fn LINE() -> Color32 { pal().line }
+#[allow(non_snake_case)] pub fn FG() -> Color32 { pal().fg }
+#[allow(non_snake_case)] pub fn MUTE() -> Color32 { pal().mute }
+#[allow(non_snake_case)] pub fn FOCUS() -> Color32 { pal().focus }
+#[allow(non_snake_case)] pub fn OK() -> Color32 { pal().ok }
+#[allow(non_snake_case)] pub fn RUN() -> Color32 { pal().run }
+#[allow(non_snake_case)] pub fn BAD() -> Color32 { pal().bad }
+#[allow(non_snake_case)] pub fn WAIT() -> Color32 { pal().wait }
+#[allow(non_snake_case)] pub fn C1() -> Color32 { pal().c1 }
+#[allow(non_snake_case)] pub fn C2() -> Color32 { pal().c2 }
+#[allow(non_snake_case)] pub fn C3() -> Color32 { pal().c3 }
+#[allow(non_snake_case)] pub fn CURSOR() -> Color32 { pal().cursor }
+#[allow(non_snake_case)] pub fn ANSI() -> [Color32; 16] { pal().ansi }
+#[allow(non_snake_case)] pub fn ARM_COL() -> [Color32; 2] { pal().arm }
+pub fn dark() -> bool { pal().dark }
 
 pub fn alpha(c: Color32, a: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (a * 255.0).round() as u8)
 }
 pub fn h(p: f32) -> Color32 {
-    alpha(FG, p / 100.0)
+    alpha(FG(), p / 100.0)
 }
 
 pub fn f(size: f32) -> FontId {
@@ -44,43 +252,38 @@ pub fn mono(size: f32) -> FontId {
 }
 
 
-// mockup durations (`BASE`, ms -> s)
-pub const T_SPLIT: f64 = 0.160;
-pub const T_CLOSE: f64 = 0.130;
-pub const T_ZOOM: f64 = 0.180;
-pub const T_FOCUS: f64 = 0.120;
-pub const T_FAST: f64 = 0.160;
-pub const T_PAL: f64 = 0.100;
-pub const T_VIEW: f64 = 0.220;
-pub const T_EXPAND: f64 = 0.480;
-pub const T_IN: f64 = 0.520;
-pub const T_STAG: f64 = 0.055;
-pub const T_TAB: f64 = 0.140;
-pub const T_FLOAT: f64 = 0.130;
-
-/// Kanagawa Dragon ANSI 0..15 (from the mockup's theme table).
-pub const ANSI: [Color32; 16] = [
-    Color32::from_rgb(0x0d, 0x0c, 0x0c),
-    Color32::from_rgb(0xc4, 0x74, 0x6e),
-    Color32::from_rgb(0x8a, 0x9a, 0x7b),
-    Color32::from_rgb(0xc4, 0xb2, 0x8a),
-    Color32::from_rgb(0x8b, 0xa4, 0xb0),
-    Color32::from_rgb(0xa2, 0x92, 0xa3),
-    Color32::from_rgb(0x8e, 0xa4, 0xa2),
-    Color32::from_rgb(0xc8, 0xc0, 0x93),
-    Color32::from_rgb(0xa6, 0xa6, 0x9c),
-    Color32::from_rgb(0xe4, 0x68, 0x76),
-    Color32::from_rgb(0x87, 0xa9, 0x87),
-    Color32::from_rgb(0xe6, 0xc3, 0x84),
-    Color32::from_rgb(0x7f, 0xb4, 0xca),
-    Color32::from_rgb(0x93, 0x8a, 0xa9),
-    Color32::from_rgb(0x7a, 0xa8, 0x9f),
-    Color32::from_rgb(0xc5, 0xc9, 0xc5),
+// ---------- motion (the mockup's `BASE`, `mult()`, `dur()`, l.427 to 429) ----------
+pub const BASE: &[(&str, f64)] = &[
+    ("split", 160.0), ("close", 130.0), ("zoom", 180.0), ("focus", 120.0), ("tab", 140.0), ("float", 130.0),
+    ("pal", 100.0), ("act", 200.0), ("theme", 200.0), ("fast", 160.0), ("view", 220.0), ("expand", 480.0),
+    ("onb", 520.0), ("out", 200.0), ("in", 520.0), ("morph", 420.0), ("draw", 440.0), ("stag", 55.0),
 ];
-/// The mockup's derived `c3` (ANSI 6): sparklines, rings for non-warning metrics.
-pub const C3: Color32 = ANSI[6];
-/// v2 chart colours (brighter than the mockup, per SPEC-v2): control, the compared arm.
-pub const ARM_COL: [Color32; 2] = [Color32::from_rgb(0x7f, 0xb4, 0xca), Color32::from_rgb(0xe6, 0xc3, 0x84)];
+/// Off 0, Snappy 0.7, Natural 1, and Slow motion ×5 on top.
+pub fn mult() -> f64 {
+    let m = crate::settings::get("motion");
+    if m == "off" {
+        return 0.0;
+    }
+    (if m == "snappy" { 0.7 } else { 1.0 }) * if crate::settings::flag("slow") { 5.0 } else { 1.0 }
+}
+/// A `BASE` duration in seconds, times `mult()`.
+pub fn dur(k: &str) -> f64 {
+    BASE.iter().find(|b| b.0 == k).map(|b| b.1).unwrap_or(160.0) / 1000.0 * mult()
+}
+#[allow(non_snake_case)] pub fn T_SPLIT() -> f64 { dur("split") }
+#[allow(non_snake_case)] pub fn T_CLOSE() -> f64 { dur("close") }
+#[allow(non_snake_case)] pub fn T_ZOOM() -> f64 { dur("zoom") }
+#[allow(non_snake_case)] pub fn T_FOCUS() -> f64 { dur("focus") }
+#[allow(non_snake_case)] pub fn T_FAST() -> f64 { dur("fast") }
+#[allow(non_snake_case)] pub fn T_PAL() -> f64 { dur("pal") }
+#[allow(non_snake_case)] pub fn T_VIEW() -> f64 { dur("view") }
+#[allow(non_snake_case)] pub fn T_EXPAND() -> f64 { dur("expand") }
+#[allow(non_snake_case)] pub fn T_IN() -> f64 { dur("in") }
+#[allow(non_snake_case)] pub fn T_STAG() -> f64 { dur("stag") }
+#[allow(non_snake_case)] pub fn T_TAB() -> f64 { dur("tab") }
+#[allow(non_snake_case)] pub fn T_FLOAT() -> f64 { dur("float") }
+#[allow(non_snake_case)] pub fn T_ACT() -> f64 { dur("act") }
+pub fn motion_off() -> bool { mult() == 0.0 }
 
 /// Mix two colours like CSS color-mix: t = share of `b`.
 pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
@@ -92,13 +295,13 @@ pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
 pub fn lvl(f: f32, name: &str) -> Color32 {
     let warn = ["Memory", "Temp", "Power", "Disk"].iter().any(|w| name.contains(w));
     if !warn {
-        C3
+        C3()
     } else if f < 0.7 {
-        OK
+        OK()
     } else if f < 0.9 {
-        RUN
+        RUN()
     } else {
-        BAD
+        BAD()
     }
 }
 

@@ -10,6 +10,9 @@ mod headless;
 mod model;
 mod panes;
 mod theme;
+mod themes_raw;
+mod icons_raw;
+mod settings;
 #[cfg(feature = "shots")]
 mod shots;
 

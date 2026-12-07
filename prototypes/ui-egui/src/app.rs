@@ -55,6 +55,7 @@ pub struct Args {
     pub selftest: bool,
     pub headless: bool,
     pub ppp: f32,
+    pub set: Vec<String>,
 }
 
 impl Args {
@@ -78,6 +79,7 @@ impl Args {
                     a.headless = true;
                     a.bench = it.next();
                 }
+                "--set" => a.set.extend(it.next()),
                 "--ppp" => a.ppp = it.next().and_then(|x| x.parse().ok()).unwrap_or(1.0),
                 "--shot-frames" => a.shot_frames = it.next().and_then(|x| x.parse().ok()).unwrap_or(90),
                 _ => eprintln!("unknown arg {s}"),
@@ -217,11 +219,11 @@ struct Ghost {
     drift: f32,
     fall: f32,
 }
-const GHOST_D: f64 = T_EXPAND * 2.2;
+fn ghost_d() -> f64 { T_EXPAND() * 2.2 }
 
 impl Ghost {
     fn xf(&self, now: f64) -> Xf {
-        let p = (((now - self.t0) / GHOST_D) as f32).clamp(0.0, 1.0);
+        let p = (((now - self.t0) / ghost_d()) as f32).clamp(0.0, 1.0);
         let (tx, ty, s, r) = if p < 0.2 {
             let k = cubic_bezier(0.2, 0.9, 0.3, 1.0, p / 0.2);
             (0.0, -24.0 * k, 1.0 + 0.03 * k, -self.dir * 2.0 * k)
@@ -257,11 +259,11 @@ struct Expand {
 impl Expand {
     /// Copy, then fade (`fast`) after the move ends.
     fn done(&self, now: f64) -> bool {
-        now - self.t0 > T_EXPAND + T_FAST
+        now - self.t0 > T_EXPAND() + T_FAST()
     }
     /// The card's own slot stays empty while the copy is in flight.
     fn hides_card(&self, now: f64) -> bool {
-        if self.open { !self.done(now) } else { now - self.t0 < T_EXPAND }
+        if self.open { !self.done(now) } else { now - self.t0 < T_EXPAND() }
     }
 }
 
@@ -407,6 +409,18 @@ pub struct App {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, args: Args) -> Self {
         install_fonts(&cc.egui_ctx);
+        if args.screenshot.is_some() || args.selftest || args.bench.is_some() || args.headless || args.offscreen || args.scene.is_some() {
+            crate::settings::set_ephemeral(true);
+            let mut ov: Vec<(&str, &str)> = vec![("onboarded", "true"), ("appearance", "dark")];
+            for kv in &args.set {
+                if let Some((k, v)) = kv.split_once('=') {
+                    ov.push((k, v));
+                }
+            }
+            crate::settings::reset(&ov);
+        }
+        crate::anim::set_mode(&crate::settings::get("motion"));
+        crate::theme::apply(false, 0.0);
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
         let (mut backend, mut adapter) = ("unknown".to_string(), "unknown".to_string());
         #[cfg(not(target_arch = "wasm32"))]
@@ -532,10 +546,10 @@ impl App {
         self.view = v;
         for i in 0..3 {
             let on = if i == v as usize { 1.0 } else { 0.0 };
-            self.vop[i].set(on, now, T_VIEW);
-            self.vsc[i].set(on, now, T_VIEW);
+            self.vop[i].set(on, now, T_VIEW());
+            self.vsc[i].set(on, now, T_VIEW());
         }
-        self.crumb.set(if v == V::Session { 1.0 } else { 0.0 }, now, T_FAST);
+        self.crumb.set(if v == V::Session { 1.0 } else { 0.0 }, now, T_FAST());
         self.panes.close_menu();
         if v != V::Session && self.panes.sess {
             self.panes.close_session(now);
@@ -556,8 +570,8 @@ impl App {
         let Some(c) = self.cards.iter().find(|c| c.id == id).cloned() else { return };
         self.open_card = Some(id);
         // the board turns off right away
-        self.vop[1].set(0.0, now, T_VIEW);
-        self.vsc[1].set(0.0, now, T_VIEW);
+        self.vop[1].set(0.0, now, T_VIEW());
+        self.vsc[1].set(0.0, now, T_VIEW());
         self.expand = Some(Expand { card: c, from: card, to: self.session_target(), t0: now, open: true, switched: false });
         self.panes.anim_started = true;
     }
@@ -586,14 +600,14 @@ impl App {
 
     fn toggle_ql(&mut self, now: f64) {
         let on = self.ql.to < 0.5;
-        self.ql.set(if on { 1.0 } else { 0.0 }, now, T_FLOAT);
-        self.ql_sc.set(if on { 1.0 } else { 0.0 }, now, T_FLOAT);
+        self.ql.set(if on { 1.0 } else { 0.0 }, now, T_FLOAT());
+        self.ql_sc.set(if on { 1.0 } else { 0.0 }, now, T_FLOAT());
         self.panes.anim_started = true;
     }
 
     fn expand_tick(&mut self, now: f64) {
         let Some(e) = &mut self.expand else { return };
-        if e.open && !e.switched && now - e.t0 >= T_EXPAND * 0.55 {
+        if e.open && !e.switched && now - e.t0 >= T_EXPAND() * 0.55 {
             e.switched = true;
             self.switch_view(V::Session, now);
             self.panes.open_session(now);
@@ -692,7 +706,7 @@ impl App {
             self.cards.insert(i, card);
             self.anims.remove(id);
             // Enter animation is set when the layout first sees it
-            self.anims.insert(id, CardAnim { target: Rect::NOTHING, from: Rect::NOTHING, t0: now, dur: T_EXPAND, kind: AnimKind::Enter });
+            self.anims.insert(id, CardAnim { target: Rect::NOTHING, from: Rect::NOTHING, t0: now, dur: T_EXPAND(), kind: AnimKind::Enter });
             self.notices.retain(|n| !n.undo);
         }
     }
@@ -703,7 +717,7 @@ impl App {
                 return;
             }
             c.approved = true;
-            self.pending_approve.push((now + T_FAST + 0.180, id));
+            self.pending_approve.push((now + T_FAST() + 0.180, id));
         }
     }
 
@@ -719,7 +733,7 @@ impl App {
         let drift = dir * (20.0 + rnd01(&mut self.rng) * 50.0);
         let fall = screen_h - rect.top() + 60.0;
         self.ghosts.push(Ghost { card: card.clone(), rect, t0: now, dir, rot, drift, fall });
-        self.pending_remove.push((now + GHOST_D * 0.24, id));
+        self.pending_remove.push((now + ghost_d() * 0.24, id));
         self.undo = Some((card.clone(), idx));
         self.notices.retain(|n| !n.undo);
         let q: String = card.q.chars().take(36).collect();
@@ -747,7 +761,7 @@ impl App {
             self.cards.retain(|c| c.id != id);
             self.anims.remove(id);
         }
-        self.ghosts.retain(|g| now - g.t0 < GHOST_D);
+        self.ghosts.retain(|g| now - g.t0 < ghost_d());
         self.notices.retain(|n| now - n.t0 < n.ttl);
         for r in std::mem::take(&mut self.panes.notices) {
             match r {
@@ -935,7 +949,7 @@ struct CardGeom {
 }
 
 fn card_geom(p: &Painter, c: &Card, x: f32, y: f32, w: f32) -> CardGeom {
-    let title = txt_clip(p, c.q, fm(13.5), FG, w - 24.0, 2, Some(18.0));
+    let title = txt_clip(p, c.q, fm(13.5), FG(), w - 24.0, 2, Some(18.0));
     let title_y = y + 12.0 + 16.0 + 6.0;
     let sy = title_y + title.size().y + 8.0;
     let spark = Rect::from_min_size(pos2(x + 12.0, sy), vec2(w - 24.0, 30.0));
@@ -943,7 +957,7 @@ fn card_geom(p: &Painter, c: &Card, x: f32, y: f32, w: f32) -> CardGeom {
     let mut bottom = foot_y + 8.0;
     let gate = c.gate.map(|g| {
         let line_y = bottom + 8.0;
-        let text = txt_clip(p, g, f(12.5), FG, w - 24.0, 1, None);
+        let text = txt_clip(p, g, f(12.5), FG(), w - 24.0, 1, None);
         let ty = line_y + 9.0;
         let by = ty + text.size().y + 8.0;
         let aw = if c.approved { 90.0 } else { 71.0 };
@@ -969,64 +983,64 @@ fn card_shapes(p: &Painter, c: &Card, r: Rect, hv: &CardHover, gpu_hist: &VecDeq
         let sh = Shadow { offset: [0, (22.0 * shadow) as i8], blur: (50.0 * shadow) as u8, spread: 0, color: Color32::from_black_alpha((0.35 * shadow * 255.0) as u8) };
         out.push(Shape::Rect(sh.as_shape(r, 12)));
     }
-    out.push(Shape::Rect(RectShape::new(r, 12, PANE, Stroke::new(1.0, LINE), StrokeKind::Inside)));
+    out.push(Shape::Rect(RectShape::new(r, 12, PANE(), Stroke::new(1.0, LINE()), StrokeKind::Inside)));
     let x = r.left();
     let cy = r.top() + 20.0;
     match c.col {
         Col::Working => {
             for i in 0..3 {
-                out.push(Shape::circle_filled(pos2(x + 15.0 + i as f32 * 3.6, cy), 1.25, if i == 0 { FG } else { MUTE }));
+                out.push(Shape::circle_filled(pos2(x + 15.0 + i as f32 * 3.6, cy), 1.25, if i == 0 { FG() } else { MUTE() }));
             }
         }
-        Col::Needs => icon_shield(&mut out, pos2(x + 19.0, cy), MUTE),
+        Col::Needs => icon_shield(&mut out, pos2(x + 19.0, cy), MUTE()),
     }
-    let nr = txt(&mut out, p, pos2(x + 33.0, cy), Align2::LEFT_CENTER, c.lp, f(12.0), MUTE);
-    let chip = p.layout_no_wrap(c.cli.to_string(), f(10.5), MUTE);
+    let nr = txt(&mut out, p, pos2(x + 33.0, cy), Align2::LEFT_CENTER, c.lp, f(12.0), MUTE());
+    let chip = p.layout_no_wrap(c.cli.to_string(), f(10.5), MUTE());
     let chip_r = Rect::from_min_size(pos2(nr.right() + 7.0, cy - 8.0), vec2(chip.size().x + 12.0, 16.0));
     out.push(Shape::Rect(RectShape::filled(chip_r, 5, h(6.0))));
-    out.push(Shape::galley(pos2(chip_r.left() + 6.0, cy - chip.size().y / 2.0), chip, MUTE));
+    out.push(Shape::galley(pos2(chip_r.left() + 6.0, cy - chip.size().y / 2.0), chip, MUTE()));
     if hv.card {
         let xr = Rect::from_center_size(pos2(r.right() - 18.0, cy), vec2(20.0, 20.0));
         if hv.del {
             out.push(Shape::Rect(RectShape::filled(xr, 6, h(8.0))));
         }
-        let col = if hv.del { BAD } else { MUTE };
+        let col = if hv.del { BAD() } else { MUTE() };
         let s = Stroke::new(1.3, col);
         out.push(Shape::line_segment([xr.center() + vec2(-3.5, -3.5), xr.center() + vec2(3.5, 3.5)], s));
         out.push(Shape::line_segment([xr.center() + vec2(3.5, -3.5), xr.center() + vec2(-3.5, 3.5)], s));
     } else {
-        txt(&mut out, p, pos2(r.right() - 12.0, cy), Align2::RIGHT_CENTER, c.t, f(12.0), MUTE);
+        txt(&mut out, p, pos2(r.right() - 12.0, cy), Align2::RIGHT_CENTER, c.t, f(12.0), MUTE());
     }
-    out.push(Shape::galley(pos2(x + 12.0, g.title_y), g.title.clone(), FG));
+    out.push(Shape::galley(pos2(x + 12.0, g.title_y), g.title.clone(), FG()));
     let (scol, live): (Color32, Vec<f32>) = match c.col {
-        Col::Working => (SERIES[2], if c.live { gpu_hist.iter().copied().collect::<Vec<f32>>() } else { c.spark.clone() }),
-        Col::Needs => (SERIES[0], c.spark.clone()),
+        Col::Working => (C2(), if c.live { gpu_hist.iter().copied().collect::<Vec<f32>>() } else { c.spark.clone() }),
+        Col::Needs => (WAIT(), c.spark.clone()),
     };
     spark_shapes(&mut out, g.spark, &live, scol, 0.10);
-    let mc = alpha(FG, 0.8);
+    let mc = alpha(FG(), 0.8);
     if c.machine == "rosie" {
         icon_cloud(&mut out, pos2(x + 17.5, g.foot_y), mc);
     } else {
         icon_server(&mut out, pos2(x + 17.5, g.foot_y), mc);
     }
     let mr = txt(&mut out, p, pos2(x + 29.0, g.foot_y), Align2::LEFT_CENTER, c.machine, f(12.0), mc);
-    let dot = txt(&mut out, p, pos2(mr.right() + 8.0, g.foot_y), Align2::LEFT_CENTER, "·", f(12.0), MUTE);
-    let st = txt_clip(p, &c.state, f(12.0), MUTE, (r.right() - 12.0 - dot.right() - 8.0).max(10.0), 1, None);
-    out.push(Shape::galley(pos2(dot.right() + 8.0, g.foot_y - st.size().y / 2.0), st, MUTE));
+    let dot = txt(&mut out, p, pos2(mr.right() + 8.0, g.foot_y), Align2::LEFT_CENTER, "·", f(12.0), MUTE());
+    let st = txt_clip(p, &c.state, f(12.0), MUTE(), (r.right() - 12.0 - dot.right() - 8.0).max(10.0), 1, None);
+    out.push(Shape::galley(pos2(dot.right() + 8.0, g.foot_y - st.size().y / 2.0), st, MUTE()));
     if let Some((ly, text, ty, ap, dn)) = &g.gate {
-        out.push(Shape::line_segment([pos2(x + 12.0, *ly), pos2(r.right() - 12.0, *ly)], Stroke::new(1.0, LINE)));
-        out.push(Shape::galley(pos2(x + 12.0, *ty), text.clone(), FG));
+        out.push(Shape::line_segment([pos2(x + 12.0, *ly), pos2(r.right() - 12.0, *ly)], Stroke::new(1.0, LINE())));
+        out.push(Shape::galley(pos2(x + 12.0, *ty), text.clone(), FG()));
         if c.approved {
-            out.push(Shape::Rect(RectShape::filled(*ap, 7, OK)));
-            icon_check(&mut out, pos2(ap.left() + 16.0, ap.center().y), BG, 1.5);
-            txt(&mut out, p, pos2(ap.left() + 27.0, ap.center().y), Align2::LEFT_CENTER, "Approved", fm(12.0), BG);
+            out.push(Shape::Rect(RectShape::filled(*ap, 7, OK())));
+            icon_check(&mut out, pos2(ap.left() + 16.0, ap.center().y), BG(), 1.5);
+            txt(&mut out, p, pos2(ap.left() + 27.0, ap.center().y), Align2::LEFT_CENTER, "Approved", fm(12.0), BG());
         } else {
-            let fill = if hv.approve { Color32::from_rgb(0x9b, 0xb4, 0xc0) } else { WAIT };
+            let fill = if hv.approve { Color32::from_rgb(0x9b, 0xb4, 0xc0) } else { WAIT() };
             out.push(Shape::Rect(RectShape::filled(*ap, 7, fill)));
-            txt(&mut out, p, ap.center(), Align2::CENTER_CENTER, "Approve", fm(12.0), BG);
+            txt(&mut out, p, ap.center(), Align2::CENTER_CENTER, "Approve", fm(12.0), BG());
         }
-        out.push(Shape::Rect(RectShape::new(*dn, 7, if hv.deny { h(6.0) } else { Color32::TRANSPARENT }, Stroke::new(1.0, LINE), StrokeKind::Inside)));
-        txt(&mut out, p, dn.center(), Align2::CENTER_CENTER, "Deny", fm(12.0), FG);
+        out.push(Shape::Rect(RectShape::new(*dn, 7, if hv.deny { h(6.0) } else { Color32::TRANSPARENT }, Stroke::new(1.0, LINE()), StrokeKind::Inside)));
+        txt(&mut out, p, dn.center(), Align2::CENTER_CENTER, "Deny", fm(12.0), FG());
     }
     out
 }
@@ -1034,7 +1048,7 @@ fn card_shapes(p: &Painter, c: &Card, r: Rect, hv: &CardHover, gpu_hist: &VecDeq
 // ---------- the frame ----------
 impl eframe::App for App {
     fn clear_color(&self, _v: &egui::Visuals) -> [f32; 4] {
-        egui::Rgba::from(BG).to_array()
+        egui::Rgba::from(BG()).to_array()
     }
 
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
@@ -1079,6 +1093,10 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         let now = Self::now(&ctx);
         self.frame_no += 1;
+        if let Some(sys) = ctx.input(|i| i.raw.system_theme) {
+            crate::theme::set_system_dark(sys == egui::Theme::Dark, now);
+        }
+        let theming = crate::theme::tick(now);
         // previous frame's CPU time (eframe reports it one frame late)
         if let Some(cpu) = frame.info().cpu_usage.or(self.cpu_override.take()) {
             let n = self.frames.len();
@@ -1129,7 +1147,7 @@ impl eframe::App for App {
         self.screen = screen;
         let live = !self.pal_open;
         let painter = ui.painter().clone();
-        painter.rect_filled(screen, 0, BG);
+        painter.rect_filled(screen, 0, BG());
 
         self.top_bar(ui, &painter, screen, now, live);
         {
@@ -1269,8 +1287,9 @@ impl eframe::App for App {
             || !self.ghosts.is_empty()
             || !self.pending_approve.is_empty()
             || !self.pending_remove.is_empty()
-            || (self.pal_open && now - self.pal_t0 < T_PAL + 0.05)
+            || (self.pal_open && now - self.pal_t0 < T_PAL() + 0.05)
             || self.overlay
+            || theming
             || self.bench_active()
             || self.args.screenshot.is_some();
         if animating {
@@ -1542,16 +1561,16 @@ impl App {
         if self.seg.0.dur == 0.0 && self.seg.0.to == 0.0 {
             self.seg = (Tween::fixed(tx), Tween::fixed(tw));
         }
-        self.seg.0.set(tx, now, T_FAST);
-        self.seg.1.set(tw, now, T_FAST);
+        self.seg.0.set(tx, now, T_FAST());
+        self.seg.1.set(tw, now, T_FAST());
         let thumb = Rect::from_min_size(pos2(self.seg.0.get(now), b1.top()), vec2(self.seg.1.get(now), 26.0));
-        out.push(Shape::Rect(RectShape::new(thumb, 7, PANE, Stroke::new(1.0, LINE), StrokeKind::Inside)));
-        txt(&mut out, p, b1.center(), Align2::CENTER_CENTER, "Panes", fm(13.0), if agents { MUTE } else { FG });
-        let ar = txt(&mut out, p, pos2(b2.left() + 12.0, b2.center().y), Align2::LEFT_CENTER, "Agents", fm(13.0), if agents { FG } else { MUTE });
+        out.push(Shape::Rect(RectShape::new(thumb, 7, PANE(), Stroke::new(1.0, LINE()), StrokeKind::Inside)));
+        txt(&mut out, p, b1.center(), Align2::CENTER_CENTER, "Panes", fm(13.0), if agents { MUTE() } else { FG() });
+        let ar = txt(&mut out, p, pos2(b2.left() + 12.0, b2.center().y), Align2::LEFT_CENTER, "Agents", fm(13.0), if agents { FG() } else { MUTE() });
         let needs = self.cards.iter().filter(|c| c.col == Col::Needs).count();
         let bc = pos2(ar.right() + 13.0, b2.center().y);
-        out.push(Shape::circle_filled(bc, 8.0, MUTE));
-        txt(&mut out, p, bc, Align2::CENTER_CENTER, &needs.to_string(), mono(10.5), BG);
+        out.push(Shape::circle_filled(bc, 8.0, MUTE()));
+        txt(&mut out, p, bc, Align2::CENTER_CENTER, &needs.to_string(), mono(10.5), BG());
         // crumb: "› loop" in the session view (opacity `fast`, 6 px slide)
         let ck = self.crumb.get(now).clamp(0.0, 1.0);
         if ck > 0.001
@@ -1559,8 +1578,8 @@ impl App {
         {
             let mut cp = vec![];
             let x = seg.right() + 12.0 - 6.0 * (1.0 - ck);
-            icon_chev_right(&mut cp, pos2(x + 4.0, seg.center().y), MUTE);
-            txt(&mut cp, p, pos2(x + 14.0, seg.center().y), Align2::LEFT_CENTER, c.lp, fm(13.0), FG);
+            icon_chev_right(&mut cp, pos2(x + 4.0, seg.center().y), MUTE());
+            txt(&mut cp, p, pos2(x + 14.0, seg.center().y), Align2::LEFT_CENTER, c.lp, fm(13.0), FG());
             let mut q = p.clone();
             q.multiply_opacity(ck);
             q.extend(cp);
@@ -1568,12 +1587,12 @@ impl App {
         // search pill + settings
         let pill = Rect::from_min_size(pos2(screen.right() - 108.0, 9.0), vec2(56.0, 28.0));
         out.push(Shape::Rect(RectShape::filled(pill, 8, h(6.0))));
-        out.push(Shape::circle_stroke(pill.left_center() + vec2(16.0, -1.0), 4.5, Stroke::new(1.2, MUTE)));
-        out.push(Shape::line_segment([pill.left_center() + vec2(19.3, 2.3), pill.left_center() + vec2(22.0, 5.0)], Stroke::new(1.2, MUTE)));
-        txt(&mut out, p, pill.left_center() + vec2(28.0, 0.0), Align2::LEFT_CENTER, "^K", mono(11.0), MUTE);
+        out.push(Shape::circle_stroke(pill.left_center() + vec2(16.0, -1.0), 4.5, Stroke::new(1.2, MUTE())));
+        out.push(Shape::line_segment([pill.left_center() + vec2(19.3, 2.3), pill.left_center() + vec2(22.0, 5.0)], Stroke::new(1.2, MUTE())));
+        txt(&mut out, p, pill.left_center() + vec2(28.0, 0.0), Align2::LEFT_CENTER, "^K", mono(11.0), MUTE());
         let gear = pos2(screen.right() - 28.0, 23.0);
-        out.push(Shape::circle_stroke(gear, 6.0, Stroke::new(1.2, MUTE)));
-        out.push(Shape::circle_stroke(gear, 2.2, Stroke::new(1.2, MUTE)));
+        out.push(Shape::circle_stroke(gear, 6.0, Stroke::new(1.2, MUTE())));
+        out.push(Shape::circle_stroke(gear, 2.2, Stroke::new(1.2, MUTE())));
         p.extend(out);
         if live {
             if ui.interact(b1, Id::new("seg1"), Sense::click()).clicked() {
@@ -1598,10 +1617,10 @@ impl App {
         let mut out = vec![];
         for (col, name, x) in cols {
             let hy = 62.0;
-            let nr = txt(&mut out, p, pos2(x + 6.0, hy), Align2::LEFT_CENTER, name, fm(13.0), MUTE);
+            let nr = txt(&mut out, p, pos2(x + 6.0, hy), Align2::LEFT_CENTER, name, fm(13.0), MUTE());
             let n = self.cards.iter().filter(|c| c.col == col).count();
-            let cr = txt(&mut out, p, pos2(x + w - 10.0, hy), Align2::RIGHT_CENTER, &n.to_string(), mono(11.5), MUTE);
-            out.push(Shape::line_segment([pos2(nr.right() + 10.0, hy), pos2(cr.left() - 10.0, hy)], Stroke::new(1.0, LINE)));
+            let cr = txt(&mut out, p, pos2(x + w - 10.0, hy), Align2::RIGHT_CENTER, &n.to_string(), mono(11.5), MUTE());
+            out.push(Shape::line_segment([pos2(nr.right() + 10.0, hy), pos2(cr.left() - 10.0, hy)], Stroke::new(1.0, LINE())));
         }
         p.extend(out);
 
@@ -1644,7 +1663,7 @@ impl App {
                             target,
                             from: cur,
                             t0: now,
-                            dur: if is_moved { T_EXPAND * 1.3 } else { T_EXPAND },
+                            dur: if is_moved { T_EXPAND() * 1.3 } else { T_EXPAND() },
                             kind: if is_moved { AnimKind::Moved } else { AnimKind::Slide },
                         };
                         if is_moved {
@@ -1763,14 +1782,14 @@ impl App {
     fn paint_expander(&self, ctx: &egui::Context, now: f64) {
         let Some(e) = &self.expand else { return };
         let age = now - e.t0;
-        let k = ease(((age / T_EXPAND) as f32).clamp(0.0, 1.0));
+        let k = ease(((age / T_EXPAND()) as f32).clamp(0.0, 1.0));
         let r = Rect::from_min_max(e.from.min + (e.to.min - e.from.min) * k, e.from.max + (e.to.max - e.from.max) * k);
-        let op = if age < T_EXPAND { 1.0 } else { (1.0 - (age - T_EXPAND) / T_FAST) as f32 }.clamp(0.0, 1.0);
-        let clone_op = if e.open { 1.0 - (age / T_FAST) as f32 } else { ((age - T_EXPAND * 0.45) / T_FAST) as f32 }.clamp(0.0, 1.0);
+        let op = if age < T_EXPAND() { 1.0 } else { (1.0 - (age - T_EXPAND()) / T_FAST()) as f32 }.clamp(0.0, 1.0);
+        let clone_op = if e.open { 1.0 - (age / T_FAST()) as f32 } else { ((age - T_EXPAND() * 0.45) / T_FAST()) as f32 }.clamp(0.0, 1.0);
         let mut p = ctx.layer_painter(LayerId::new(Order::Foreground, Id::new("expander")));
         p.multiply_opacity(op);
         p.add(Shadow { offset: [0, 20], blur: 60, spread: 0, color: Color32::from_black_alpha(64) }.as_shape(r, 12));
-        p.add(RectShape::new(r, 12, PANE, Stroke::new(1.0, LINE), StrokeKind::Inside));
+        p.add(RectShape::new(r, 12, PANE(), Stroke::new(1.0, LINE()), StrokeKind::Inside));
         if clone_op > 0.001 {
             let card_r = if e.open { e.from } else { e.to };
             let hv = CardHover { card: false, del: false, approve: false, deny: false };
@@ -1793,27 +1812,27 @@ impl App {
         for n in self.notices.iter().rev() {
             let age = now - n.t0;
             let a_in = ease((age / 0.2) as f32);
-            let a_out = (((n.ttl - age) / T_FAST) as f32).clamp(0.0, 1.0);
+            let a_out = (((n.ttl - age) / T_FAST()) as f32).clamp(0.0, 1.0);
             let op = a_in.min(1.0).min(a_out);
-            let g = p.layout_no_wrap(n.text.clone(), f(12.5), FG);
+            let g = p.layout_no_wrap(n.text.clone(), f(12.5), FG());
             let extra = if n.undo || n.pane_undo { 62.0 } else { 0.0 } + if n.check { 20.0 } else { 0.0 };
             let r = Rect::from_min_size(pos2(16.0, y - 40.0 + 4.0 * (1.0 - a_out)), vec2(g.size().x + 24.0 + extra, 40.0));
             let mut pp = p.clone();
             pp.multiply_opacity(op);
             pp.add(Shadow { offset: [0, 10], blur: 30, spread: 0, color: Color32::from_black_alpha(64) }.as_shape(r, 12));
-            pp.add(RectShape::new(r, 12, SIDE, Stroke::new(1.0, LINE), StrokeKind::Inside));
+            pp.add(RectShape::new(r, 12, SIDE(), Stroke::new(1.0, LINE()), StrokeKind::Inside));
             let mut tx = r.left() + 12.0;
             if n.check {
                 let mut o = vec![];
-                icon_check(&mut o, pos2(tx + 6.0, r.center().y), OK, 1.4);
+                icon_check(&mut o, pos2(tx + 6.0, r.center().y), OK(), 1.4);
                 pp.extend(o);
                 tx += 20.0;
             }
-            pp.galley(pos2(tx, r.center().y - g.size().y / 2.0), g.clone(), FG);
+            pp.galley(pos2(tx, r.center().y - g.size().y / 2.0), g.clone(), FG());
             if n.undo || n.pane_undo {
                 let br = Rect::from_min_size(pos2(r.right() - 62.0, r.center().y - 13.0), vec2(54.0, 26.0));
-                pp.add(RectShape::new(br, 7, Color32::TRANSPARENT, Stroke::new(1.0, LINE), StrokeKind::Inside));
-                pp.text(br.center(), Align2::CENTER_CENTER, "Undo", fm(12.0), FG);
+                pp.add(RectShape::new(br, 7, Color32::TRANSPARENT, Stroke::new(1.0, LINE()), StrokeKind::Inside));
+                pp.text(br.center(), Align2::CENTER_CENTER, "Undo", fm(12.0), FG());
                 let clicked = ctx.input(|i| i.pointer.primary_clicked() && i.pointer.interact_pos().is_some_and(|q| br.contains(q)));
                 if clicked {
                     if n.pane_undo {
@@ -1841,7 +1860,7 @@ impl App {
         let ctx = ui.ctx().clone();
         let screen = ctx.content_rect();
         let age = now - self.pal_t0;
-        let k = ((age / T_PAL) as f32).clamp(0.0, 1.0);
+        let k = ((age / T_PAL()) as f32).clamp(0.0, 1.0);
         let rise = 4.0 * (1.0 - ease(k));
         let mut p = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::new("palette")));
         p.multiply_opacity(k);
@@ -1852,17 +1871,17 @@ impl App {
         let hgt = 48.0 + 12.0 + rows.max(1.0) * row_h + 33.0;
         let r = Rect::from_min_size(pos2(screen.center().x - w / 2.0, 126.0 + rise), vec2(w, hgt));
         p.add(Shadow { offset: [0, 20], blur: 60, spread: 0, color: Color32::from_black_alpha(90) }.as_shape(r, 14));
-        p.add(RectShape::new(r, 14, alpha(SIDE, 0.96), Stroke::new(1.0, LINE), StrokeKind::Inside));
+        p.add(RectShape::new(r, 14, alpha(SIDE(), 0.96), Stroke::new(1.0, LINE()), StrokeKind::Inside));
         let iy = r.top() + 24.0;
         if self.pal_q.is_empty() {
-            p.text(pos2(r.left() + 14.0, iy), Align2::LEFT_CENTER, "Search actions, ~agents, @machines, settings", f(15.0), MUTE);
+            p.text(pos2(r.left() + 14.0, iy), Align2::LEFT_CENTER, "Search actions, ~agents, @machines, settings", f(15.0), MUTE());
         } else {
-            let tr = p.text(pos2(r.left() + 14.0, iy), Align2::LEFT_CENTER, &self.pal_q, f(15.0), FG);
+            let tr = p.text(pos2(r.left() + 14.0, iy), Align2::LEFT_CENTER, &self.pal_q, f(15.0), FG());
             if (now * 2.0) as i64 % 2 == 0 {
-                p.rect_filled(Rect::from_min_size(pos2(tr.right() + 1.0, iy - 9.0), vec2(1.5, 18.0)), 0, FOCUS);
+                p.rect_filled(Rect::from_min_size(pos2(tr.right() + 1.0, iy - 9.0), vec2(1.5, 18.0)), 0, FOCUS());
             }
         }
-        p.line_segment([pos2(r.left(), r.top() + 48.0), pos2(r.right(), r.top() + 48.0)], Stroke::new(1.0, LINE));
+        p.line_segment([pos2(r.left(), r.top() + 48.0), pos2(r.right(), r.top() + 48.0)], Stroke::new(1.0, LINE()));
         let mut click: Option<usize> = None;
         let (clicked, ipos) = ctx.input(|i| (i.pointer.primary_clicked(), i.pointer.interact_pos()));
         let hover = ctx_hover(ui);
@@ -1878,22 +1897,22 @@ impl App {
                 click = Some(i);
             }
             let ic = pos2(rr.left() + 18.0, rr.center().y);
-            p.circle_stroke(ic, 5.0, Stroke::new(1.1, MUTE));
-            p.text(pos2(rr.left() + 36.0, rr.top() + 15.0), Align2::LEFT_CENTER, title, f(13.0), FG);
+            p.circle_stroke(ic, 5.0, Stroke::new(1.1, MUTE()));
+            p.text(pos2(rr.left() + 36.0, rr.top() + 15.0), Align2::LEFT_CENTER, title, f(13.0), FG());
             let sub = if matches!(list[i].3, Cmd::Open(_)) { format!("agent · {id}") } else { id.to_string() };
-            p.text(pos2(rr.left() + 36.0, rr.top() + 33.0), Align2::LEFT_CENTER, sub, mono(11.0), MUTE);
+            p.text(pos2(rr.left() + 36.0, rr.top() + 33.0), Align2::LEFT_CENTER, sub, mono(11.0), MUTE());
             if !sc.is_empty() {
-                p.text(pos2(rr.right() - 10.0, rr.center().y), Align2::RIGHT_CENTER, sc, mono(11.0), MUTE);
+                p.text(pos2(rr.right() - 10.0, rr.center().y), Align2::RIGHT_CENTER, sc, mono(11.0), MUTE());
             }
         }
         if list.is_empty() {
-            p.text(pos2(r.left() + 20.0, r.top() + 54.0 + row_h / 2.0), Align2::LEFT_CENTER, "No matching actions", f(13.0), MUTE);
+            p.text(pos2(r.left() + 20.0, r.top() + 54.0 + row_h / 2.0), Align2::LEFT_CENTER, "No matching actions", f(13.0), MUTE());
         }
         let fy = r.bottom() - 16.0;
-        p.line_segment([pos2(r.left(), r.bottom() - 33.0), pos2(r.right(), r.bottom() - 33.0)], Stroke::new(1.0, LINE));
-        p.text(pos2(r.left() + 14.0, fy), Align2::LEFT_CENTER, "↑↓ move   ↵ run   esc close", f(11.5), MUTE);
+        p.line_segment([pos2(r.left(), r.bottom() - 33.0), pos2(r.right(), r.bottom() - 33.0)], Stroke::new(1.0, LINE()));
+        p.text(pos2(r.left() + 14.0, fy), Align2::LEFT_CENTER, "↑↓ move   ↵ run   esc close", f(11.5), MUTE());
         if let Some(res) = &self.pan_result {
-            p.text(pos2(r.right() - 14.0, fy), Align2::RIGHT_CENTER, res, mono(10.0), MUTE);
+            p.text(pos2(r.right() - 14.0, fy), Align2::RIGHT_CENTER, res, mono(10.0), MUTE());
         }
         if let Some(i) = click {
             let c = list[i].3;
@@ -1927,9 +1946,9 @@ impl App {
         ];
         let w = 380.0;
         let r = Rect::from_min_size(pos2(screen.right() - w - 12.0, 52.0), vec2(w, 14.0 + lines.len() as f32 * 16.0));
-        p.add(RectShape::new(r, 10, alpha(SIDE, 0.94), Stroke::new(1.0, LINE), StrokeKind::Inside));
+        p.add(RectShape::new(r, 10, alpha(SIDE(), 0.94), Stroke::new(1.0, LINE()), StrokeKind::Inside));
         for (i, s) in lines.iter().enumerate() {
-            p.text(pos2(r.left() + 10.0, r.top() + 8.0 + i as f32 * 16.0), Align2::LEFT_TOP, s, mono(11.0), if i == 0 { FG } else { MUTE });
+            p.text(pos2(r.left() + 10.0, r.top() + 8.0 + i as f32 * 16.0), Align2::LEFT_TOP, s, mono(11.0), if i == 0 { FG() } else { MUTE() });
         }
     }
 }

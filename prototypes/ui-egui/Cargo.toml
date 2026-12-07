@@ -23,7 +23,7 @@ windows-sys = { version = "0.61", features = ["Win32_System_ProcessStatus", "Win
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlCanvasElement", "console"] }
+web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlCanvasElement", "console", "Storage", "MediaQueryList"] }
 log = "0.4"
 
 [features]
