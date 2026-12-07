@@ -196,6 +196,7 @@ pub fn bench_json(m: &Metrics, platform: &str, backend: &str, adapter: &str, idl
         "anim": anim_json(m, ANIM_PHASE),
         "loc": loc(),
         "loc_added_v2": loc() as i64 - V1_LOC,
+        "loc_added_v2_1": loc() as i64 - V2_LOC,
     })
 }
 
@@ -203,6 +204,8 @@ pub fn bench_json(m: &Metrics, platform: &str, backend: &str, adapter: &str, idl
 pub const ANIM_PHASE: u8 = 10;
 /// Lines of Rust in src/ at the v1 commit (51e9cd8).
 pub const V1_LOC: i64 = 2806;
+/// lines at the v2 commit (1d35ac0)
+pub const V2_LOC: i64 = 5391;
 
 /// Lines of Rust in src/ of this build (counted from the sources compiled in).
 pub fn loc() -> usize {
@@ -223,6 +226,7 @@ pub fn loc() -> usize {
         include_str!("view_board.rs"),
         include_str!("view_chart.rs"),
         include_str!("view_panes.rs"),
+        include_str!("view_session.rs"),
         include_str!("widgets.rs"),
     ]
     .iter()

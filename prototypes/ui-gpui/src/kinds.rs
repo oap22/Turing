@@ -18,6 +18,8 @@ impl Shell {
             Kind::Chart => self.render_chart(id, cx).into_any_element(),
             Kind::Btop => self.render_btop(p.machine, w, h),
             Kind::Term => self.render_term(id, focused, h),
+            Kind::State => self.render_state(cx),
+            Kind::Batch => self.render_batch(),
         }
     }
 

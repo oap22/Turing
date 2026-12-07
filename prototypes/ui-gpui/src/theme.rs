@@ -79,6 +79,10 @@ pub enum Icon {
     #[allow(dead_code)]
     Check,
     Shield,
+    ChevL,
+    ChevR,
+    Pulse,
+    Msg,
 }
 
 impl Icon {
@@ -102,6 +106,10 @@ impl Icon {
             Icon::Plus => "plus",
             Icon::Check => "check",
             Icon::Shield => "shield",
+            Icon::ChevL => "chevl",
+            Icon::ChevR => "chevr",
+            Icon::Pulse => "pulse",
+            Icon::Msg => "msg",
         }
     }
     fn body(name: &str) -> Option<&'static str> {
@@ -124,6 +132,10 @@ impl Icon {
             "plus" => r#"<path d="M5 12h14"/><path d="M12 5v14"/>"#,
             "check" => r#"<path d="M20 6 9 17l-5-5"/>"#,
             "shield" => r#"<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="M9.1 9a3 3 0 0 1 5.82 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>"#,
+            "chevl" => r#"<path d="m15 18-6-6 6-6"/>"#,
+            "chevr" => r#"<path d="m9 18 6-6-6-6"/>"#,
+            "pulse" => r#"<path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/>"#,
+            "msg" => r#"<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>"#,
             _ => return None,
         })
     }

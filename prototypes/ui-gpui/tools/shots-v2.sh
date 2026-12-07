@@ -7,6 +7,6 @@ export PATH="$HOME/.cargo/bin:$PATH" CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-6}" C
 cargo build --release --features shot --quiet
 export LD_LIBRARY_PATH="$PWD/shim/lib"
 mkdir -p results/v2
-for v in panes zoomed split-mid machine-focus btop chart-hover; do
+for v in panes zoomed split-mid machine-focus btop chart-hover session-overview session-batch session-open-mid quicklook; do
   ./target/shot/release/turing-gpui --screenshot "results/v2/$v.png" --view "$v" 2>&1 | grep wrote
 done

@@ -24,6 +24,10 @@ pub enum Kind {
     Chart,
     Btop,
     Term,
+    /// session view: headline and the "Batch cap reached" ask
+    State,
+    /// session view: per-arm difference from control, CI and verdict
+    Batch,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -117,6 +121,8 @@ pub struct Section {
     pub hide: Anim,
     pub area_op: Anim,
     pub swap: Option<(usize, Instant)>,
+    /// None = a machine section in the Panes view; Some(t) = workspace tab t of the session view
+    pub ws: Option<usize>,
 }
 
 pub struct Zoom {
@@ -150,7 +156,14 @@ pub struct Panes {
     pub sel: (usize, usize),
     /// something is animating until this instant
     pub busy_until: Instant,
+    /// which split trees are live: None = Panes view, Some(t) = session workspace tab t
+    pub scope: Option<usize>,
+    /// last focused pane per scope (index 0 = Panes, 1.. = tab + 1)
+    saved: [PaneId; 4],
 }
+
+/// The session's workspace tabs (the mockup's `WTABS`): name, icon.
+pub const WTABS: [(&str, crate::theme::Icon); 3] = [("Overview", crate::theme::Icon::Pulse), ("Batch", crate::theme::Icon::Grid), ("Runs", crate::theme::Icon::List)];
 
 const DV: f32 = 8.0;
 
@@ -173,12 +186,27 @@ impl Panes {
             thumb: Anim::new(0.0),
             sel: (1, 0),
             busy_until: now,
+            scope: None,
+            saved: [0; 4],
         };
         use Spec::*;
         let col = |a, ga, b, gb| S(Dir::Col, Box::new(P(a)), ga, Box::new(P(b)), gb);
-        p.add_section(0, col(Kind::Health, 1.0, Kind::Runs, 1.1), 1.15);
+        let s2 = |d, a, ga, b, gb| S(d, Box::new(a), ga, Box::new(b), gb);
+        // v2.1: cthulhu is column [Health, row [Runs, Chart]] so the chart is there from the start.
+        p.add_section(0, s2(Dir::Col, P(Kind::Health), 1.0, s2(Dir::Row, P(Kind::Runs), 1.0, P(Kind::Chart), 1.0), 1.1), 1.3);
         p.add_section(1, col(Kind::Health, 1.0, Kind::Btop, 1.0), 1.0);
         p.add_section(2, P(Kind::Term), 0.9);
+        // the session's workspace tabs (WTABS specs), machine cthulhu
+        let ws = [
+            s2(Dir::Col, P(Kind::State), 0.42, s2(Dir::Row, P(Kind::Chart), 1.7, P(Kind::Runs), 1.0), 1.0),
+            s2(Dir::Row, P(Kind::Batch), 1.25, P(Kind::Chart), 1.0),
+            s2(Dir::Row, P(Kind::Runs), 1.0, s2(Dir::Col, P(Kind::Chart), 1.7, P(Kind::Term), 1.0), 1.5),
+        ];
+        for (t, spec) in ws.into_iter().enumerate() {
+            let i = p.add_section(0, spec, 1.0);
+            p.sections[i].ws = Some(t);
+            p.saved[t + 1] = p.first_pane(i).unwrap_or(0);
+        }
         p.focus = p.first_pane(0).unwrap_or(0);
         if let Some(f) = p.panes.get_mut(&p.focus) {
             f.focus.set(1.0);
@@ -230,7 +258,7 @@ impl Panes {
     fn add_section(&mut self, machine: usize, spec: Spec, grow: f32) -> usize {
         let root = self.build(spec, machine, 1.0);
         let id = self.id();
-        self.sections.push(Section { id, machine, root, grow, hide: Anim::new(0.0), area_op: Anim::new(1.0), swap: None });
+        self.sections.push(Section { id, machine, root, grow, hide: Anim::new(0.0), area_op: Anim::new(1.0), swap: None, ws: None });
         self.sections.len() - 1
     }
 
@@ -260,8 +288,41 @@ impl Panes {
             v.contains(&pane)
         })
     }
+    /// Is this section live in the current scope (Panes view filtered by the machine bar, or the session tab)?
     pub fn section_shown(&self, sec: usize) -> bool {
+        let s = &self.sections[sec];
+        if s.ws != self.scope {
+            return false;
+        }
+        s.ws.is_some() || self.machine_shown(sec)
+    }
+    /// Panes view only: does the machine bar show this section?
+    pub fn machine_shown(&self, sec: usize) -> bool {
         self.mfocus == 0 || self.sections[sec].machine + 1 == self.mfocus
+    }
+    pub fn ws_section(&self, tab: usize) -> Option<usize> {
+        self.sections.iter().position(|s| s.ws == Some(tab))
+    }
+    /// Switch which trees are live (Panes view or a session tab), remembering focus per scope.
+    pub fn set_scope(&mut self, scope: Option<usize>, now: Instant) {
+        if scope == self.scope {
+            return;
+        }
+        let slot = |s: Option<usize>| s.map(|t| t + 1).unwrap_or(0);
+        self.saved[slot(self.scope)] = self.focus;
+        self.unzoom_now();
+        self.scope = scope;
+        let want = self.saved[slot(scope)];
+        let target = if self.visible().contains(&want) { Some(want) } else { self.visible().first().copied() };
+        if let Some(t) = target {
+            self.set_focus(t, now);
+        }
+    }
+    /// A pane that lives outside every tree (the quick look chart).
+    pub fn float_pane(&mut self, kind: Kind, machine: usize) -> PaneId {
+        let id = self.new_pane(kind, machine);
+        self.panes.get_mut(&id).unwrap().focus.set(1.0);
+        id
     }
     /// Panes a user can see and focus, in tree order.
     pub fn visible(&self) -> Vec<PaneId> {
@@ -488,15 +549,18 @@ impl Panes {
     pub fn focus_machine(&mut self, k: usize, now: Instant) {
         self.mfocus = k;
         self.thumb.to(k as f32, now, T_FOCUS, Ease::Spring);
-        if k > 0 && !self.sections.iter().any(|s| s.machine == k - 1) {
+        if k > 0 && !self.sections.iter().any(|s| s.ws.is_none() && s.machine == k - 1) {
             let i = self.add_section(k - 1, Spec::S(Dir::Col, Box::new(Spec::P(Kind::Health)), 1.0, Box::new(Spec::P(Kind::Btop)), 1.0), 1.0);
             self.sections[i].hide.set(1.0);
         }
         for i in 0..self.sections.len() {
-            let target = if self.section_shown(i) { 0.0 } else { 1.0 };
+            if self.sections[i].ws.is_some() {
+                continue;
+            }
+            let target = if self.machine_shown(i) { 0.0 } else { 1.0 };
             self.sections[i].hide.to(target, now, T_SPLIT, Ease::Spring);
         }
-        if let Some(i) = (0..self.sections.len()).find(|&i| self.section_shown(i)) {
+        if let Some(i) = (0..self.sections.len()).find(|&i| self.section_shown(i)).filter(|_| self.scope.is_none()) {
             let keep = self.section_of(self.focus).is_some_and(|s| self.section_shown(s));
             if !keep {
                 if let Some(f) = self.first_pane(i) {
@@ -521,6 +585,10 @@ impl Panes {
 
     /// Stagger-in on entering the Panes view: each pane from opacity 0 and 10 px down, `in` 520, 55 ms apart.
     pub fn stagger(&mut self, now: Instant) {
+        self.stagger_at(now);
+    }
+    /// Same, starting at `start` (may be in the future: the session's panes wait for the card expand).
+    pub fn stagger_at(&mut self, now: Instant) {
         let v = self.visible();
         for (i, id) in v.iter().enumerate() {
             if let Some(p) = self.panes.get_mut(id) {
@@ -649,5 +717,7 @@ pub fn title(kind: Kind, sel: (usize, usize)) -> String {
         Kind::Chart => format!("{}-s{}", crate::chart::ARMS[sel.0], sel.1 + 1),
         Kind::Btop => "btop".into(),
         Kind::Term => "Terminal".into(),
+        Kind::State => "State".into(),
+        Kind::Batch => "Batch b03".into(),
     }
 }

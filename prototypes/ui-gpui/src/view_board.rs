@@ -82,7 +82,7 @@ impl Shell {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn card_el(&self, card: &board::Card, lines: u32, r: Rect, opacity: f32, lift: f32, live: bool, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn card_el(&self, card: &board::Card, lines: u32, r: Rect, opacity: f32, lift: f32, live: bool, cx: &mut Context<Self>) -> AnyElement {
         let id = card.id;
         let hovered = live && self.board.hovered == Some(id);
         let spark_color = if card.col == Col::Needs { WAIT } else { SERIES[2] };
@@ -114,7 +114,14 @@ impl Shell {
             }]);
         }
         if live {
-            el = el.on_hover(cx.listener(move |s, h: &bool, _, cx| {
+            el = el
+                .cursor_pointer()
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    s.motion();
+                    s.open_session(id, cx);
+                }))
+                .child(rec(&self.hits, format!("card-{id}")))
+                .on_hover(cx.listener(move |s, h: &bool, _, cx| {
                 if *h {
                     s.board.hovered = Some(id);
                 } else if s.board.hovered == Some(id) {

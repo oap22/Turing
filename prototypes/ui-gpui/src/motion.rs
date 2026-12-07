@@ -102,6 +102,8 @@ pub const T_ZOOM: Duration = Duration::from_millis(180);
 pub const T_VIEW: Duration = Duration::from_millis(220);
 pub const T_IN: Duration = Duration::from_millis(520);
 pub const T_STAG: Duration = Duration::from_millis(55);
+pub const T_TAB: Duration = Duration::from_millis(140);
+pub const T_FLOAT: Duration = Duration::from_millis(130);
 
 pub fn progress(start: Instant, now: Instant, d: Duration) -> f32 {
     (now.saturating_duration_since(start).as_secs_f32() / d.as_secs_f32()).clamp(0.0, 1.0)

@@ -16,6 +16,7 @@ mod theme;
 mod view_board;
 mod view_chart;
 mod view_panes;
+mod view_session;
 mod widgets;
 #[cfg(feature = "shot")]
 mod shot;

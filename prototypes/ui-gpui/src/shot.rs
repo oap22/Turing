@@ -18,6 +18,8 @@ use web_time::Instant;
 
 /// About halfway through the 160 ms split spring (value ≈ 0.5).
 const SPLIT_MID_MS: u64 = 28;
+/// about halfway through the 480 ms expand, allowing ~50 ms for the frame to be drawn after this is set
+const SESSION_MID_MS: u64 = 190;
 
 /// Snap every animated flex-grow to its target (the chart split in stage 1 is otherwise mid-flight).
 fn reset_grows(s: &mut Shell) {
@@ -65,6 +67,17 @@ pub fn run(series: Arc<Series>, out: PathBuf, view: &str, w: f32, h: f32) {
                     s.view_slide.set(1.0);
                     s.seg_t.set(1.0);
                     s.board.q_lines.clear();
+                }
+                "session-overview" | "session-batch" | "session-open-mid" => {
+                    s.view = ViewKind::Agents;
+                    s.view_op.set(1.0);
+                    s.view_slide.set(1.0);
+                    s.seg_t.set(1.0);
+                }
+                "quicklook" => {
+                    s.toggle_quick_look();
+                    s.ql_op.set(1.0);
+                    s.ql_sc.set(1.0);
                 }
                 "delete" => {
                     s.view = ViewKind::Agents;
@@ -125,9 +138,15 @@ pub fn run(series: Arc<Series>, out: PathBuf, view: &str, w: f32, h: f32) {
                     let f = s.panes.focus;
                     s.panes.split(f, Dir::Row, Kind::Chart, past(SPLIT_MID_MS));
                 }
+                "session-overview" => s.open_session_at("mc", past(2500), cx),
+                "session-batch" => {
+                    s.open_session_at("mc", past(2500), cx);
+                    s.go_tab_at(1, past(1500));
+                }
+                "session-open-mid" => s.open_session_at("mc", past(SESSION_MID_MS), cx),
                 "chart-hover" => {
                     if let Some(b) = s.chart_bounds() {
-                        let id = s.panes.panes.values().find(|p| p.kind == Kind::Chart).map(|p| p.id).unwrap();
+                        let id = s.panes.visible().into_iter().find(|p| s.panes.panes[p].kind == Kind::Chart).unwrap();
                         s.chart.hover = Some((id, f32::from(b.size.width) * 0.62));
                     }
                 }
@@ -140,7 +159,7 @@ pub fn run(series: Arc<Series>, out: PathBuf, view: &str, w: f32, h: f32) {
     });
     cx.run_until_parked();
     // stage 3: one more frame so labels placed from last frame's layout are current
-    if v != "split-mid" {
+    if v != "split-mid" && v != "session-open-mid" {
         cx.update(|app| {
             win.update(app, |_, window, cx| {
                 cx.notify();
@@ -282,6 +301,7 @@ pub fn bench_headless(series: Arc<Series>, out: PathBuf, w: f32, h: f32, scale: 
         "anim_note": "anim.* comes from the app's own frame timer (render start -> task after draw). There is no display, so frames are paced by a 60 Hz wall-clock loop and anim.dropped counts late ticks of that loop, not missed vsyncs. anim_iteration_ms is one refresh+draw+offscreen render per tick (CPU rasteriser).",
         "loc": crate::metrics::loc(),
         "loc_added_v2": crate::metrics::loc() as i64 - crate::metrics::V1_LOC,
+        "loc_added_v2_1": crate::metrics::loc() as i64 - crate::metrics::V2_LOC,
     });
     let s = serde_json::to_string_pretty(&json).unwrap();
     println!("{s}");

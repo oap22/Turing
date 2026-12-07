@@ -27,6 +27,8 @@ use web_time::Instant;
 pub enum ViewKind {
     Panes,
     Agents,
+    /// an opened run (v2.1), shown where the board is
+    Session,
 }
 
 /// Keys for bounds recorded during prepaint (read next frame and by input handlers).
@@ -63,6 +65,9 @@ pub enum Act {
     Machine(usize),
     ResetPanes,
     AnimBench,
+    QuickLook,
+    /// open a run from the palette (`~` items)
+    Open(&'static str),
 }
 pub fn actions() -> Vec<(Act, &'static str, &'static str, String)> {
     vec![
@@ -74,6 +79,7 @@ pub fn actions() -> Vec<(Act, &'static str, &'static str, String)> {
         (Act::UndoClose, "Reopen closed pane", "pane.undo_close", format!("{MOD}Shift T")),
         (Act::Zoom, "Zoom pane", "pane.zoom", format!("{MOD}Shift ↵")),
         (Act::Btop, "Health ⇄ btop", "pane.morph", String::new()),
+        (Act::QuickLook, "Quick look", "client.quick_look", format!("{MOD}Y")),
         (Act::FocusNext, "Focus next pane", "pane.focus_next", format!("{MOD}→")),
         (Act::Machine(0), "Show all machines", "machine.all", "Ctrl 1".into()),
         (Act::Machine(1), "Show cthulhu", "machine.cthulhu", "Ctrl 2".into()),
@@ -175,6 +181,20 @@ pub struct Shell {
     /// on-screen bounds of some buttons, for the bench to click through the real input path
     pub hits: BoundsMap<String>,
     pub backend: String,
+    // ---- v2.1: the session view ----
+    pub session: Option<crate::view_session::SessionUi>,
+    pub ex: Option<crate::view_session::Expand>,
+    /// session layer opacity; the board's fade while a session is open; the machine bar's and crumb's fades
+    pub sess_on: Anim,
+    pub board_off: Anim,
+    pub mbar_off: Anim,
+    pub crumb: Anim,
+    pub ql: Option<PaneId>,
+    pub ql_open: bool,
+    pub ql_op: Anim,
+    pub ql_sc: Anim,
+    /// window size, refreshed every frame
+    pub viewport: (f32, f32),
 }
 
 impl Shell {
@@ -247,6 +267,17 @@ impl Shell {
             hidden: vec![],
             hits: Default::default(),
             backend: crate::backend_name(),
+            session: None,
+            ex: None,
+            sess_on: Anim::new(0.0),
+            board_off: Anim::new(0.0),
+            mbar_off: Anim::new(0.0),
+            crumb: Anim::new(0.0),
+            ql: None,
+            ql_open: false,
+            ql_op: Anim::new(0.0),
+            ql_sc: Anim::new(0.0),
+            viewport: (1440.0, 900.0),
         }
     }
 
@@ -265,9 +296,12 @@ impl Shell {
         if self.view == v {
             return;
         }
+        if self.view == ViewKind::Session {
+            self.leave_session_quiet();
+        }
         let now = Instant::now();
         self.view = v;
-        let t = if v == ViewKind::Agents { 1.0 } else { 0.0 };
+        let t = if v == ViewKind::Panes { 0.0 } else { 1.0 };
         self.view_op.to(t, now, T_VIEW, Ease::Linear);
         self.view_slide.to(t, now, T_VIEW, Ease::Spring);
         self.seg_t.to(t, now, T_FAST, Ease::Spring);
@@ -330,7 +364,26 @@ impl Shell {
         let rect = |p: PaneId| b.get(&BKey::Slot(p)).map(|r| (f32::from(r.origin.x), f32::from(r.origin.y), f32::from(r.size.width), f32::from(r.size.height)));
         self.panes.focus_dir(dx, dy, &rect, Instant::now());
     }
+    /// Pane operations act on the live trees: the Panes view's, or the open session tab's.
+    pub fn panes_live(&self) -> bool {
+        match self.view {
+            ViewKind::Panes => true,
+            ViewKind::Session => self.ex.is_none(),
+            ViewKind::Agents => false,
+        }
+    }
     pub fn reset_panes(&mut self) {
+        if self.view == ViewKind::Session {
+            self.view = ViewKind::Agents;
+        }
+        self.session = None;
+        self.ex = None;
+        self.hidden.clear();
+        for a in [&mut self.sess_on, &mut self.board_off, &mut self.mbar_off, &mut self.crumb, &mut self.ql_op, &mut self.ql_sc] {
+            a.set(0.0);
+        }
+        self.ql = None;
+        self.ql_open = false;
         self.panes = Panes::new();
         self.cache.borrow_mut().clear();
         self.chart.hover = None;
@@ -338,23 +391,24 @@ impl Shell {
     }
     /// Make sure a Chart pane exists (split right from cthulhu's Runs, like its pane tool). For the benches.
     pub fn ensure_chart(&mut self) -> Option<PaneId> {
-        if let Some(p) = self.panes.panes.values().find(|p| p.kind == Kind::Chart && p.closing.is_none()) {
-            return Some(p.id);
+        let vis = self.panes.visible();
+        if let Some(p) = vis.iter().find(|p| self.panes.panes[p].kind == Kind::Chart) {
+            return Some(*p);
         }
-        let runs = self.panes.panes.values().find(|p| p.kind == Kind::Runs && p.machine == 0)?.id;
+        let runs = *vis.iter().find(|p| self.panes.panes[p].kind == Kind::Runs && self.panes.panes[p].machine == 0)?;
         self.panes.set_focus(runs, Instant::now());
         self.panes.split(runs, Dir::Row, Kind::Chart, Instant::now())
     }
     pub fn chart_bounds(&self) -> Option<Bounds<Pixels>> {
         let c = self.cache.borrow();
-        self.panes.panes.values().filter(|p| p.kind == Kind::Chart).find_map(|p| c.get(&p.id).map(|c| c.plot))
+        self.panes.visible().into_iter().filter(|p| self.panes.panes[p].kind == Kind::Chart).find_map(|p| c.get(&p).map(|c| c.plot))
     }
 
     pub fn run(&mut self, a: Act, window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(a, Act::Overlay | Act::ResetBoard | Act::PanBench | Act::AnimBench) {
             self.motion();
         }
-        let in_panes = self.view == ViewKind::Panes;
+        let in_panes = self.panes_live();
         match a {
             Act::Panes => self.set_view(ViewKind::Panes),
             Act::Agents => self.set_view(ViewKind::Agents),
@@ -382,7 +436,16 @@ impl Shell {
                 let f = self.panes.focus;
                 self.toggle_btop(f)
             }
-            Act::Machine(k) => self.focus_machine(k),
+            Act::Machine(k) if self.view != ViewKind::Session => self.focus_machine(k),
+            Act::QuickLook => self.toggle_quick_look(),
+            Act::Open(id) => {
+                if self.view == ViewKind::Session {
+                    // like the mockup: back to the board first, then open the other run
+                    self.leave_session_quiet();
+                    self.view = ViewKind::Agents;
+                }
+                self.open_session(id, cx);
+            }
             Act::PanBench => {
                 self.set_view(ViewKind::Panes);
                 self.ensure_chart();
@@ -550,13 +613,20 @@ impl Shell {
         // view switch: ⌘1/⌘2 on Mac, Alt+1/Alt+2 elsewhere (Ctrl+digit is the machine bar, as in the mockup)
         let vmod = if cfg!(target_os = "macos") { m.platform && !m.control } else { m.alt && !m.control };
         let digit = key.parse::<usize>().ok().filter(|d| (1..=9).contains(d));
+        // in a session the same keys pick the workspace tab (mockup: ⌘1..3 -> goW)
+        if vmod && self.view == ViewKind::Session && matches!(digit, Some(1..=3)) {
+            self.motion();
+            self.go_tab(digit.unwrap() - 1);
+            cx.notify();
+            return;
+        }
         if vmod && matches!(digit, Some(1 | 2)) {
             self.motion();
             self.set_view(if digit == Some(1) { ViewKind::Panes } else { ViewKind::Agents });
             cx.notify();
             return;
         }
-        if m.control && !m.alt && !m.shift {
+        if m.control && !m.alt && !m.shift && self.view != ViewKind::Session {
             if let Some(d @ 1..=4) = digit {
                 self.motion();
                 self.focus_machine(d - 1);
@@ -564,8 +634,29 @@ impl Shell {
                 return;
             }
         }
-        let in_panes = self.view == ViewKind::Panes;
+        let in_panes = self.panes_live();
+        let in_sess = self.view == ViewKind::Session && self.ex.is_none();
         let handled = match (cmd, m.shift, key.as_str()) {
+            (true, false, "y") => {
+                self.motion();
+                self.toggle_quick_look();
+                true
+            }
+            (true, true, "[" | "{") if in_sess => {
+                self.motion();
+                self.tab_step(-1);
+                true
+            }
+            (true, true, "]" | "}") if in_sess => {
+                self.motion();
+                self.tab_step(1);
+                true
+            }
+            (false, _, "escape") if self.ql_open => {
+                self.motion();
+                self.toggle_quick_look();
+                true
+            }
             (true, false, "k") => {
                 self.palette = Some(Palette { query: String::new(), sel: 0, opened: Instant::now() });
                 true
@@ -613,6 +704,11 @@ impl Shell {
                 self.panes.unzoom(Instant::now());
                 true
             }
+            (false, _, "escape") if in_sess => {
+                self.motion();
+                self.close_session(cx);
+                true
+            }
             _ => false,
         };
         if handled {
@@ -633,7 +729,13 @@ impl Shell {
 
     pub fn filtered(&self) -> Vec<(Act, &'static str, &'static str, String)> {
         let q = self.palette.as_ref().map(|p| p.query.clone()).unwrap_or_default();
-        actions().into_iter().filter(|a| q.is_empty() || matches(&q, a.1)).collect()
+        // `~` lists the runs (the mockup's agent items); the board's cards open as sessions
+        let runs = self.board.cards.iter().map(|c| (Act::Open(c.id), c.q, c.loop_name, "~".to_string()));
+        if let Some(rest) = q.strip_prefix('~') {
+            let rest = rest.trim();
+            return runs.filter(|a| rest.is_empty() || matches(rest, a.1)).collect();
+        }
+        actions().into_iter().chain(runs).filter(|a| q.is_empty() || matches(&q, a.1)).collect()
     }
 }
 
@@ -651,7 +753,10 @@ impl Render for Shell {
             let m = self.metrics.clone();
             cx.spawn(async move |_, _| m.borrow_mut().frame_end(Instant::now())).detach();
         }
-        let mut animating = self.panes.tick(now);
+        let vp = window.viewport_size();
+        self.viewport = (f32::from(vp.width), f32::from(vp.height));
+        self.tick_session(now);
+        let mut animating = self.panes.tick(now) || self.ex.is_some();
 
         // measure question line counts once (real font metrics)
         if self.board.q_lines.is_empty() {
@@ -671,7 +776,7 @@ impl Render for Shell {
 
         let vt = self.view_op.get(now);
         let vs = self.view_slide.get(now);
-        if self.view_op.active(now) || self.view_slide.active(now) || self.seg_t.active(now) || self.panes.thumb.active(now) {
+        if self.view_op.active(now) || self.view_slide.active(now) || self.seg_t.active(now) || self.panes.thumb.active(now) || self.sess_on.active(now) || self.ql_op.active(now) {
             animating = true;
         }
         let mut root = div()
@@ -730,7 +835,8 @@ impl Render for Shell {
                     .child(self.render_panes(now, &mut animating, cx)),
             );
         }
-        if vt > 0.0 {
+        let bo = vt * (1.0 - self.board_off.get(now).clamp(0.0, 1.0));
+        if bo > 0.0 {
             root = root.child(
                 div()
                     .absolute()
@@ -738,11 +844,14 @@ impl Render for Shell {
                     .top(px(44.))
                     .w(px(f32::from(window.viewport_size().width) - 98.))
                     .bottom(px(10.))
-                    .opacity(vt)
+                    .opacity(bo)
                     .child(self.render_board(now, &mut animating, window, cx)),
             );
         }
         root = root
+            .children(self.render_session(now, cx))
+            .children(self.render_expander(now, cx))
+            .children(self.render_quick_look(now, window, cx))
             .children(self.render_menu(cx))
             .children(self.render_notice(now, &mut animating, cx))
             .children(self.render_palette(now, &mut animating, cx))
@@ -785,7 +894,11 @@ impl Shell {
                 .cursor_pointer()
                 .on_click(cx.listener(move |s, _, _, cx| {
                     s.motion();
-                    s.set_view(v);
+                    if s.view == ViewKind::Session && v == ViewKind::Agents {
+                        s.close_session(cx);
+                    } else {
+                        s.set_view(v);
+                    }
                     cx.notify();
                 }))
                 .child(label)
@@ -827,8 +940,22 @@ impl Shell {
                     .bg(ca(FG, 0.06))
                     .children(thumb)
                     .child(seg("seg-panes", "Panes", self.view == ViewKind::Panes, None, ViewKind::Panes, cx))
-                    .child(seg("seg-agents", "Agents", self.view == ViewKind::Agents, Some(self.board.needs_count()), ViewKind::Agents, cx)),
+                    .child(seg("seg-agents", "Agents", self.view != ViewKind::Panes, Some(self.board.needs_count()), ViewKind::Agents, cx)),
             )
+            .child({
+                // breadcrumb: "› mem-carry" while a run is open
+                let k = self.crumb.get(now);
+                let name = self.session.as_ref().map(|s| s.loop_name).unwrap_or("");
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .ml(px(-6. * (1.0 - k)))
+                    .opacity(k.clamp(0.0, 1.0))
+                    .text_color(c(MUTE))
+                    .child(icon(Icon::ChevR, 12., c(MUTE)))
+                    .child(div().text_color(c(FG)).font_weight(FontWeight::MEDIUM).child(name))
+            })
             .child(div().flex_1())
             .child(
                 div()
@@ -905,8 +1032,11 @@ impl Shell {
                 .when(k > 0, |d| d.child(div().absolute().top(px(8.)).right(px(9.)).size(px(6.)).rounded(px(3.)).bg(c(OK))))
         };
         let y = Self::mbar_y(self.panes.thumb.get(now));
+        let mo = 1.0 - self.mbar_off.get(now).clamp(0.0, 1.0);
         let mut bar = div()
             .absolute()
+            .opacity(mo)
+            .when(mo < 0.5, |d| d.invisible())
             .left(px(10.))
             .top(px(46.))
             .bottom(px(10.))

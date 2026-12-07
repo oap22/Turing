@@ -32,6 +32,8 @@ pub struct Card {
     pub gate: Option<&'static str>,
     pub spark: Vec<f32>,
     pub approved: bool,
+    /// the run is waiting on Owen ("Batch cap reached. Continue?" in the State pane)
+    pub ask: bool,
 }
 
 pub fn initial_cards() -> Vec<Card> {
@@ -48,6 +50,7 @@ pub fn initial_cards() -> Vec<Card> {
         gate,
         spark: spark.to_vec(),
         approved: false,
+        ask: id == "mc",
     };
     vec![
         c("mc", Col::Working, "mem-carry", "Claude Code", "2m", "Does carrying memory across episodes improve dream recall?", "cthulhu", false, "b03 · carry2x ahead", None, &[0.1, 0.3, 0.45, 0.55, 0.6, 0.62, 0.7, 0.72, 0.74]),

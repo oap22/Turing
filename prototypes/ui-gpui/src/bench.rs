@@ -182,7 +182,8 @@ pub enum Step {
 }
 
 /// split right, split down, focus moves x4, zoom, unzoom, close x2, undo close, Health→btop,
-/// btop→Health, machine bar cthulhu, then All, Panes→Agents→Panes (with the stagger).
+/// btop→Health, machine bar cthulhu, then All, Panes→Agents→Panes (with the stagger);
+/// v2.1: open session, Ctrl+Shift+] twice, Ctrl+Shift+[ once, quick look on and off, close session.
 pub fn anim_steps() -> Vec<Step> {
     use Step::*;
     vec![
@@ -223,6 +224,23 @@ pub fn anim_steps() -> Vec<Step> {
         Wait(450),
         Key(VIEW_PANES),
         Wait(1200),
+        // v2.1: open a run from the board, tabs, quick look, close
+        Key(VIEW_AGENTS),
+        Wait(450),
+        Tool("card-mc"),
+        Wait(1300),
+        Key("ctrl-shift-]"),
+        Wait(400),
+        Key("ctrl-shift-]"),
+        Wait(400),
+        Key("ctrl-shift-["),
+        Wait(400),
+        Key("ctrl-y"),
+        Wait(300),
+        Key("ctrl-y"),
+        Wait(300),
+        Key("escape"),
+        Wait(900),
         Phase(11),
     ]
 }
@@ -230,6 +248,9 @@ pub fn anim_steps() -> Vec<Step> {
 /// Where to click for a `Tool` step: prefer cthulhu's Health/btop pane, else any.
 pub fn tool_bounds(s: &Shell, tool: &str) -> Option<gpui::Bounds<gpui::Pixels>> {
     use crate::panes::Kind;
+    if tool != "btop" && tool != "health" {
+        return s.hits.borrow().get(tool).copied();
+    }
     let want = if tool == "btop" { Kind::Health } else { Kind::Btop };
     let vis = s.panes.visible();
     let mut ids: Vec<_> = s.panes.panes.values().filter(|p| p.kind == want && vis.contains(&p.id)).map(|p| (p.machine, p.id)).collect();

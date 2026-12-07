@@ -29,18 +29,22 @@ pub fn find_node(n: &mut Node, id: u32) -> Option<&mut Node> {
 }
 
 /// Per-frame values needed while walking one section's tree.
-struct Ctx {
+pub(crate) struct Ctx {
     now: Instant,
     sec: usize,
     zoom_pane: Option<PaneId>,
     others: f32,
+    /// the quick look's pane: not in any tree, so no tools and no focus change
+    float: bool,
 }
 
 impl Shell {
     pub(crate) fn render_panes(&self, now: Instant, _animating: &mut bool, cx: &mut Context<Self>) -> impl IntoElement {
         let mut row = div().size_full().flex().flex_row().gap(px(10.));
         for i in 0..self.panes.sections.len() {
-            row = row.child(self.render_section(i, now, cx));
+            if self.panes.sections[i].ws.is_none() {
+                row = row.child(self.render_section(i, now, cx));
+            }
         }
         row.child(
             div()
@@ -64,8 +68,6 @@ impl Shell {
         let s = &self.panes.sections[i];
         let m = &self.machines[s.machine];
         let hide = s.hide.get(now).clamp(0.0, 1.0);
-        let zoom = self.panes.zoom.as_ref().filter(|z| self.panes.section_of(z.pane) == Some(i));
-        let x = Ctx { now, sec: i, zoom_pane: zoom.map(|z| z.pane), others: zoom.map(|z| z.others.get(now)).unwrap_or(1.0) };
         let sid = s.id;
         let head = div()
             .h(px(34.))
@@ -104,6 +106,28 @@ impl Shell {
                     .child(rec(&self.bounds, BKey::Chip(sid))),
             )
             .child(div().font_family(MONO).text_size(px(12.)).text_color(c(MUTE)).font_features(tnum()).child(m.head()));
+        let area = self.render_area(i, now, cx);
+        div()
+            .flex()
+            .flex_col()
+            .flex_basis(px(0.))
+            .flex_grow((s.grow * (1.0 - hide)).max(0.0001))
+            .flex_shrink_1()
+            .min_w(px(0.))
+            .mr(px(-10. * hide))
+            .opacity(1.0 - hide)
+            .overflow_hidden()
+            .child(head)
+            .child(area)
+            .into_any_element()
+    }
+
+    /// One split tree's area (a machine section's, or a session tab's), with the zoomed pane on top.
+    pub(crate) fn render_area(&self, i: usize, now: Instant, cx: &mut Context<Self>) -> gpui::Div {
+        let s = &self.panes.sections[i];
+        let sid = s.id;
+        let zoom = self.panes.zoom.as_ref().filter(|z| self.panes.section_of(z.pane) == Some(i));
+        let x = Ctx { now, sec: i, zoom_pane: zoom.map(|z| z.pane), others: zoom.map(|z| z.others.get(now)).unwrap_or(1.0), float: false };
         let mut area = div()
             .flex_1()
             .min_h(px(0.))
@@ -133,19 +157,13 @@ impl Shell {
                 area = area.child(pane);
             }
         }
-        div()
-            .flex()
-            .flex_col()
-            .flex_basis(px(0.))
-            .flex_grow((s.grow * (1.0 - hide)).max(0.0001))
-            .flex_shrink_1()
-            .min_w(px(0.))
-            .mr(px(-10. * hide))
-            .opacity(1.0 - hide)
-            .overflow_hidden()
-            .child(head)
-            .child(area)
-            .into_any_element()
+        area
+    }
+
+    /// The quick look's pane (not in any tree).
+    pub(crate) fn render_float_pane(&self, id: PaneId, now: Instant, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let x = Ctx { now, sec: usize::MAX, zoom_pane: None, others: 1.0, float: true };
+        self.render_pane(id, &x, cx)
     }
 
     fn render_node(&self, n: &Node, x: &Ctx, root: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -256,6 +274,8 @@ impl Shell {
             Kind::Btop | Kind::Term => Icon::Term,
             Kind::Runs => Icon::List,
             Kind::Chart => Icon::Chart,
+            Kind::State => Icon::Pulse,
+            Kind::Batch => Icon::Grid,
         };
         let tool = |key: &'static str, ic: Icon, cx: &mut Context<Self>| {
             div()
@@ -298,7 +318,9 @@ impl Shell {
             Kind::Btop => tools = tools.child(tool("health", Icon::Gauge, cx)),
             _ => {}
         }
-        tools = tools.child(tool("sr", Icon::Cols, cx)).child(tool("sd", Icon::Rows, cx)).child(tool("z", Icon::Max, cx)).child(tool("c", Icon::X, cx));
+        if !x.float {
+            tools = tools.child(tool("sr", Icon::Cols, cx)).child(tool("sd", Icon::Rows, cx)).child(tool("z", Icon::Max, cx)).child(tool("c", Icon::X, cx));
+        }
         let bar = div()
             .h(px(32.))
             .flex_none()
@@ -343,7 +365,7 @@ impl Shell {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |s, _: &MouseDownEvent, _, cx| {
-                    if s.panes.focus != id {
+                    if s.panes.focus != id && s.panes.section_of(id).is_some() {
                         s.motion();
                         s.panes.set_focus(id, Instant::now());
                         cx.notify();
