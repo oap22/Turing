@@ -108,6 +108,8 @@ Pretty, powerful, lightweight and fast, in that order of visibility and the reve
 
 **Ruled out:** Electron and Tauri (a webview is heavy and adds input latency), Go (GC pauses, weak GPU UI), C++ (slow and risky for a solo project), SwiftUI (Mac only), Flutter (a second language; terminals are awkward).
 
+**Chosen 8 Dec 2026: GPUI** (Owen, after the v3 prototypes and audit in `prototypes/COMPARISON.md`), conditional on the blur/transform spike (`prototypes/gpui-spike/SPIKE.md`). The build order is in `docs/design/BUILD-PLAN.md`. The options as they stood:
+
 **The UI layer inside Rust is chosen by Owen from the morning prototypes (H4):**
 - **GPUI** (Zed's framework): very fast and polished, and Zed's feel is the target. Whether it can target WASM is unknown; find out and say so plainly. If it can't, say what the web and phone clients would cost.
 - **Custom UI on wgpu** (for example taffy for layout and parley for text): full control and every target, including WASM. The most work.
