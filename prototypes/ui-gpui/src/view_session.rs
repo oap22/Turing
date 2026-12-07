@@ -216,6 +216,8 @@ impl Shell {
             return;
         }
         s.dir = if i > s.tab { 1.0 } else { -1.0 };
+        // PAN-09: the ring jumps (no glide) on a tab change
+        self.panes.ring_jump = true;
         s.prev = Some(s.tab);
         s.tab = i;
         s.tab_lin.run(0.0, 1.0, now, T_TAB, Ease::Linear);
@@ -325,7 +327,7 @@ impl Shell {
             .flex()
             .items_center()
             .gap(px(4.))
-            .child(
+            .child(self.tipped(
                 div()
                     .id("wback")
                     .relative()
@@ -345,7 +347,11 @@ impl Shell {
                     )
                     .child(icon(Icon::ChevL, 16., c(MUTE)))
                     .child(rec(&self.hits, "wback".to_string())),
-            )
+                "wback",
+                "Back to agents",
+                Some("Esc".to_string()),
+                cx,
+            ))
             .children((0..WTABS.len()).map(|i| tab_btn(i, cx)));
         // the current tab sliding in, and the previous one sliding out
         let e = s.tab_e.get(now);
@@ -452,7 +458,7 @@ impl Shell {
                 .when(!blue, |d| d.border_color(c(LINE)).hover(|s| s.bg(ca(FG, 0.06))))
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |s, _, _, cx| {
+                .on_mouse_down(MouseButton::Left, cx.listener(move |s, _, _, cx| {
                     s.input();
                     s.answer_ask(blue, cx);
                 }))

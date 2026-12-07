@@ -141,7 +141,7 @@ pub fn spinner(t: f32, color: u32, d: f32) -> impl IntoElement {
         move |b, _, window, _| {
             let (cx0, cy0) = (f32::from(b.origin.x) + d / 2., f32::from(b.origin.y) + d / 2.);
             let r = d / 2. - 0.75;
-            let a0 = t / 0.8 * std::f32::consts::TAU;
+            let a0 = if crate::motion::reduced() { 0.0 } else { t / 0.8 * std::f32::consts::TAU };
             let mut pb = stroke_round(1.5);
             for i in 0..=24 {
                 let a = a0 + i as f32 / 24. * std::f32::consts::TAU * 0.75;
@@ -159,6 +159,7 @@ pub fn spinner(t: f32, color: u32, d: f32) -> impl IntoElement {
 
 /// The mockup's drawn check (`M20 6 9 17l-5-5`, dashoffset 24 -> 0): `frac` of the stroke shown.
 pub fn check_draw(frac: f32, color: u32, d: f32) -> impl IntoElement {
+    let frac = if crate::motion::reduced() { 1.0 } else { frac };
     canvas(
         |_, _, _| (),
         move |b, _, window, _| {

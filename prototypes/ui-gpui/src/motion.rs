@@ -36,6 +36,16 @@ fn settle_t0() -> f64 {
 /// 0 natural (spring, x1), 1 snappy (cubic-bezier(.2,.8,.2,1), x0.7), 2 off (x0, instant).
 static STYLE: AtomicU8 = AtomicU8::new(0);
 static SLOW: AtomicBool = AtomicBool::new(false);
+static REDUCED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// MOT-07: the OS "reduce motion" preference. Like the mockup's `@media(prefers-reduced-motion)`,
+/// it stops the looping and decorative animations (floating icon, spinners, card entrance,
+/// drawn ring and checks); the user's Animation style still drives transitions.
+pub fn reduced() -> bool {
+    REDUCED.load(Ordering::Relaxed)
+}
+pub fn set_reduced(v: bool) {
+    REDUCED.store(v, Ordering::Relaxed)
+}
 pub fn set_style(motion: &str, slow: bool) {
     STYLE.store(
         match motion {

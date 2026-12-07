@@ -205,7 +205,7 @@ impl Shell {
         match step {
             0 => {
                 let t = now.saturating_duration_since(o.shown_at).as_secs_f32();
-                let fy = -4.0 * (0.5 - 0.5 * (t / 6.0 * std::f32::consts::TAU).cos());
+                let fy = if crate::motion::reduced() { 0.0 } else { -4.0 * (0.5 - 0.5 * (t / 6.0 * std::f32::consts::TAU).cos()) };
                 let kind = if self.settings.icon_style == "dynamic" { if dark { "dark" } else { "light" } } else { self.settings.icon_style.as_str() };
                 items.push(
                     div()

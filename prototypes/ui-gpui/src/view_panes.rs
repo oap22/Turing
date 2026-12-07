@@ -69,6 +69,7 @@ impl Shell {
         };
         let add = div()
             .id("addsec")
+            .group("ib")
             .flex_none()
             .w(px(36.))
             .mt(px(34.))
@@ -89,7 +90,7 @@ impl Shell {
                     cx.notify();
                 }),
             )
-            .child(icon(Icon::Plus, 16., c(MUTE)))
+            .child(icon(Icon::Plus, 16., c(MUTE)).group_hover("ib", |s| s.text_color(c(FG))))
             .child(rec(&self.hits, "addsec".to_string()));
         let row = row.child(self.tipped(add, "addsec", "Add a machine section", None, cx));
         div().size_full().overflow_hidden().child(row)
@@ -168,7 +169,7 @@ impl Shell {
                                 cx.notify();
                             }),
                         )
-                        .child(icon(ic, 14., c(MUTE)))
+                        .child(icon(ic, 14., c(MUTE)).group_hover("ib", |s| s.text_color(c(FG))))
                         .child(rec(&self.hits, key))
                 };
                 let a = self.tipped(act(format!("sadd-{sid}"), Icon::Plus, cx), &format!("sadd-{sid}"), "Add pane", Some(crate::palette::keys("⌘D")), cx);
@@ -361,7 +362,7 @@ impl Shell {
                 .text_color(c(MUTE))
                 .hover(|s| s.bg(ca(FG, 0.08)).text_color(c(FG)))
                 .cursor_pointer()
-                .on_click(cx.listener(move |s, _, _, cx| {
+                .on_mouse_down(MouseButton::Left, cx.listener(move |s, _, _, cx| {
                     s.motion();
                     s.panes.set_focus(id, Instant::now());
                     let now = Instant::now();
@@ -382,7 +383,7 @@ impl Shell {
                     }
                     cx.notify();
                 }))
-                .child(icon(ic, 14., ca(MUTE, 1.0)))
+                .child(icon(ic, 14., ca(MUTE, 1.0)).group_hover("ib", |s| s.text_color(c(FG))))
                 .child(rec(&self.hits, format!("{key}-{id}")));
             let (t, k) = match key {
                 "btop" => ("Open btop on this machine", None),

@@ -16,7 +16,7 @@ impl Shell {
         if self.board.gc(now) {
             *animating = true;
         }
-        let enter = progress(self.board.enter_at, now, T_ACT);
+        let enter = if crate::motion::reduced() { 1.0 } else { progress(self.board.enter_at, now, T_ACT) };
         if enter < 1.0 {
             *animating = true;
         }
@@ -188,7 +188,7 @@ impl Shell {
         }
         if live {
             el = el
-                .cursor_pointer()
+                .cursor_default()
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |s, ev: &MouseDownEvent, _, _| {
@@ -227,7 +227,8 @@ impl Shell {
                 }),
             )
             .relative()
-            .child(icon(Icon::X, 12., c(BAD)))
+            .group("ib")
+            .child(icon(Icon::X, 12., c(MUTE)).group_hover("ib", |s| s.text_color(c(BAD))))
             .child(rec(&self.hits, format!("del-{id}")));
         let top = div()
             .h(px(20.))

@@ -335,6 +335,10 @@ fn v3_scene(s: &mut Shell, v: &str, old: Instant, window: &mut gpui::Window, cx:
         }
     }
     for w in &words {
+        if *w == "ghost" {
+            // RCN-01: mid reconnect demo (fully faded in)
+            s.ghost = Some((old, None));
+        }
         if *w == "board" {
             s.view = ViewKind::Agents;
             s.view_op.set(1.0);

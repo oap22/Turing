@@ -871,7 +871,7 @@ impl Shell {
                 .when(!blue, |d| d.border_color(c(LINE)).hover(|s| s.bg(ca(FG, 0.06))))
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |s, _, _, cx| {
+                .on_mouse_down(MouseButton::Left, cx.listener(move |s, _, _, cx| {
                     s.input();
                     s.state_pop = None;
                     s.answer_ask(blue, cx);

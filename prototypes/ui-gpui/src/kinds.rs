@@ -262,6 +262,7 @@ impl Shell {
             .size_full()
             .px(px(12.))
             .py(px(6.))
+            .cursor_text()
             .font_family(MONO)
             .text_size(px(12.5))
             .line_height(px(LH))

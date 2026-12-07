@@ -69,6 +69,7 @@ impl Shell {
                 .flex()
                 .items_center()
                 .font_weight(FontWeight::MEDIUM)
+                .group("ib")
                 .text_color(if on { c(FG) } else { c(MUTE) })
                 .hover(|s| s.text_color(c(FG)))
                 .cursor_pointer()
@@ -82,7 +83,7 @@ impl Shell {
                         cx.notify();
                     }),
                 )
-                .child(icon(ic, 18., if on { c(FG) } else { c(MUTE) }))
+                .child(icon(ic, 18., if on { c(FG) } else { c(MUTE) }).group_hover("ib", |s| s.text_color(c(FG))))
                 .child(div().when(vert, |d| d.max_w(px(54.))).whitespace_nowrap().overflow_hidden().text_ellipsis().child(name))
                 .children(sub.map(|s| div().font_family(MONO).font_weight(FontWeight::NORMAL).text_size(px(10.5)).text_color(c(MUTE)).font_features(tnum()).child(s)))
                 .when(k > 0, |d| {
@@ -137,6 +138,7 @@ impl Shell {
             .items_center()
             .justify_center()
             .text_color(c(MUTE))
+            .group("ib")
             .hover(|s| s.text_color(c(FG)).bg(ca(FG, 0.06)))
             .cursor_pointer()
             .when(vert, |d| d.w(px(60.)).h(px(40.)))
@@ -149,7 +151,7 @@ impl Shell {
                     cx.notify();
                 }),
             )
-            .child(icon(Icon::Plus, 18., c(MUTE)))
+            .child(icon(Icon::Plus, 18., c(MUTE)).group_hover("ib", |s| s.text_color(c(FG))))
             .child(rec(&self.hits, "madd".to_string()));
         let plus = self.tipped(plus, "madd", "Add a machine", None, cx);
         Some(bar.child(div().flex_1()).child(plus).into_any_element())
@@ -224,7 +226,7 @@ impl Shell {
         }
         let (fade, draw) = match mode.as_str() {
             "fade" => (progress(r.changed, now, T_FOCUS), 1.0),
-            "draw" => (1.0, ease(progress(r.changed, now, T_DRAW))),
+            "draw" => (1.0, if crate::motion::reduced() { 1.0 } else { ease(progress(r.changed, now, T_DRAW)) }),
             _ => (1.0, 1.0),
         };
         if fade < 1.0 || draw < 1.0 {

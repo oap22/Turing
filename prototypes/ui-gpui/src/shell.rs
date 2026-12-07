@@ -162,6 +162,7 @@ pub struct Shell {
 impl Shell {
     /// `settings`: loaded from disk by the real app; shots and benches pass fixed ones.
     pub fn new(series: Arc<Series>, metrics: SharedMetrics, settings: crate::settings::Settings, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        crate::motion::set_reduced(crate::settings::os_reduced_motion());
         let focus = cx.focus_handle();
         // System appearance follows the OS live (TOK-10), with the theme crossfade.
         cx.observe_window_appearance(window, |s: &mut Self, window, cx| {
@@ -390,6 +391,8 @@ impl Shell {
         let sel = self.panes.sel;
         match self.panes.close(id, Instant::now()) {
             Ok(kind) => {
+                // PAN-09: focus moves quietly after a close (the ring jumps)
+                self.panes.ring_jump = true;
                 let t = crate::panes::title(kind, sel);
                 self.notify_text(format!("Closed {t}"), Some(Undo::Pane), Duration::from_millis(3200), cx);
             }
@@ -868,6 +871,12 @@ impl Render for Shell {
             .font_family("Inter")
             .text_size(px(13.))
             .on_key_down(cx.listener(Self::on_key))
+            // NTC-03: pointer down hides the tooltip
+            .capture_any_mouse_down(cx.listener(|s, _: &gpui::MouseDownEvent, _, cx| {
+                if s.tip.take().is_some() {
+                    cx.notify();
+                }
+            }))
             .on_mouse_move(cx.listener(|s, ev: &MouseMoveEvent, _w, cx| {
                 if s.view == ViewKind::Agents && (s.board.press.is_some() || s.board.drag.is_some()) {
                     if s.board_pointer_move(f32::from(ev.position.x), f32::from(ev.position.y)) {
@@ -1005,7 +1014,7 @@ impl Shell {
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(if on { c(FG) } else { c(MUTE) })
                 .cursor_pointer()
-                .on_click(cx.listener(move |s, _, _, cx| {
+                .on_mouse_down(MouseButton::Left, cx.listener(move |s, _, _, cx| {
                     s.motion();
                     if s.view == ViewKind::Session && v == ViewKind::Agents {
                         s.close_session(cx);
@@ -1070,28 +1079,48 @@ impl Shell {
                     .child(div().text_color(c(FG)).font_weight(FontWeight::MEDIUM).child(name))
             })
             .child(div().flex_1())
+            .children({
+                // RCN-01: the "Reconnecting…" pill fades in with the ghost state
+                let g = self.ghost_k(now);
+                (g > 0.0).then(|| {
+                    div()
+                        .h(px(24.))
+                        .px(px(10.))
+                        .rounded(px(12.))
+                        .flex()
+                        .items_center()
+                        .bg(ca(FG, 0.06))
+                        .text_size(px(12.))
+                        .text_color(c(MUTE))
+                        .opacity(g)
+                        .child("Reconnecting…")
+                })
+            })
             .child(
                 div()
                     .id("search")
-                    .h(px(30.))
+                    .group("ib")
+                    .h(px(28.))
                     .px(px(10.))
                     .rounded(px(8.))
                     .flex()
                     .items_center()
                     .gap(px(6.))
+                    .bg(ca(FG, 0.06))
                     .text_color(c(MUTE))
                     .hover(|s| s.bg(ca(FG, 0.08)).text_color(c(FG)))
                     .cursor_pointer()
-                    .on_click(cx.listener(|s, _, _, cx| {
+                    .on_mouse_down(MouseButton::Left, cx.listener(|s, _, _, cx| {
                         s.open_palette(Picker::Root, "");
                         cx.notify();
                     }))
-                    .child(icon(Icon::Search, 14., c(MUTE)))
+                    .child(icon(Icon::Search, 14., c(MUTE)).group_hover("ib", |s| s.text_color(c(FG))))
                     .child(div().font_family(MONO).text_size(px(11.)).opacity(0.65).child(if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl K" })),
             )
             .child(self.tipped(
                 div()
                     .id("gear")
+                    .group("ib")
                     .size(px(30.))
                     .rounded(px(8.))
                     .flex()
@@ -1107,7 +1136,7 @@ impl Shell {
                             cx.notify();
                         }),
                     )
-                    .child(icon(Icon::Gear, 16., c(MUTE))),
+                    .child(icon(Icon::Gear, 16., c(MUTE)).group_hover("ib", |s| s.text_color(c(FG)))),
                 "gear",
                 "Settings",
                 Some(crate::palette::keys("⌘,")),

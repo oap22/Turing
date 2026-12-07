@@ -184,7 +184,25 @@ pub fn os_reduced_motion() -> bool {
     {
         reduced_motion()
     }
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(target_os = "windows")]
+    {
+        // SPI_GETCLIENTAREAANIMATION: Settings › Accessibility › Animation effects
+        unsafe extern "system" {
+            fn SystemParametersInfoW(action: u32, param: u32, pv: *mut core::ffi::c_void, win_ini: u32) -> i32;
+        }
+        let mut on: i32 = 1;
+        let ok = unsafe { SystemParametersInfoW(0x1042, 0, &mut on as *mut i32 as *mut core::ffi::c_void, 0) };
+        ok != 0 && on == 0
+    }
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        // GNOME: Settings › Accessibility › Reduce animation
+        std::process::Command::new("gsettings")
+            .args(["get", "org.gnome.desktop.interface", "enable-animations"])
+            .output()
+            .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "false")
+    }
+    #[cfg(not(any(target_family = "wasm", target_os = "windows", target_os = "linux", target_os = "freebsd")))]
     {
         false
     }
