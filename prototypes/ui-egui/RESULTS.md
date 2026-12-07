@@ -218,3 +218,128 @@ and `results/shot-agents.png` with `reference/03-board.png`.
 - **Immediate mode**: it repaints on demand only, and at 10 Hz for the live
   data. It repaints continuously while anything animates, while the overlay
   is open, or during a bench.
+
+---
+
+# v2: the whole Panes view (SPEC-v2.md)
+
+v2 replaces the v1 Panes view with the mockup's full Panes view. It has
+machine sections, split trees, five pane kinds, the v2 chart, and the
+mockup's animations. Reference: `prototypes/reference/01-panes.png`.
+
+## What works
+
+- **Sections**: cthulhu, rosie, nyarlathotep. Each has a header with live
+  metrics. The data drifts every 1 s with a seeded LCG and keeps 30 points of
+  history.
+- **Pane kinds**: Health, Runs, Chart, btop, Term. btop uses the Kanagawa
+  Dragon ANSI colours, and its graphs are drawn as dot meshes. Term has a
+  prompt, a boot log, typing, and canned replies (`ls`, `nvidia-smi`, ...).
+- **Pane operations**:
+  - split right / down (Ctrl+D, Ctrl+Shift+D)
+  - close with a last-pane notice (Ctrl+W)
+  - undo close within 60 s (Ctrl+Shift+T)
+  - zoom (Ctrl+Shift+Enter, Esc)
+  - focus moves (Ctrl+arrows)
+  - Health to btop morph (the pane tool)
+  - machine focus (chip menu or Alt+1..4)
+  - view switch (Ctrl+1/2)
+  - palette commands for all of the above
+- **Animations**: these use the mockup's BASE durations and its sampled
+  spring (z 0.88, w 10):
+  - split grow (160 ms)
+  - close with shrink and 0.97 scale (130 ms)
+  - zoom (180 ms)
+  - focus ring (120 ms)
+  - morph crossfade
+  - machine focus collapse
+  - view crossfade with the 0.985 scale (220 ms)
+  - the 520 ms entry stagger (55 ms per pane, 10 px rise)
+  All of them can be interrupted.
+- **Chart**: a port of the gpui model:
+  - 3 arms x 5 seeds x 1M steps (15M points); the 2 arms shown are 10M
+  - prefix-sum decimation, one value per pixel column
+  - seed-mean line with a glow, and a 16 % band
+  - crosshair with a Δ readout
+  - carry4x stops at 750k steps
+
+## Missing or faked
+
+- **Stagger**: no blur (egui has no blur).
+- **Sections**: the header add/close actions and the "add section" column
+  are drawn but do nothing.
+- **Polish**: no tooltips, no cursor trail in the terminal, and the icons
+  are hand-drawn.
+- **Machine bar keys**: they are **Alt+1..4**, not Ctrl+1..4, because
+  Ctrl+1/2 already switch views.
+- **On the web**: the browser takes Ctrl+W and Ctrl+D before the app sees
+  them. Use the palette instead.
+- **Spring retargeting**: velocity is not carried over. A retargeted spring
+  restarts from its current value, like a retargeted CSS transition.
+- **Runs width**: the cthulhu Runs grow is 1.25, as in the mockup and the
+  reference PNG. SPEC-v2 says 1.1.
+- **Bench is not a real-display number.** WSLg's Weston crashes about every
+  105 s. An exe started from WSL runs in Windows session 0, which has no
+  desktop, so it hangs. So `results/v2/bench-v2.json` comes from
+  `--headless-bench`. That mode drives the real App at 60 Hz wall clock and
+  does the egui UI pass plus tessellation, with **no GPU and no present**. The
+  machine load average was about 70 during the run (other builds). Owen's
+  `bench-all.cmd` gives the real numbers.
+- **Screenshots** in `results/v2/` are offscreen renders. They use
+  egui_kittest with wgpu on lavapipe (the CPU Vulkan driver), behind the
+  `shots` feature: `cargo build --release --features shots --target-dir
+  target-shots`, then `--offscreen --scene <name> --screenshot <png>`.
+
+## Numbers (headless, throttled machine)
+
+| metric | value |
+|---|---|
+| anim frames (2 passes of the script) | 432 |
+| anim frame_ms p50 / p99 | 1.25 / 3.57 ms |
+| anim dropped frames | 1 |
+| input to first motion p50 / p99 (n = 34) | 26.8 / 36.4 ms |
+| pan frame_ms p50 / p99 | 3.03 / 6.24 ms |
+| idle RSS | 118 MB |
+| chart data generation | 244 ms |
+
+Input to first motion is about 1.6 frames. The input lands mid-frame; the
+next frame sets the tween, and the frame after that shows the first moved
+pixel. frame_ms is CPU work only.
+
+## What was hard in this stack
+
+- **No layout engine.** egui lays out widgets in a row or column, once per
+  frame. A split tree with flex grow, animated sizes, and 8 px dividers that
+  shrink away is all hand-written (`panes.rs` `layout`, about 150 lines). So
+  is every hit rect.
+- **All animation state is mine.** egui has only `animate_bool` and
+  `animate_value`, which are linear or eased and keyed by id. I use
+  `animate_bool` once, for the 90 ms tool fade. Everything else is the `Tween`
+  struct in `anim.rs`: the sampled spring, retargeting, per-pane close and
+  scale, the stagger, and morph crossfades. I also need my own "is anything
+  moving?" check to keep repainting.
+- **Transforms are limited.** Scale and translate work through
+  `Shape::transform` (one pane) or `set_transform_layer` (the view
+  crossfade). Rotation needs tessellating to a mesh and moving the vertices
+  by hand. There is no blur or backdrop filter at all.
+- **Text and glyphs.** No bundled font has braille, so btop's graphs are
+  painted as dots. Text is grayscale AA without hinting.
+- **Pointer focus** (a pane takes focus on pointer-down, not on click) means
+  reading the raw pointer state, because `Response::clicked` fires on
+  release.
+- **No offscreen or headless path.** Screenshots needed egui_kittest plus a
+  software Vulkan driver. The bench needed its own headless loop
+  (`headless.rs`).
+- **Good parts**: immediate mode made the chart, the btop dot meshes, and the
+  live data simple. The data is plain structs read each frame, with no
+  invalidation. The Painter API is direct and fast: frames take about 1 ms of
+  CPU. One codebase builds native Linux, Windows on Arm (gnullvm) and wasm.
+
+## Size and build time
+
+- `loc` 5011 lines of Rust in `src/` (v1 had 2384). **`loc_added_v2` 2627.**
+- Incremental release builds on this 20-core box, under load:
+  - Windows exe: about 20 s
+  - wasm: about 35 s
+  - a clean Windows cross-build: about 1 min
+- wasm size: 6.2 MB.
