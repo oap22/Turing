@@ -569,3 +569,61 @@ impl App {
 pub(super) fn height_of(p: &mut Painter, c: &Card, w: f32) -> f32 {
     card_height(p, c, w)
 }
+
+impl App {
+    /// Board pointer-down. Returns true when it handled the hit.
+    pub fn board_down(&mut self, h: Option<Hit>, p: [f32; 2]) -> bool {
+        match h {
+            Some(Hit::Approve(id)) => self.board.approve(id, self.now),
+            Some(Hit::Deny(id)) => self.board.deny(id, self.now),
+            Some(Hit::Delete(id)) => {
+                if let Some(name) = self.board.delete(id, self.now, self.size[1]) {
+                    self.notice(format!("Deleted “{}” · loop.delete", name), true, 5.0);
+                }
+            }
+            Some(Hit::Undo(super::UndoKind::Board)) => {
+                if self.board.undo(self.now) {
+                    self.notices.retain(|n| n.undo != Some(super::UndoKind::Board));
+                }
+            }
+            Some(Hit::Card(id)) => {
+                // a click without a drag opens the run; a drag still scrolls the board
+                self.press_card = Some(id);
+                self.drag = Some(super::Drag::Board { last: p });
+            }
+            Some(Hit::BoardBg) => {
+                self.drag = Some(super::Drag::Board { last: p });
+            }
+            _ => return false,
+        }
+        true
+    }
+    /// Pointer move while a board drag is active.
+    pub fn board_move(&mut self, p: [f32; 2]) {
+        if let Some(super::Drag::Board { last }) = &mut self.drag {
+            let dy = p[1] - last[1];
+            *last = p;
+            self.board.scroll_by(-dy);
+        }
+    }
+    /// Pointer up (always called; check your own state).
+    pub fn board_up(&mut self, p: [f32; 2]) {
+        if let Some(id) = self.press_card.take() {
+            let d = ((p[0] - self.down_at[0]).powi(2) + (p[1] - self.down_at[1]).powi(2)).sqrt();
+            if d < 5.0 && self.view == super::ViewKind::Agents {
+                self.open_session(id);
+            }
+        }
+    }
+    /// Events from `Board::update`.
+    pub fn board_events(&mut self, evs: Vec<Event>) {
+        for ev in evs {
+            match ev {
+                Event::Approved(yes) => {
+                    let s = if yes { "Approved · loop.gate.approve" } else { "Denied · loop.gate.deny" };
+                    self.notice(s, false, 2.6);
+                }
+            }
+        }
+    }
+}

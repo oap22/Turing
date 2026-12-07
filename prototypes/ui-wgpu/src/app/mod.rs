@@ -167,7 +167,7 @@ pub struct App {
     pub mouse: [f32; 2],
     pub hover: Option<Hit>,
     pub drag: Option<Drag>,
-    down_at: [f32; 2],
+    pub down_at: [f32; 2],
     last_click: (f64, [f32; 2]),
     pub hits: Vec<(Rect, Hit)>,
     pub needs_redraw: bool,
@@ -188,7 +188,9 @@ pub struct App {
     pub exp: Option<session::Expander>,
     pub sess_card: Option<u32>,
     pub pending_open: Option<u32>,
-    press_card: Option<u32>,
+    pub press_card: Option<u32>,
+    /// tooltips registered this frame (NTC-03): rect, text ("label|shortcut")
+    pub tips: Vec<(Rect, String)>,
     pub wcur: usize,
     pub wprev: usize,
     pub wtab: Tween,
@@ -260,6 +262,7 @@ impl App {
             sess_card: None,
             pending_open: None,
             press_card: None,
+            tips: Vec::new(),
             wcur: 0,
             wprev: 0,
             wtab: Tween::linear(1.0),
@@ -331,6 +334,26 @@ impl App {
     pub fn set_pref(&mut self, k: &str, v: &str) {
         self.prefs.set(k, v);
         self.apply_all(true);
+    }
+
+    /// Register a tooltip for this frame. Text "Label|⌘D" shows the part after | as a key hint.
+    pub fn tip(&mut self, r: Rect, s: impl Into<String>) {
+        self.tips.push((r, s.into()));
+    }
+    /// Mod key label: "⌘" on macOS, "Ctrl+" elsewhere (for shortcut hints).
+    pub fn mod_label(&self) -> &'static str {
+        if self.mac { "⌘" } else { "Ctrl+" }
+    }
+
+    /// Open an agent CLI in a terminal beside the focused pane (TRM-08). None = default agent.
+    pub fn open_agent(&mut self, _cli: Option<&str>) {}
+    /// Palette "Simulate Lost Connection" (RCN-01).
+    pub fn reconnect_demo(&mut self) {}
+    /// Create a pane of `kind` beside the focused one (right, or below), optionally on a
+    /// given machine's section (PAL-12/13).
+    pub fn new_pane(&mut self, kind: Kind, _machine: Option<usize>, below: bool) {
+        let id = self.sh.split(self.sh.focus, if below { Dir::Col } else { Dir::Row }, kind, self.now);
+        let _ = id;
     }
 
     pub fn hit_at(&self, p: [f32; 2]) -> Option<Hit> {
@@ -626,10 +649,8 @@ impl App {
                     pn.chart.view.pan_px(dx as f64, w as f64);
                 }
             }
-            Some(Drag::Board { last }) => {
-                let dy = p[1] - last[1];
-                *last = p;
-                self.board.scroll_by(-dy);
+            Some(Drag::Board { .. }) => {
+                self.board_move(p);
             }
             Some(Drag::Divider { node, k, start, sa, tot, sum, row }) => {
                 let pos = if *row { p[0] } else { p[1] };
@@ -700,6 +721,10 @@ impl App {
             }
             return;
         }
+        if self.board_down(h, p) {
+            self.update_chart_hover();
+            return;
+        }
         let now = self.now;
         match h {
             Some(Hit::SegPanes) => self.set_view(ViewKind::Panes),
@@ -768,27 +793,7 @@ impl App {
                 let a = Rect::new(r.x, r.cy() - 14.0, r.w, 28.0);
                 self.menu = Some(Menu { anchor: a, for_: MenuFor::AddSection, t_open: now });
             }
-            Some(Hit::Approve(id)) => self.board.approve(id, self.now),
-            Some(Hit::Deny(id)) => self.board.deny(id, self.now),
-            Some(Hit::Delete(id)) => {
-                if let Some(name) = self.board.delete(id, self.now, self.size[1]) {
-                    self.notice(format!("Deleted “{}” · loop.delete", name), true, 5.0);
-                }
-            }
-            Some(Hit::Undo(UndoKind::Board)) => {
-                if self.board.undo(self.now) {
-                    self.notices.retain(|n| n.undo != Some(UndoKind::Board));
-                }
-            }
             Some(Hit::Undo(UndoKind::Close)) => self.undo_close(),
-            Some(Hit::Card(id)) => {
-                // a click without a drag opens the run; a drag still scrolls the board
-                self.press_card = Some(id);
-                self.drag = Some(Drag::Board { last: p });
-            }
-            Some(Hit::BoardBg) => {
-                self.drag = Some(Drag::Board { last: p });
-            }
             _ => {}
         }
         self.update_chart_hover();
@@ -819,12 +824,8 @@ impl App {
 
     fn on_up(&mut self, p: [f32; 2]) {
         self.mouse = p;
+        self.board_up(p);
         self.drag = None;
-        if let Some(id) = self.press_card.take() {
-            if dist(p, self.down_at) < 5.0 && self.view == ViewKind::Agents {
-                self.open_session(id);
-            }
-        }
     }
 
     fn on_wheel(&mut self, p: [f32; 2], dy: f32) {
@@ -1066,14 +1067,8 @@ impl App {
         let now = anim_now;
         self.sh.update(now);
         self.update_session(now);
-        for ev in self.board.update(now) {
-            match ev {
-                board::Event::Approved(yes) => {
-                    let s = if yes { "Approved · loop.gate.approve" } else { "Denied · loop.gate.deny" };
-                    self.notice(s, false, 2.6);
-                }
-            }
-        }
+        let evs = self.board.update(now);
+        self.board_events(evs);
         let r = self.rnow;
         self.notices.retain(|x| r < x.start + x.dur);
     }
@@ -1081,6 +1076,7 @@ impl App {
     /// Build the whole frame into the painter.
     pub fn build(&mut self, p: &mut Painter) {
         self.hits.clear();
+        self.tips.clear();
         self.sh.dividers.clear();
         self.chart_settling = false;
         self.frames += 1;

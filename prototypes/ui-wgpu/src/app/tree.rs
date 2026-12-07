@@ -644,3 +644,11 @@ impl CloneNow for Tween {
         }
     }
 }
+
+impl Shell {
+    /// PANES.md: may a pane of `kind` live in section `sec`? Err holds the reason shown
+    /// in pickers (dimmed row).
+    pub fn kind_allowed(&self, _kind: Kind, _sec: usize) -> Result<(), &'static str> {
+        Ok(())
+    }
+}

@@ -251,3 +251,16 @@ impl App {
         p.restore();
     }
 }
+
+impl super::App {
+    /// Open the palette pre-filled with a prefix ("~" for Mod+P, "" for Mod+Shift+P).
+    pub fn open_palette_prefix(&mut self, prefix: &str) {
+        self.open_palette();
+        self.palette.query = prefix.to_string();
+    }
+    /// Mod+N / Mod+Shift+N: the new-pane kind picker (PAL-12).
+    pub fn new_pane_picker(&mut self, below: bool) {
+        let _ = below;
+        self.open_palette();
+    }
+}
