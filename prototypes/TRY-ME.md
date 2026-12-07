@@ -21,12 +21,15 @@ run are throttled and not used here. To re-make the table from a results folder:
 
 ## 2. Start each prototype
 
+All four at once on Windows: double-click **`C:\Users\oap17\TuringPrototypes\open-all.cmd`**.
+
+
 | What | Windows (double-click) | WSL | Phone / browser (Tailscale) |
 |---|---|---|---|
 | **GPUI** | `TuringPrototypes\gpui\run-windows.cmd` | `prototypes/ui-gpui/run.sh` | http://cthulhu-wsl:8093/ |
 | **Custom wgpu** | `TuringPrototypes\ui-wgpu\run-windows.cmd` | `prototypes/ui-wgpu/run.sh` | http://cthulhu-wsl:8781/ |
 | **egui** | `TuringPrototypes\egui\run-windows.cmd` | `prototypes/ui-egui/run.sh` | http://cthulhu-wsl:8782/ |
-| **Terminal** | (run from WSL:) `prototypes/term/run-windows.sh --delay-ms 80` | `prototypes/term/run.sh --delay-ms 80` | – |
+| **Terminal** | `TuringPrototypes\term\run-windows.cmd` (starts turingd too; 80 ms delay by default) | `prototypes/term/run.sh --delay-ms 80` | – |
 
 The web servers run in tmux sessions `gpui-serve`, `ui-wgpu-serve` and `egui-serve`. If the
 `cthulhu-wsl` name doesn't resolve on your phone, use `100.102.41.25` instead.
