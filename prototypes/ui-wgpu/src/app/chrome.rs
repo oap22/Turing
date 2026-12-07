@@ -342,3 +342,94 @@ impl App {
         }
     }
 }
+
+#[cfg(test)]
+mod keytests {
+    use super::super::{App, Input, ViewKind, K};
+    use crate::gfx::paint::Painter;
+
+    fn step(app: &mut App, p: &mut Painter, t: &mut f64, secs: f64) {
+        let end = *t + secs;
+        while *t < end {
+            *t += 1.0 / 60.0;
+            app.update(*t);
+            p.begin_frame();
+            app.build(p);
+        }
+    }
+    fn key(app: &mut App, t: f64, k: K, ctrl: bool, alt: bool, shift: bool) {
+        app.input(Input::Key { key: k, ctrl, alt, shift, meta: false }, t);
+    }
+
+    /// The KEY table on Windows/Linux: Mod = Ctrl, machines on Alt+N, agent on Ctrl+Alt+C.
+    #[test]
+    fn key_map_windows_linux() {
+        let mut app = App::new([1400.0, 900.0], 1.0);
+        app.mac = false;
+        let mut p = Painter::new();
+        let mut t = 0.0;
+        step(&mut app, &mut p, &mut t, 0.5);
+        let c = |ch| K::Char(ch);
+        key(&mut app, t, c('k'), true, false, false);
+        assert!(app.palette.open);
+        key(&mut app, t, K::Escape, false, false, false);
+        assert!(!app.palette.open);
+        key(&mut app, t, c('p'), true, false, false);
+        assert!(app.palette.open && app.palette.query == "~");
+        key(&mut app, t, K::Escape, false, false, false);
+        step(&mut app, &mut p, &mut t, 0.3);
+        let n0 = app.sh.panes.iter().filter(|p| p.closing.is_none()).count();
+        key(&mut app, t, c('d'), true, false, false);
+        step(&mut app, &mut p, &mut t, 0.5);
+        assert_eq!(app.sh.panes.iter().filter(|p| p.closing.is_none()).count(), n0 + 1);
+        key(&mut app, t, c('w'), true, false, false);
+        step(&mut app, &mut p, &mut t, 0.5);
+        assert_eq!(app.sh.panes.iter().filter(|p| p.closing.is_none()).count(), n0);
+        key(&mut app, t, c('T'), true, false, true);
+        step(&mut app, &mut p, &mut t, 0.5);
+        assert_eq!(app.sh.panes.iter().filter(|p| p.closing.is_none()).count(), n0 + 1);
+        key(&mut app, t, c('y'), true, false, false);
+        assert!(app.ql_open);
+        key(&mut app, t, K::Escape, false, false, false);
+        assert!(!app.ql_open);
+        key(&mut app, t, c(','), true, false, false);
+        assert!(app.settings.open);
+        key(&mut app, t, K::Escape, false, false, false);
+        assert!(!app.settings.open);
+        key(&mut app, t, c('3'), false, true, false);
+        assert_eq!(app.mfocus, 2);
+        key(&mut app, t, c('1'), false, true, false);
+        assert_eq!(app.mfocus, 0);
+        step(&mut app, &mut p, &mut t, 0.5);
+        let n1 = app.sh.panes.iter().filter(|p| p.closing.is_none()).count();
+        key(&mut app, t, c('c'), true, true, false);
+        step(&mut app, &mut p, &mut t, 0.5);
+        assert_eq!(app.sh.panes.iter().filter(|p| p.closing.is_none()).count(), n1 + 1);
+        key(&mut app, t, c('n'), true, false, false);
+        assert!(app.palette.open);
+        key(&mut app, t, K::Escape, false, false, false);
+        key(&mut app, t, c('2'), true, false, false);
+        assert_eq!(app.view, ViewKind::Agents);
+        key(&mut app, t, c('1'), true, false, false);
+        assert_eq!(app.view, ViewKind::Panes);
+    }
+
+    /// macOS: Mod = Cmd (meta), machines on Ctrl+N.
+    #[test]
+    fn key_map_mac() {
+        let mut app = App::new([1400.0, 900.0], 1.0);
+        app.mac = true;
+        let mut p = Painter::new();
+        let mut t = 0.0;
+        step(&mut app, &mut p, &mut t, 0.5);
+        app.input(Input::Key { key: K::Char('k'), ctrl: true, alt: false, shift: false, meta: false }, t);
+        assert!(!app.palette.open, "Ctrl+K is not the palette on macOS");
+        app.input(Input::Key { key: K::Char('k'), ctrl: false, alt: false, shift: false, meta: true }, t);
+        assert!(app.palette.open);
+        app.input(Input::Key { key: K::Escape, ctrl: false, alt: false, shift: false, meta: false }, t);
+        app.input(Input::Key { key: K::Char('2'), ctrl: true, alt: false, shift: false, meta: false }, t);
+        assert_eq!(app.mfocus, 1);
+        app.input(Input::Key { key: K::Char('2'), ctrl: false, alt: false, shift: false, meta: true }, t);
+        assert_eq!(app.view, ViewKind::Agents);
+    }
+}
