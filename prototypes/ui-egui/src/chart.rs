@@ -16,7 +16,12 @@ pub const SEEDS: usize = 5;
 /// Steps per series.
 pub const N: usize = 1_000_000;
 /// Steps that exist per arm (carry4x is 75 % done, like the mockup's len.carry4x = 150/200).
-pub const LEN: [usize; 3] = [N, N, 750_000];
+/// carry4x's live length (the mockup grows it one step every 700 ms, 150 to 200 of 200).
+pub static LEN4: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(750_000);
+/// Steps done for an arm (control and carry2x are finished).
+pub fn len(arm: usize) -> usize {
+    if arm == 2 { LEN4.load(std::sync::atomic::Ordering::Relaxed) } else { N }
+}
 const EFF: [f64; 3] = [0.0, 0.034, 0.012];
 
 pub struct Series {
@@ -55,7 +60,7 @@ impl Series {
                     })
                     .collect();
                 let mut fine = 0.0;
-                let n = LEN[a];
+                let n = N;
                 let mut p = Vec::with_capacity(n + 1);
                 let mut acc = 0.0f64;
                 p.push(0.0);
@@ -82,9 +87,9 @@ impl Series {
         Self { pre }
     }
 
-    /// Mean of arm/seed over steps [a, b). Caller keeps a < LEN[arm].
+    /// Mean of arm/seed over steps [a, b). Caller keeps a < len(arm).
     pub fn mean(&self, arm: usize, seed: usize, a: usize, b: usize) -> f32 {
-        let n = LEN[arm];
+        let n = len(arm);
         let (a, b) = (a.min(n - 1), b.min(n).max(a.min(n - 1) + 1));
         let p = &self.pre[arm][seed];
         ((p[b] - p[a]) / (b - a) as f64) as f32
@@ -92,7 +97,7 @@ impl Series {
 
     /// The Runs pane's value for one seed: mean of the last 1 % of its steps.
     pub fn score(&self, arm: usize, seed: usize) -> f32 {
-        let n = LEN[arm];
+        let n = len(arm);
         self.mean(arm, seed, n - n / 100, n)
     }
 }
@@ -127,7 +132,7 @@ pub fn stats(s: &Series, arm: usize) -> Stats {
     let m = d.iter().sum::<f32>() / SEEDS as f32;
     let sd = (d.iter().map(|x| (x - m).powi(2)).sum::<f32>() / (SEEDS - 1) as f32).sqrt();
     let h = 2.776 * sd / (SEEDS as f32).sqrt();
-    let out = if LEN[arm] < N {
+    let out = if len(arm) < N {
         Verdict::Running
     } else if m - h > 0.0 {
         Verdict::Better
@@ -201,7 +206,7 @@ pub fn decimate(s: &Series, arms: [usize; 2], v: View, cols: usize, out: &mut Ve
         let b = ((v.x0 + (c + 1) as f64 * per).floor() as usize).max(a + 1);
         let mut col = Col::default();
         for (k, &arm) in arms.iter().enumerate() {
-            if a >= LEN[arm] {
+            if a >= len(arm) {
                 col.arm[k] = (f32::NAN, f32::NAN, f32::NAN);
                 continue;
             }

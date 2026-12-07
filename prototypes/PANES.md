@@ -44,8 +44,26 @@ never removes anything from the mockup.
 | Batch | yes | yes | yes | yes | picker |
 | State | yes | yes | yes | yes (as a top strip) | picker |
 
-The Ctrl+N / Ctrl+Shift+N picker lists all 8 kinds everywhere, with the mockup's
-descriptions (`PKINDS`). Ctrl+Y shows the focused run pane if there is one, else Chart.
+Ctrl+Y shows the focused run pane if there is one, else Chart.
+
+### Panes may only open where they are supported (Owen's rule)
+Most panes can open in every tab. A pane must never open in a tab that can't support it.
+Each place has an allowed set:
+- **Session tabs (Overview, Batch, Runs):** all 8 kinds. A session always has a run and a machine.
+- **A Panes-view section:** all machine panes. Run panes (Chart, Batch, State) only if that
+  section's machine has runs. In the mock data, nyarlathotep has none.
+- **Quick look:** run panes only. It is a single floating pane.
+
+How it is enforced, everywhere a pane can be made:
+- **Picker (Ctrl+N):** lists all 8. Kinds not allowed here are dimmed, can't be picked, and
+  say why: "nyarlathotep has no runs".
+- **Split keys and tools:** if the default kind isn't allowed (Mod+D's Chart in nyarlathotep),
+  use Terminal instead and show a notice.
+- **Changing a section's machine** (chevron menu): run panes that the new machine can't
+  support become the empty state "No runs on nyarlathotep". They are never silently closed,
+  and they come back if the machine is switched back.
+- **Undo close and terminal commands** (`btop`, `claude`): use the same check.
+- **Drag/move between places, if it is added later:** use the same check.
 
 ## 4. Each pane at S / M / L
 

@@ -50,6 +50,22 @@ pub struct Pane {
     pub net: Vec<f32>,
     pub scroll: f32,
     pub cview: chart::View,
+    /// agent CLI running in this terminal (`p.claude`), with the "> " prompt
+    pub agent: Option<&'static str>,
+    /// chart cursor: eased toward the shared step (`ctx.stepT`)
+    pub cur_step: Option<f32>,
+    /// chart y range, eased 25 % per frame (CHT-03)
+    pub yr: Option<(f32, f32)>,
+    /// terminal cursor follower (lead, tail) and its target
+    pub tc: Option<(Pos2, Pos2)>,
+    pub tc_jump: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum MenuReq {
+    Chip(usize, Rect),
+    AddSec(Rect),
+    MbarAdd(Rect),
 }
 
 pub enum Node {
@@ -104,6 +120,8 @@ struct Closed {
 
 pub enum NoticeReq {
     Text(String),
+    /// text, API name (mono), icon
+    Note(String, Option<String>, Option<&'static str>),
     Closed(String),
     /// the State pane's ask was answered (true = Continue)
     Answered(bool),
@@ -154,7 +172,6 @@ pub struct Panes {
     pub ms: Vec<Machine>,
     rng: Lcg,
     last_drift: f64,
-    menu: Option<(usize, Rect, f64)>,
     pub rects: HashMap<Pid, Rect>,
     divs: Vec<Div>,
     drag: Option<Drag>,
@@ -182,6 +199,29 @@ pub struct Panes {
     pub block: Option<Rect>,
     /// the quick-look Chart pane (in `panes`, but in no section)
     pub ql: Pid,
+    // ---- v3 ----
+    /// a menu the app should open (chip, add-section, machine-bar +)
+    pub menu_req: Option<MenuReq>,
+    /// the section whose chip menu is open (hover fill)
+    pub chip_open: Option<usize>,
+    pub addsec_rect: Rect,
+    /// the State ask was answered (keeps the live card text)
+    pub ask_state_text: Option<bool>,
+    /// shared chart step (`ctx.stepT`), in data points; None = no cursor
+    pub step_t: Option<f32>,
+    /// keyboard scrub position (CHT-09), in mockup steps 0..200
+    pub kstep: Option<i32>,
+    /// focus ring follower (PAN-07/08): current rect, and the draw/fade start
+    pub ring: Option<Rect>,
+    pub ring_t0: f64,
+    pub ring_jump: bool,
+    pub ring_vis: Tween,
+    /// section close in progress: (section, t0)
+    sec_closing: Vec<(usize, f64)>,
+    /// machine-bar inset tweens (left, right, top, bottom)
+    pub inset: [Tween; 4],
+    pub dt: f32,
+    pub last_t: f64,
 }
 
 pub const WTABS: [&str; 3] = ["Overview", "Batch", "Runs"];
@@ -204,7 +244,6 @@ impl Panes {
             ms: model::machines(),
             rng: Lcg(7),
             last_drift: 0.0,
-            menu: None,
             rects: HashMap::new(),
             divs: vec![],
             drag: None,
@@ -222,6 +261,20 @@ impl Panes {
             ask: true,
             block: None,
             ql: 0,
+            menu_req: None,
+            chip_open: None,
+            addsec_rect: Rect::NOTHING,
+            ask_state_text: None,
+            step_t: None,
+            kstep: None,
+            ring: None,
+            ring_t0: 0.0,
+            ring_jump: true,
+            ring_vis: Tween::lin(1.0),
+            sec_closing: vec![],
+            inset: [Tween::fixed(88.0), Tween::fixed(0.0), Tween::fixed(0.0), Tween::fixed(0.0)],
+            dt: 0.016,
+            last_t: 0.0,
         };
         s.reset();
         s
@@ -315,6 +368,11 @@ impl Panes {
             net: (0..240).map(|i| 4.0 + 3.0 * (i as f32 / 7.0).sin() + ((i * 7919) % 100) as f32 / 50.0).collect(),
             scroll: 0.0,
             cview: chart::View::default(),
+            agent: None,
+            cur_step: None,
+            yr: None,
+            tc: None,
+            tc_jump: true,
         };
         if kind == Kind::Term {
             p.lines = kinds::term_boot(self.ms[machine].key);
@@ -329,7 +387,7 @@ impl Panes {
             Kind::Runs => "Runs".into(),
             Kind::Chart => format!("{}-s{}", chart::ARMS[self.arm], self.seed + 1),
             Kind::Btop => "btop".into(),
-            Kind::Term => "Terminal".into(),
+            Kind::Term => p.agent.map_or("Terminal".into(), |a| crate::model::agent(a).1.into()),
             Kind::State => "State".into(),
             Kind::Batch => "Batch b03".into(),
         }
@@ -383,7 +441,6 @@ impl Panes {
     /// Show the session workspace (the caller runs the card expand around this).
     pub fn open_session(&mut self, now: f64) {
         self.sess = true;
-        self.menu = None;
         let f = self.tab_focus(self.wcur);
         self.set_focus(f, now);
     }
@@ -661,8 +718,180 @@ impl Panes {
         self.anim_started = true;
     }
 
+    // ---------------- v3 helpers ----------------
+    /// The Chart title (follows the Runs selection).
+    pub fn chart_title(&self) -> String {
+        format!("{}-s{}", chart::ARMS[self.arm], self.seed + 1)
+    }
+    pub fn visible(&self, id: Pid) -> bool {
+        self.sec_of(id).is_some_and(|si| self.visible_sec(si)) && self.panes.get(&id).is_some_and(|p| p.closing.is_none())
+    }
+    pub fn focused_section_machine(&self) -> Option<usize> {
+        self.sec_of(self.focus).filter(|&si| !self.secs[si].ws).map(|si| self.secs[si].machine)
+    }
+    pub fn focused_is_term(&self) -> bool {
+        self.panes.get(&self.focus).is_some_and(|p| p.kind == Kind::Term)
+    }
+    /// `@machine`: focus the first pane of that machine's section (if any).
+    pub fn focus_section_of(&mut self, m: usize, now: f64) {
+        if let Some(si) = (0..self.ws0).find(|&i| self.secs[i].machine == m && self.visible_sec(i)) {
+            let mut v = vec![];
+            leaves(&self.secs[si].root, &mut v);
+            if let Some(&f) = v.first() {
+                self.set_focus(f, now);
+            }
+        }
+    }
+    /// A visible pane to split from: the focused one, else the first visible pane.
+    fn split_target(&self) -> Option<Pid> {
+        if self.visible(self.focus) {
+            return Some(self.focus);
+        }
+        self.leaves_in_order().into_iter().find(|&p| self.visible(p))
+    }
+    /// Keyboard and palette splits (PAN-12: Mod+D Chart, Mod+Shift+D Terminal).
+    pub fn split_kind(&mut self, row: bool, kind: Kind, now: f64) {
+        if let Some(t) = self.split_target() {
+            self.split(t, row, kind, now);
+        }
+    }
+    /// The new-pane pickers: split in machine `m`'s section (or retarget), with an agent.
+    pub fn new_pane_in(&mut self, row: bool, kind: Kind, m: Option<usize>, agent: Option<&'static str>, now: f64) {
+        let mut target = self.split_target();
+        if let Some(m) = m
+            && !self.sess
+        {
+            let in_sec = target.and_then(|t| self.sec_of(t)).is_some_and(|si| self.secs[si].machine == m);
+            if !in_sec && let Some(si) = (0..self.ws0).find(|&i| self.secs[i].machine == m && self.visible_sec(i)) {
+                let mut v = vec![];
+                leaves(&self.secs[si].root, &mut v);
+                target = v.into_iter().find(|p| self.panes.get(p).is_some_and(|q| q.closing.is_none()));
+            }
+        }
+        let Some(t) = target else { return };
+        if let Some(np) = self.split(t, row, kind, now) {
+            let mk = m.map(|m| self.ms[m].key);
+            let p = self.panes.get_mut(&np).unwrap();
+            if let Some(m) = m {
+                p.machine = m;
+            }
+            if agent.is_some() {
+                p.agent = agent;
+            }
+            if kind == Kind::Term {
+                let key = mk.unwrap_or(self.ms[p.machine].key);
+                p.lines = match p.agent {
+                    Some(a) => kinds::agent_boot(key, a),
+                    None => kinds::term_boot(key),
+                };
+            }
+        }
+    }
+    /// Add a section for machine `m` (column [Health, Terminal]) growing in from flex 0 (SEC-08).
+    pub fn add_section(&mut self, m: usize, now: f64) {
+        self.push_section(m, Kind::Term, now);
+    }
+    fn push_section(&mut self, m: usize, second: Kind, now: f64) -> usize {
+        let a = self.new_pane(Kind::Health, m);
+        let b = self.new_pane(second, m);
+        let mut sec = Section {
+            ws: false,
+            machine: m,
+            grow: 1.0,
+            root: Child::split(false, vec![Child::leaf(a), Child::leaf(b)]),
+            vis: Tween::fixed(0.0),
+            op: Tween::css(0.0),
+            area: Tween::css(1.0),
+            swap_to: None,
+            zoom: None,
+            zt: Tween::fixed(0.0),
+            zf: Tween::lin(0.0),
+        };
+        sec.vis.set(1.0, now, T_SPLIT());
+        sec.op.set(1.0, now, T_CLOSE());
+        self.secs.insert(self.ws0, sec);
+        let si = self.ws0;
+        self.ws0 += 1;
+        self.set_focus(a, now);
+        self.anim_started = true;
+        si
+    }
+    /// Close a section (SEC-05): shrink and fade, then remove; blocked for the last one.
+    pub fn close_section(&mut self, si: usize, now: f64) {
+        let live = (0..self.ws0).filter(|&i| !self.sec_closing.iter().any(|c| c.0 == i)).count();
+        if live <= 1 {
+            self.notices.push(NoticeReq::Text("Keep at least one section".into()));
+            return;
+        }
+        if self.sec_closing.iter().any(|c| c.0 == si) {
+            return;
+        }
+        self.secs[si].vis.set(0.0, now, T_SPLIT());
+        self.secs[si].op.set(0.0, now, T_CLOSE());
+        self.sec_closing.push((si, now));
+        self.anim_started = true;
+    }
+    /// Settings changed: terminal cursors jump (CUR-05), the bar insets move (MBR-03).
+    pub fn settings_changed(&mut self, now: f64) {
+        for p in self.panes.values_mut() {
+            p.tc_jump = true;
+        }
+        let pos = crate::settings::get("mbar");
+        let want = match pos.as_str() {
+            "right" => [0.0, 88.0, 0.0, 0.0],
+            "top" => [0.0, 0.0, 52.0, 0.0],
+            "bottom" => [0.0, 0.0, 0.0, 62.0],
+            "off" => [0.0; 4],
+            _ => [88.0, 0.0, 0.0, 0.0],
+        };
+        for (t, w) in self.inset.iter_mut().zip(want) {
+            t.set(w, now, T_SPLIT());
+        }
+        self.ring_jump = true;
+    }
+    /// `,` / `.` scrub the shared chart step by 1 or 10 (of 200).
+    pub fn scrub(&mut self, d: i32, _now: f64) {
+        let lk = (chart::len(self.arm) / (chart::N / 200)) as i32;
+        let cur = self.kstep.unwrap_or_else(|| self.step_t.map_or(lk / 2, |s| (s / (chart::N as f32 / 200.0)) as i32));
+        let v = (cur + d).clamp(0, 199);
+        self.kstep = Some(v);
+        self.step_t = Some(v as f32 * chart::N as f32 / 200.0);
+        self.chart_changed = true;
+    }
+    fn sec_tick(&mut self, now: f64) {
+        let done: Vec<usize> = self.sec_closing.iter().filter(|c| now - c.1 > T_SPLIT().max(T_CLOSE()) + 0.02).map(|c| c.0).collect();
+        if done.is_empty() {
+            return;
+        }
+        let mut done = done;
+        done.sort_unstable_by(|a, b| b.cmp(a));
+        for si in done {
+            let mut v = vec![];
+            leaves(&self.secs[si].root, &mut v);
+            for id in v {
+                self.panes.remove(&id);
+            }
+            self.secs.remove(si);
+            self.ws0 -= 1;
+            self.sec_closing.retain(|c| c.0 != si);
+            for c in &mut self.sec_closing {
+                if c.0 > si {
+                    c.0 -= 1;
+                }
+            }
+        }
+        if !self.panes.contains_key(&self.focus) {
+            if let Some(f) = self.leaves_in_order().first().copied() {
+                self.set_focus(f, now);
+            }
+        }
+    }
+
     // ---------------- per-frame bookkeeping ----------------
     pub fn tick(&mut self, now: f64) {
+        self.dt = ((now - self.last_t) as f32).clamp(0.0, 0.064);
+        self.last_t = now;
+        self.sec_tick(now);
         if self.last_drift == 0.0 {
             self.last_drift = now;
         }
@@ -754,7 +983,9 @@ impl Panes {
             || self.mthumb.1.active(now)
             || self.pending_focus.is_some()
             || self.wslide.is_some()
-            || self.menu.is_some_and(|m| now - m.2 < T_PAL() + 0.05)
+            || self.ring_vis.active(now)
+            || self.inset.iter().any(|t| t.active(now))
+            || !self.sec_closing.is_empty()
     }
 
     /// Has some started animation visibly moved this frame?
@@ -836,12 +1067,6 @@ impl Panes {
         out
     }
 
-    pub fn menu_open(&self) -> bool {
-        self.menu.is_some()
-    }
-    pub fn close_menu(&mut self) {
-        self.menu = None;
-    }
 
     // ---------------- machine bar ----------------
     pub fn mbar(&mut self, ui: &Ui, p: &Painter, screen: Rect, now: f64, live: bool) {
@@ -945,13 +1170,13 @@ impl Panes {
             out.push(Shape::circle_filled(pos2(nr.right() + 11.5, hy), 3.5, OK()));
             icon_chev(&mut out, pos2(nr.right() + 29.0, hy), MUTE());
             let chip = Rect::from_min_max(pos2(chip_x, hy - 14.0), pos2(nr.right() + 39.0, hy + 14.0));
-            if hover.is_some_and(|q| chip.contains(q)) || self.menu.is_some_and(|mm| mm.0 == si) {
+            if hover.is_some_and(|q| chip.contains(q)) || self.chip_open == Some(si) {
                 sp.add(RectShape::filled(chip, 8.0, h(6.0)));
             }
             txt(&mut out, &sp, pos2(chip.right() + 8.0, hy), Align2::LEFT_CENTER, &m.head(), mono(12.0), MUTE());
             sp.extend(out);
             if slive && ui.interact(chip, Id::new(("chip", si)), Sense::click()).clicked() {
-                self.menu = if self.menu.is_some_and(|mm| mm.0 == si) { None } else { Some((si, chip, now)) };
+                self.menu_req = Some(MenuReq::Chip(si, chip));
             }
             // tree
             let ar = Rect::from_min_max(pos2(sr.left(), sr.top() + AREA_TOP), sr.max);
@@ -1122,7 +1347,6 @@ impl Panes {
         for a in actions {
             self.run_action(a, now);
         }
-        self.paint_menu(ui, now);
     }
 
     fn run_action(&mut self, a: Action, now: f64) {
@@ -1405,40 +1629,6 @@ impl Panes {
         self.panes.insert(id, pane);
     }
 
-    fn paint_menu(&mut self, ui: &Ui, now: f64) {
-        let Some((si, anchor, t0)) = self.menu else { return };
-        let ctx = ui.ctx().clone();
-        let k = (((now - t0) / T_PAL()) as f32).clamp(0.0, 1.0);
-        let mut p = ctx.layer_painter(LayerId::new(Order::Foreground, Id::new("menu")));
-        p.multiply_opacity(k);
-        let n = self.ms.len();
-        let r = Rect::from_min_size(pos2(anchor.left(), anchor.bottom() + 6.0 - 4.0 * (1.0 - ease(k))), vec2(250.0, 12.0 + n as f32 * 44.0));
-        p.add(egui::epaint::Shadow { offset: [0, 12], blur: 36, spread: 0, color: Color32::from_black_alpha(90) }.as_shape(r, 12));
-        p.add(RectShape::new(r, 12.0, SIDE(), Stroke::new(1.0, LINE()), StrokeKind::Inside));
-        let (clicked, ipos, hover) = ctx.input(|i| (i.pointer.primary_pressed(), i.pointer.interact_pos(), i.pointer.hover_pos()));
-        let mut pick = None;
-        for (i, m) in self.ms.iter().enumerate() {
-            let rr = Rect::from_min_size(pos2(r.left() + 6.0, r.top() + 6.0 + i as f32 * 44.0), vec2(r.width() - 12.0, 44.0));
-            if hover.is_some_and(|q| rr.contains(q)) {
-                p.rect_filled(rr, 8.0, h(8.0));
-            }
-            let mut o = vec![];
-            icon_machine(&mut o, m.icon, pos2(rr.left() + 16.0, rr.center().y), FG());
-            p.extend(o);
-            p.text(pos2(rr.left() + 36.0, rr.top() + 14.0), Align2::LEFT_CENTER, m.key, fm(13.0), FG());
-            p.text(pos2(rr.left() + 36.0, rr.top() + 31.0), Align2::LEFT_CENTER, m.sub, f(11.5), MUTE());
-            p.circle_filled(pos2(rr.right() - 14.0, rr.center().y), 3.5, OK());
-            if clicked && ipos.is_some_and(|q| rr.contains(q)) {
-                pick = Some(i);
-            }
-        }
-        if let Some(m) = pick {
-            self.menu = None;
-            self.set_machine(si, m, now);
-        } else if clicked && ipos.is_some_and(|q| !r.contains(q) && !anchor.contains(q)) {
-            self.menu = None;
-        }
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

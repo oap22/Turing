@@ -34,6 +34,7 @@ impl Machine {
     /// The detail line under each metric (the mockup's `m[4](v)`).
     pub fn detail(&self, i: usize) -> String {
         let v = self.m[i].v;
+        let mx = self.m[i].max;
         match (self.key, i) {
             ("cthulhu", 0) => "RTX Spark".into(),
             ("cthulhu", 1) => format!("{}% of 128 GB unified", (v / 128.0 * 100.0).round()),
@@ -47,6 +48,13 @@ impl Machine {
             ("nyarlathotep", 1) => format!("{}% of 36 GB", (v / 36.0 * 100.0).round()),
             ("nyarlathotep", 2) => "On power, charging".into(),
             ("nyarlathotep", 3) => "Cool".into(),
+            // added machines (the mockup's `addMachine`)
+            (_, 0) if self.m[0].name == "GPU" => "Idle, ready for jobs".into(),
+            (_, 0) => "4 cores".into(),
+            (_, 1) => format!("{}% of {} GB", (v / mx * 100.0).round(), mx),
+            (_, 2) => "Cool".into(),
+            (_, 3) if self.m[3].name == "Power" => "Mostly idle".into(),
+            (_, 3) => "64 GB SD card".into(),
             _ => String::new(),
         }
     }
@@ -149,7 +157,7 @@ pub struct RunRow {
 
 /// The mockup's `machineRuns()`: cthulhu has 3 arms x 5 seeds; rosie has `RUNS.rosie`.
 pub fn machine_runs(machine: &str, series: &crate::chart::Series) -> Vec<RunRow> {
-    use crate::chart::{ARMS, LEN, N, SEEDS};
+    use crate::chart::{ARMS, N, SEEDS, len};
     match machine {
         "cthulhu" => (0..ARMS.len())
             .flat_map(|a| {
@@ -157,8 +165,8 @@ pub fn machine_runs(machine: &str, series: &crate::chart::Series) -> Vec<RunRow>
                     name: format!("{}-s{}", ARMS[a], i + 1),
                     arm: Some(a),
                     seed: i,
-                    running: LEN[a] < N,
-                    p: LEN[a] as f32 / N as f32,
+                    running: len(a) < N,
+                    p: len(a) as f32 / N as f32,
                     v: series.score(a, i),
                 })
             })
@@ -171,3 +179,82 @@ pub fn machine_runs(machine: &str, series: &crate::chart::Series) -> Vec<RunRow>
         _ => vec![],
     }
 }
+
+/// Round-trip times shown in the machine-bar tooltips (`RTT`).
+pub fn rtt(key: &str) -> &'static str {
+    match key {
+        "cthulhu" => "9 ms",
+        "rosie" => "24 ms",
+        "nyarlathotep" => "local",
+        _ => RTT_EXTRA.with(|r| r.borrow().iter().find(|x| x.0 == key).map(|x| x.1).unwrap_or("14 ms")),
+    }
+}
+thread_local! {
+    static RTT_EXTRA: std::cell::RefCell<Vec<(String, &'static str)>> = const { std::cell::RefCell::new(vec![]) };
+}
+
+/// The machine icons you can pick (`MICONS`).
+pub const MICONS: [(&str, &str); 8] = [
+    ("server", "Server"),
+    ("chip", "GPU box"),
+    ("monitor", "Desktop"),
+    ("laptop", "Laptop"),
+    ("cloud", "Cluster or cloud"),
+    ("box", "Container or small board"),
+    ("rocket", "Rocket"),
+    ("zap", "Zap"),
+];
+
+/// Hosts found on Tailscale and in ~/.ssh/config (`FOUND`): host, where, icon, kind.
+pub const FOUND: [(&str, &str, &str, &str); 3] = [
+    ("yog-sothoth", "Tailscale · RTX 4090 desktop", "monitor", "gpu"),
+    ("lambda-h100", "~/.ssh/config · 1× H100", "cloud", "gpu"),
+    ("pi5", "Tailscale · Raspberry Pi 5", "box", "cpu"),
+];
+
+/// The mockup's `addMachine`: a new GPU or CPU machine with idle metrics.
+pub fn new_machine(key: &str, sub: &str, icon: &'static str, gpu: bool) -> Machine {
+    let key: &'static str = Box::leak(key.to_string().into_boxed_str());
+    let s = sub.split(" · ").skip(1).collect::<Vec<_>>().join(" · ");
+    let sub: &'static str = Box::leak((if s.is_empty() { sub.to_string() } else { s }).into_boxed_str());
+    RTT_EXTRA.with(|r| r.borrow_mut().push((key.to_string(), if gpu { "14 ms" } else { "31 ms" })));
+    Machine {
+        key,
+        icon,
+        sub,
+        mem_total: if gpu { 64 } else { 8 },
+        disk: 20.0,
+        m: if gpu {
+            vec![metric("GPU", 12.0, "%", 100.0), metric("Memory", 9.0, "GB", 64.0), metric("Temp", 41.0, "°C", 95.0), metric("Power", 60.0, "W", 450.0)]
+        } else {
+            vec![metric("CPU", 8.0, "%", 100.0), metric("Memory", 2.0, "GB", 8.0), metric("Temp", 48.0, "°C", 90.0), metric("Disk", 30.0, "%", 100.0)]
+        },
+        procs: vec![proc_("turingd", "Turing daemon", 1.0)],
+        jobs: "no runs yet",
+        up: "just now",
+    }
+}
+
+/// Agent CLIs (`AGENTS`, `AGSTAT`): id, name, command, glyph, ANSI colour, status.
+pub const AGENTS: [(&str, &str, &str, &str, usize, &str); 5] = [
+    ("claude", "Claude Code", "claude", "✻", 3, "Skill and MCP tools installed"),
+    ("codex", "Codex", "codex", ">_", 6, "Skill and MCP tools installed"),
+    ("pi", "pi", "pi", "π", 5, "Instructions and the turing CLI"),
+    ("opencode", "opencode", "opencode", "◧", 4, "AGENTS.md and MCP tools"),
+    ("antigravity", "Antigravity", "antigravity", "▲", 2, "Not found on this Mac"),
+];
+pub fn agent(id: &str) -> (&'static str, &'static str, &'static str, &'static str, usize, &'static str) {
+    *AGENTS.iter().find(|a| a.0 == id).unwrap_or(&AGENTS[0])
+}
+
+/// New-pane kinds (`PKINDS`): id, name, icon, description.
+pub const PKINDS: [(&str, &str, &str, &str); 8] = [
+    ("health", "Health", "gauge", "GPU, memory, temperature and power at a glance"),
+    ("btop", "btop", "term", "Runs btop on the machine in a terminal"),
+    ("term", "Terminal", "term", "A shell on the machine"),
+    ("claude", "Agent", "sparkle", "Claude Code, Codex, pi, opencode or Antigravity, pointed at the loop"),
+    ("runs", "Runs", "list", "Runs on the machine, with progress"),
+    ("chart", "Chart", "chart", "The linked run against control"),
+    ("batch", "Batch", "grid", "Each arm against control, one dot per seed"),
+    ("state", "State", "pulse", "What is happening, in one sentence"),
+];

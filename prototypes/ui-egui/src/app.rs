@@ -17,6 +17,16 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use web_time::Instant;
 
+mod board;
+mod menu;
+mod palette;
+mod sheet;
+mod onboarding;
+use board::*;
+use menu::*;
+use crate::model;
+use crate::panes::Kind;
+
 
 pub fn install_fonts(ctx: &egui::Context) {
     use egui::{FontData, FontDefinitions};
@@ -59,6 +69,10 @@ pub struct Args {
 }
 
 impl Args {
+    /// Runs that must be deterministic (no incoming cards).
+    pub fn selftest_like(&self) -> bool {
+        self.selftest || self.bench.is_some() || self.headless
+    }
     pub fn parse(v: Vec<String>) -> Self {
         let mut a = Args { renderer: "glow".into(), shot_frames: 90, ppp: 1.0, ..Default::default() };
         let mut it = v.into_iter().skip(1);
@@ -86,153 +100,6 @@ impl Args {
             }
         }
         a
-    }
-}
-
-// ---------- board data ----------
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Col {
-    Working,
-    Needs,
-}
-
-#[derive(Clone)]
-struct Card {
-    id: &'static str,
-    col: Col,
-    lp: &'static str,
-    cli: &'static str,
-    q: &'static str,
-    machine: &'static str,
-    state: String,
-    t: &'static str,
-    spark: Vec<f32>,
-    live: bool,
-    gate: Option<&'static str>,
-    approved: bool,
-}
-
-fn initial_cards() -> Vec<Card> {
-    let c = |id, col, lp, cli, q, machine, state: &str, t, spark: &[f32], gate| Card {
-        id,
-        col,
-        lp,
-        cli,
-        q,
-        machine,
-        state: state.to_string(),
-        t,
-        spark: spark.to_vec(),
-        live: false,
-        gate,
-        approved: false,
-    };
-    let mut v = vec![
-        c("mem", Col::Working, "mem-carry", "Claude Code", "Does carrying memory across episodes improve dream recall?", "cthulhu", "b03 · carry2x ahead", "2m", &[], None),
-        c("tok", Col::Working, "tokenizer", "Codex", "Does a unigram tokenizer beat BPE for the world model?", "rosie", "b01 · 4 of 6 runs done", "9m", &[0.40, 0.41, 0.415, 0.42, 0.418, 0.43, 0.432, 0.44], None),
-        c("gh", Col::Needs, "gh-fine-tune", "opencode", "Which learning-rate schedule fine-tunes best?", "cthulhu", "Cost gate for b04", "14m", &[0.5, 0.52, 0.55, 0.54, 0.57, 0.58], Some("Approve about 100 GPU-h on cthulhu?")),
-        c("nan", Col::Needs, "mem-carry", "Claude Code", "Why does carry4x-s2 go NaN at 61k?", "cthulhu", "Agent proposes a rerun with gradient clipping", "3h", &[0.5, 0.52, 0.55, 0.6, 0.9, 1.4, 3.0], Some("Rerun carry4x-s2 with clipping at 1.0?")),
-        c("oom", Col::Needs, "tokenizer", "Codex", "tok-unigram-s3 ran out of memory on node05", "rosie", "Crashed at 41k · agent suggests batch 32", "6m", &[0.3, 0.35, 0.42, 0.5, 0.61, 0.8, 1.0], Some("Retry tok-unigram-s3 with batch size 32?")),
-        c("exam2", Col::Needs, "dream-recall-v2", "pi", "carry2x cleared the bar. Run the exam?", "cthulhu", "Exam uses seeds 13 to 15, about 12 GPU-h", "22m", &[0.2, 0.24, 0.3, 0.34, 0.37, 0.41], Some("Spend about 12 GPU-h on the exam?")),
-        c("disk", Col::Needs, "rosie", "Antigravity", "/scratch on rosie is 91% full", "rosie", "Agent found 410 GB of old b00 checkpoints", "41m", &[0.6, 0.66, 0.72, 0.8, 0.86, 0.91], Some("Delete 410 GB of b00 checkpoints?")),
-    ];
-    v[0].live = true;
-    v
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum AnimKind {
-    Slide,
-    Moved,
-    Enter,
-}
-
-#[derive(Clone, Copy)]
-struct CardAnim {
-    target: Rect,
-    from: Rect,
-    t0: f64,
-    dur: f64,
-    kind: AnimKind,
-}
-
-#[derive(Clone, Copy, Default)]
-struct Xf {
-    translate: Vec2,
-    scale: f32,
-    rot_deg: f32,
-    shadow: f32,
-    opacity: f32,
-}
-
-impl CardAnim {
-    fn active(&self, now: f64) -> bool {
-        self.dur > 0.0 && now - self.t0 < self.dur
-    }
-    /// Displayed (untransformed) rect and extra transform.
-    fn current(&self, now: f64) -> (Rect, Xf) {
-        let id = Xf { scale: 1.0, opacity: 1.0, ..Default::default() };
-        if !self.active(now) {
-            return (self.target, id);
-        }
-        let p = ((now - self.t0) / self.dur) as f32;
-        let e = ease(p);
-        match self.kind {
-            AnimKind::Slide => {
-                let min = self.from.min + (self.target.min - self.from.min) * e;
-                let hgt = lerp(self.from.height(), self.target.height(), e);
-                (Rect::from_min_size(min, vec2(self.target.width(), hgt)), id)
-            }
-            AnimKind::Enter => {
-                let mut x = id;
-                x.opacity = e.clamp(0.0, 1.0);
-                x.translate = vec2(0.0, -48.0 * (1.0 - e));
-                x.scale = 0.96 + 0.04 * e;
-                (self.target, x)
-            }
-            AnimKind::Moved => {
-                // keyframes on the eased progress: 0 -> 0.45 (lift) -> 1
-                let d = self.from.min - self.target.min;
-                let mid = vec2(d.x * 0.45, d.y * 0.45 - 26.0);
-                let r = if d.x > 0.0 { 1.5 } else { -1.5 };
-                let (off, s, rot, sh) = if e < 0.45 {
-                    let k = e / 0.45;
-                    (d + (mid - d) * k, lerp(1.0, 1.04, k), lerp(0.0, r, k), k)
-                } else {
-                    let k = (e - 0.45) / 0.55;
-                    (mid * (1.0 - k), lerp(1.04, 1.0, k), lerp(r, 0.0, k), 1.0 - k)
-                };
-                let hgt = lerp(self.from.height(), self.target.height(), e);
-                let rect = Rect::from_min_size(self.target.min + off, vec2(self.target.width(), hgt));
-                (rect, Xf { translate: Vec2::ZERO, scale: s, rot_deg: rot, shadow: sh.clamp(0.0, 1.0), opacity: 1.0 })
-            }
-        }
-    }
-}
-
-struct Ghost {
-    card: Card,
-    rect: Rect,
-    t0: f64,
-    dir: f32,
-    rot: f32,
-    drift: f32,
-    fall: f32,
-}
-fn ghost_d() -> f64 { T_EXPAND() * 2.2 }
-
-impl Ghost {
-    fn xf(&self, now: f64) -> Xf {
-        let p = (((now - self.t0) / ghost_d()) as f32).clamp(0.0, 1.0);
-        let (tx, ty, s, r) = if p < 0.2 {
-            let k = cubic_bezier(0.2, 0.9, 0.3, 1.0, p / 0.2);
-            (0.0, -24.0 * k, 1.0 + 0.03 * k, -self.dir * 2.0 * k)
-        } else {
-            let k = cubic_bezier(0.5, 0.0, 1.0, 0.5, (p - 0.2) / 0.8);
-            (self.drift * k, lerp(-24.0, self.fall, k), lerp(1.03, 1.0, k), lerp(-self.dir * 2.0, self.rot, k))
-        };
-        let op = if p < 0.7 { 1.0 } else { 1.0 - (p - 0.7) / 0.3 };
-        Xf { translate: vec2(tx, ty), scale: s, rot_deg: r, shadow: 0.0, opacity: op }
     }
 }
 
@@ -267,14 +134,43 @@ impl Expand {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Undo {
+    None,
+    /// a deleted card ("Undo")
+    Delete,
+    /// a closed pane ("Undo ⇧⌘T")
+    Pane,
+    /// a card dropped into Settled ("Undo ⌘Z")
+    Settled,
+}
+
+/// A notice (NTC-01/02): text, an optional API name in mono at 70 %, an optional icon.
 struct Notice {
     text: String,
+    api: Option<String>,
+    icon: Option<&'static str>,
+    icon_col: Option<Color32>,
     t0: f64,
     ttl: f64,
-    undo: bool,
-    /// "Closed X · Undo" for a pane (undo close) rather than a board card
-    pane_undo: bool,
-    check: bool,
+    undo: Undo,
+}
+impl Notice {
+    fn new(text: String, api: Option<String>, icon: Option<&'static str>, now: f64) -> Self {
+        Notice { text, api, icon, icon_col: None, t0: now, ttl: 3.2, undo: Undo::None }
+    }
+    fn ttl(mut self, t: f64) -> Self {
+        self.ttl = t;
+        self
+    }
+    fn undo(mut self, u: Undo) -> Self {
+        self.undo = u;
+        self
+    }
+    fn icon_col(mut self, c: Color32) -> Self {
+        self.icon_col = Some(c);
+        self
+    }
 }
 
 // ---------- palette ----------
@@ -301,48 +197,6 @@ enum Cmd {
     QuickLook,
     Tab(usize),
 }
-const CMDS: &[(&str, &str, &str, Cmd)] = &[
-    ("Switch to Panes", "view.panes", "Ctrl 1", Cmd::Panes),
-    ("Switch to Agents", "view.agents", "Ctrl 2", Cmd::Agents),
-    ("Toggle perf overlay", "perf.overlay", "F12", Cmd::Overlay),
-    ("Reset board", "board.reset", "", Cmd::ResetBoard),
-    ("Reset chart view", "chart.reset", "Double-click", Cmd::ResetChart),
-    ("Focus next pane", "pane.focus.next", "Ctrl →", Cmd::FocusNext),
-    ("Run chart pan benchmark", "bench.chart.pan", "", Cmd::PanBench),
-    ("Undo delete", "board.undo", "Ctrl Z", Cmd::Undo),
-    ("Split right", "pane.split.right", "Ctrl D", Cmd::SplitR),
-    ("Split down", "pane.split.down", "Ctrl Shift D", Cmd::SplitD),
-    ("Close pane", "pane.close", "Ctrl W", Cmd::Close),
-    ("Undo close pane", "pane.undo_close", "Ctrl Shift T", Cmd::UndoClose),
-    ("Zoom pane", "pane.zoom", "Ctrl Shift ↵", Cmd::Zoom),
-    ("Open btop / back to Health", "pane.morph", "", Cmd::Btop),
-    ("Show all machines", "machines.all", "Alt 1", Cmd::Machine(0)),
-    ("Focus cthulhu", "machines.focus cthulhu", "Alt 2", Cmd::Machine(1)),
-    ("Focus rosie", "machines.focus rosie", "Alt 3", Cmd::Machine(2)),
-    ("Focus nyarlathotep", "machines.focus nyarlathotep", "Alt 4", Cmd::Machine(3)),
-    ("Reset panes", "panes.reset", "", Cmd::ResetPanes),
-    ("Quick look: chart", "chart.quicklook", "Ctrl Y", Cmd::QuickLook),
-    ("Session tab: Overview", "session.tab overview", "Ctrl 1", Cmd::Tab(0)),
-    ("Session tab: Batch", "session.tab batch", "Ctrl 2", Cmd::Tab(1)),
-    ("Session tab: Runs", "session.tab runs", "Ctrl 3", Cmd::Tab(2)),
-];
-
-fn fuzzy(q: &str, s: &str) -> Option<i32> {
-    let q = q.to_lowercase();
-    let s = s.to_lowercase();
-    if q.is_empty() {
-        return Some(0);
-    }
-    if let Some(i) = s.find(&q) {
-        return Some(1000 - i as i32);
-    }
-    let mut it = s.chars();
-    for c in q.chars() {
-        it.find(|&x| x == c)?;
-    }
-    Some(0)
-}
-
 // ---------- app ----------
 pub struct App {
     args: Args,
@@ -378,14 +232,42 @@ pub struct App {
     moved_id: Option<&'static str>,
     ghosts: Vec<Ghost>,
     pending_remove: Vec<(f64, &'static str)>,
-    pending_approve: Vec<(f64, &'static str)>,
+    pending_answer: Vec<(f64, &'static str, bool)>,
     notices: Vec<Notice>,
     undo: Option<(Card, usize)>,
-    // palette
+    settled_undo: Option<(&'static str, Col)>,
+    incoming: Vec<Card>,
+    flip_armed: bool,
+    first_board: bool,
+    card_draw: HashMap<&'static str, Rect>,
+    drag: Option<DragCard>,
+    col_scroll: [f32; 4],
+    board_hs: Tween,
+    board_hs_t: f64,
+    dot_t: f64,
+    dot_step: usize,
+    incoming_t: f64,
+    live_t: f64,
+    live_steps: u64,
+    pending_delete: Option<&'static str>,
+    // palette and pickers
     pal_open: bool,
     pal_t0: f64,
     pal_q: String,
     pal_sel: usize,
+    pal_mode: palette::Mode,
+    pal_scroll: f32,
+    pal_out: Option<f64>,
+    pal_last: Vec<palette::Item>,
+    pal_ensure: bool,
+    menu: Option<Menu>,
+    keys_used: bool,
+    // settings sheet, onboarding, reconnect demo, window focus
+    sheet: sheet::Sheet,
+    onb: Option<onboarding::Onb>,
+    onb_app: Tween,
+    ghost: Option<f64>,
+    win_focus: Tween,
     // perf
     overlay: bool,
     backend: String,
@@ -485,13 +367,40 @@ impl App {
             moved_id: None,
             ghosts: vec![],
             pending_remove: vec![],
-            pending_approve: vec![],
+            pending_answer: vec![],
             notices: vec![],
             undo: None,
+            settled_undo: None,
+            incoming: incoming(),
+            flip_armed: false,
+            first_board: true,
+            card_draw: HashMap::new(),
+            drag: None,
+            col_scroll: [0.0; 4],
+            board_hs: Tween::fixed(0.0),
+            board_hs_t: 0.0,
+            dot_t: 0.0,
+            dot_step: 0,
+            incoming_t: 0.0,
+            live_t: 0.0,
+            live_steps: 0,
+            pending_delete: None,
             pal_open: false,
             pal_t0: 0.0,
             pal_q: String::new(),
             pal_sel: 0,
+            pal_mode: palette::Mode::Root,
+            pal_scroll: 0.0,
+            pal_out: None,
+            pal_last: vec![],
+            pal_ensure: false,
+            menu: None,
+            keys_used: false,
+            sheet: sheet::Sheet::default(),
+            onb: None,
+            onb_app: Tween::css(1.0),
+            ghost: None,
+            win_focus: Tween::lin(1.0),
             overlay,
             backend,
             adapter,
@@ -618,17 +527,6 @@ impl App {
         }
     }
 
-    fn reset_board(&mut self) {
-        self.cards = initial_cards();
-        self.anims.clear();
-        self.ghosts.clear();
-        self.pending_remove.clear();
-        self.pending_approve.clear();
-        self.notices.clear();
-        self.undo = None;
-        self.moved_id = None;
-    }
-
     fn run_cmd(&mut self, c: Cmd, ctx: &egui::Context, now: f64) {
         match c {
             Cmd::Panes => self.set_view(false, now),
@@ -699,152 +597,133 @@ impl App {
         }
     }
 
-    fn do_undo(&mut self, now: f64) {
-        if let Some((card, idx)) = self.undo.take() {
-            let id = card.id;
-            let i = idx.min(self.cards.len());
-            self.cards.insert(i, card);
-            self.anims.remove(id);
-            // Enter animation is set when the layout first sees it
-            self.anims.insert(id, CardAnim { target: Rect::NOTHING, from: Rect::NOTHING, t0: now, dur: T_EXPAND(), kind: AnimKind::Enter });
-            self.notices.retain(|n| !n.undo);
-        }
-    }
-
-    fn approve(&mut self, id: &'static str, now: f64) {
-        if let Some(c) = self.cards.iter_mut().find(|c| c.id == id) {
-            if c.approved {
-                return;
-            }
-            c.approved = true;
-            self.pending_approve.push((now + T_FAST() + 0.180, id));
-        }
-    }
-
-    fn delete(&mut self, id: &'static str, rect: Rect, now: f64, screen_h: f32) {
-        if self.ghosts.iter().any(|g| g.card.id == id) {
-            return;
-        }
-        let Some(idx) = self.cards.iter().position(|c| c.id == id) else { return };
-        let card = self.cards[idx].clone();
-        let r = rnd01(&mut self.rng);
-        let dir = if r < 0.5 { -1.0 } else { 1.0 };
-        let rot = dir * (10.0 + rnd01(&mut self.rng) * 12.0);
-        let drift = dir * (20.0 + rnd01(&mut self.rng) * 50.0);
-        let fall = screen_h - rect.top() + 60.0;
-        self.ghosts.push(Ghost { card: card.clone(), rect, t0: now, dir, rot, drift, fall });
-        self.pending_remove.push((now + ghost_d() * 0.24, id));
-        self.undo = Some((card.clone(), idx));
-        self.notices.retain(|n| !n.undo);
-        let q: String = card.q.chars().take(36).collect();
-        self.notices.push(Notice { text: format!("Deleted “{q}” · loop.delete"), t0: now, ttl: 5.0, undo: true, pane_undo: false, check: false });
+    fn note(&mut self, text: String, api: Option<String>, icon: Option<&'static str>, now: f64) {
+        self.notices.push(Notice::new(text, api, icon, now));
     }
 
     fn process_timers(&mut self, now: f64) {
-        let due: Vec<&'static str> = self.pending_approve.iter().filter(|(t, _)| *t <= now).map(|(_, id)| *id).collect();
-        self.pending_approve.retain(|(t, _)| *t > now);
-        for id in due {
-            if let Some(i) = self.cards.iter().position(|c| c.id == id) {
-                let mut c = self.cards.remove(i);
-                c.gate = None;
-                c.approved = false;
-                c.col = Col::Working;
-                c.state = "Approved · agent is on it".into();
-                self.cards.insert(0, c);
-                self.moved_id = Some(id);
-                self.notices.push(Notice { text: "Approved · loop.gate.approve".into(), t0: now, ttl: 3.0, undo: false, pane_undo: false, check: true });
-            }
-        }
-        let rem: Vec<&'static str> = self.pending_remove.iter().filter(|(t, _)| *t <= now).map(|(_, id)| *id).collect();
-        self.pending_remove.retain(|(t, _)| *t > now);
-        for id in rem {
-            self.cards.retain(|c| c.id != id);
-            self.anims.remove(id);
-        }
-        self.ghosts.retain(|g| now - g.t0 < ghost_d());
+        self.board_timers(now);
         self.notices.retain(|n| now - n.t0 < n.ttl);
         for r in std::mem::take(&mut self.panes.notices) {
             match r {
-                NoticeReq::Text(t) => self.notices.push(Notice { text: t, t0: now, ttl: 3.0, undo: false, pane_undo: false, check: false }),
+                NoticeReq::Text(t) => self.notices.push(Notice::new(t, None, None, now)),
+                NoticeReq::Note(t, api, icon) => self.notices.push(Notice::new(t, api, icon, now)),
                 NoticeReq::Answered(yes) => {
                     if let Some(c) = self.cards.iter_mut().find(|c| c.id == "mem") {
                         c.state = if yes { "b04 queued · you said continue".into() } else { "Stopped after b03 · you said stop".into() };
                     }
+                    self.panes.ask_state_text = Some(yes);
                     let b = if yes { "Continue" } else { "Stop here" };
-                    self.notices.push(Notice { text: format!("{b} · loop.escalation.answer"), t0: now, ttl: 3.0, undo: false, pane_undo: false, check: true });
+                    self.notices.push(Notice::new(b.into(), Some("loop.escalation.answer".into()), Some("check"), now));
                 }
                 NoticeReq::Closed(t) => {
-                    self.notices.retain(|n| !n.pane_undo);
-                    self.notices.push(Notice { text: format!("Closed {t}"), t0: now, ttl: 5.0, undo: false, pane_undo: true, check: false });
+                    self.notices.retain(|n| n.undo != Undo::Pane);
+                    self.notices.push(Notice::new(format!("Closed {t}"), None, None, now).ttl(5.0).undo(Undo::Pane));
                 }
             }
         }
-        if self.notices.iter().all(|n| !n.undo) {
-            // undo window over
-            if self.undo.is_some() && !self.notices.iter().any(|n| n.undo) {
-                self.undo = None;
-            }
+        if self.undo.is_some() && !self.notices.iter().any(|n| n.undo == Undo::Delete) {
+            self.undo = None;
+        }
+        if self.settled_undo.is_some() && !self.notices.iter().any(|n| n.undo == Undo::Settled) {
+            self.settled_undo = None;
         }
     }
 
+    /// The key map (KEY-01). Mod is ⌘ on macOS and Ctrl elsewhere. Machines are ⌃1..9 on
+    /// macOS and Alt+1..9 elsewhere; the default agent is ⌃⌘C on macOS and Ctrl+Alt+C elsewhere.
     fn handle_keys(&mut self, ctx: &egui::Context, now: f64) {
         let events = ctx.input(|i| i.events.clone());
+        let mac = crate::keys::mac();
         let mut opened_now = false;
+        self.keys_used = false;
         for e in &events {
             match e {
-                Event::Key { key, pressed: true, modifiers, .. } => {
-                    let cmd = modifiers.command || modifiers.ctrl;
+                Event::Key { key, pressed: true, modifiers: m, .. } => {
+                    let md = m.command; // ⌘ on Mac, Ctrl elsewhere
+                    let real_ctrl = if mac { m.ctrl } else { false };
+                    let machine_mod = if mac { m.ctrl && !m.mac_cmd && !m.alt && !m.shift } else { m.alt && !m.ctrl && !m.shift };
+                    let agent_mod = if mac { m.ctrl && m.mac_cmd } else { m.ctrl && m.alt };
+                    let _ = real_ctrl;
+                    // onboarding blocks everything else (ONB-14)
+                    if self.onb.is_some() {
+                        match key {
+                            Key::Enter => self.onb_next(now),
+                            Key::Escape => self.onb_back(now),
+                            _ => {}
+                        }
+                        self.keys_used = true;
+                        continue;
+                    }
+                    if self.pal_open {
+                        if md && matches!(key, Key::K) {
+                            self.close_pal(now);
+                        } else {
+                            self.pal_key(*key, m, ctx, now);
+                        }
+                        self.keys_used = true;
+                        continue;
+                    }
+                    if *key == Key::Escape && self.settings_open() {
+                        self.close_settings(now);
+                        self.keys_used = true;
+                        continue;
+                    }
+                    let num = match key {
+                        Key::Num1 => Some(0),
+                        Key::Num2 => Some(1),
+                        Key::Num3 => Some(2),
+                        Key::Num4 => Some(3),
+                        Key::Num5 => Some(4),
+                        Key::Num6 => Some(5),
+                        Key::Num7 => Some(6),
+                        Key::Num8 => Some(7),
+                        Key::Num9 => Some(8),
+                        _ => None,
+                    };
+                    let mut used = true;
                     match key {
-                        Key::K if cmd => {
-                            self.pal_open = !self.pal_open;
-                            if self.pal_open {
-                                self.pal_t0 = now;
-                                self.pal_q.clear();
-                                self.pal_sel = 0;
-                                opened_now = true;
+                        Key::C if agent_mod => self.open_agent(None, now),
+                        _ if machine_mod && num.is_some() => {
+                            let k = num.unwrap();
+                            if k <= self.panes.ms.len() {
+                                self.focus_machine(k, now);
                             }
                         }
-                        Key::F12 => self.overlay = !self.overlay,
-                        // in the session view Ctrl+1..3 pick the workspace tab (the mockup's keys)
-                        Key::Num1 | Key::Num2 | Key::Num3 if cmd && !modifiers.alt && self.view == V::Session => {
-                            self.panes.go_tab(
-                                match key {
-                                    Key::Num1 => 0,
-                                    Key::Num2 => 1,
-                                    _ => 2,
-                                },
-                                now,
-                            );
+                        Key::K if md => {
+                            self.open_root("", now);
+                            opened_now = true;
                         }
-                        Key::Num1 if cmd && !modifiers.alt => self.set_view(false, now),
-                        Key::Num2 if cmd && !modifiers.alt => self.set_view(true, now),
-                        Key::OpenBracket | Key::OpenCurlyBracket if cmd && modifiers.shift && !self.pal_open && self.view == V::Session => {
+                        Key::P if md => {
+                            self.open_root(if m.shift { "" } else { "~" }, now);
+                            opened_now = true;
+                        }
+                        Key::N if md => {
+                            self.open_picker(palette::Mode::NewPane(!m.shift), now);
+                            opened_now = true;
+                        }
+                        Key::Comma if md => self.open_settings(None, now),
+                        Key::F12 => self.overlay = !self.overlay,
+                        _ if md && !m.alt && num.is_some_and(|k| k < 3) && self.view == V::Session => self.panes.go_tab(num.unwrap(), now),
+                        Key::Num1 if md && !m.alt => self.set_view(false, now),
+                        Key::Num2 if md && !m.alt => self.set_view(true, now),
+                        Key::OpenBracket | Key::OpenCurlyBracket if md && m.shift && self.view == V::Session => {
                             let i = self.panes.wcur;
                             if i > 0 {
                                 self.panes.go_tab(i - 1, now);
                             }
                         }
-                        Key::CloseBracket | Key::CloseCurlyBracket if cmd && modifiers.shift && !self.pal_open && self.view == V::Session => {
+                        Key::CloseBracket | Key::CloseCurlyBracket if md && m.shift && self.view == V::Session => {
                             let i = self.panes.wcur;
                             self.panes.go_tab(i + 1, now);
                         }
-                        Key::Y if cmd && !self.pal_open => self.toggle_ql(now),
-                        // machine bar: Alt+1..4 (Ctrl+1/2 already switch views; see RESULTS.md)
-                        Key::Num1 | Key::Num2 | Key::Num3 | Key::Num4 if modifiers.alt && !cmd && !self.pal_open => {
-                            let k = match key {
-                                Key::Num1 => 0,
-                                Key::Num2 => 1,
-                                Key::Num3 => 2,
-                                _ => 3,
-                            };
-                            self.panes.focus_machine(k, now);
-                        }
-                        Key::Z if cmd => self.do_undo(now),
-                        Key::D if cmd && !self.pal_open && self.view != V::Agents => self.panes.split_focused(!modifiers.shift, now),
-                        Key::W if cmd && !self.pal_open && self.view != V::Agents => self.panes.close_focused(now),
-                        Key::T if cmd && modifiers.shift && !self.pal_open && self.view != V::Agents => self.run_cmd(Cmd::UndoClose, ctx, now),
-                        Key::Enter if cmd && modifiers.shift && !self.pal_open && self.view != V::Agents => self.panes.toggle_zoom(now),
-                        Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown if cmd && !self.pal_open && self.view != V::Agents => {
+                        Key::Y if md => self.toggle_ql(now),
+                        Key::Z if md => self.do_undo(now),
+                        Key::D if md && self.view != V::Agents => self.panes.split_kind(!m.shift, if m.shift { Kind::Term } else { Kind::Chart }, now),
+                        Key::W if md && self.view != V::Agents => self.panes.close_focused(now),
+                        Key::T if md && m.shift && self.view != V::Agents => self.run_cmd(Cmd::UndoClose, ctx, now),
+                        Key::Enter if md && m.shift && self.view != V::Agents => self.panes.toggle_zoom(now),
+                        Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown if md && self.view != V::Agents => {
                             let (dx, dy) = match key {
                                 Key::ArrowLeft => (-1.0, 0.0),
                                 Key::ArrowRight => (1.0, 0.0),
@@ -853,57 +732,38 @@ impl App {
                             };
                             self.panes.focus_dir(dx, dy, now);
                         }
-                        Key::Escape if self.pal_open => self.pal_open = false,
-                        Key::Escape if self.panes.menu_open() => self.panes.close_menu(),
+                        Key::Escape if self.menu.is_some() => self.close_menu(),
                         Key::Escape if self.ql.to > 0.5 => self.toggle_ql(now),
                         Key::Escape if self.view != V::Agents => {
                             if !self.panes.unzoom(now) && self.view == V::Session {
                                 self.close_session(now, true);
                             }
                         }
-                        Key::ArrowDown if self.pal_open => self.pal_sel += 1,
-                        Key::ArrowUp if self.pal_open => self.pal_sel = self.pal_sel.saturating_sub(1),
-                        Key::Backspace if self.pal_open => {
-                            self.pal_q.pop();
-                            self.pal_sel = 0;
+                        // chart scrub (CHT-09): not while a terminal has focus
+                        Key::Comma | Key::Period if !md && !self.panes.focused_is_term() && self.view != V::Agents => {
+                            let d = if *key == Key::Comma { -1 } else { 1 } * if m.shift { 10 } else { 1 };
+                            self.panes.scrub(d, now);
                         }
-                        Key::Enter if self.pal_open => {
-                            let list = self.pal_list();
-                            if let Some(&(_, _, _, c)) = list.get(self.pal_sel.min(list.len().saturating_sub(1))) {
-                                self.pal_open = false;
-                                self.run_cmd(c, ctx, now);
-                            }
-                        }
-                        _ => {}
+                        _ => used = false,
                     }
+                    self.keys_used |= used && (md || machine_mod || agent_mod || *key == Key::Escape);
                 }
-                // skip a stray "k" that some platforms send along with Ctrl+K
-                Event::Text(t) if self.pal_open && !(opened_now && t.eq_ignore_ascii_case("k")) => {
+                // skip a stray letter that some platforms send along with the shortcut
+                Event::Text(t) if self.pal_open && !(opened_now && t.chars().count() == 1 && t.chars().all(|c| "kKpPnN".contains(c))) => {
                     opened_now = false;
                     self.pal_q.push_str(t);
                     self.pal_sel = 0;
+                    self.pal_scroll = 0.0;
                 }
                 _ => {}
             }
         }
-        let n = self.pal_list().len();
+        let n = self.pal_items().len();
         if n > 0 {
             self.pal_sel = self.pal_sel.min(n - 1);
         }
     }
 
-    fn pal_list(&self) -> Vec<(&'static str, &'static str, &'static str, Cmd)> {
-        let (agents_only, q) = match self.pal_q.strip_prefix('~') {
-            Some(r) => (true, r.trim_start()),
-            None => (false, self.pal_q.as_str()),
-        };
-        let mut all: Vec<(&'static str, &'static str, &'static str, Cmd)> = if agents_only { vec![] } else { CMDS.to_vec() };
-        // the mockup's `~` items: each open run, by its question
-        all.extend(self.cards.iter().map(|c| (c.q, c.lp, "~", Cmd::Open(c.id))));
-        let mut v: Vec<(i32, usize)> = all.iter().enumerate().filter_map(|(i, c)| fuzzy(q, c.0).or_else(|| fuzzy(q, c.1).filter(|_| matches!(c.3, Cmd::Open(_)))).map(|s| (s, i))).collect();
-        v.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-        v.into_iter().map(|(_, i)| all[i]).collect()
-    }
 }
 
 fn rnd01(s: &mut u64) -> f32 {
@@ -911,138 +771,6 @@ fn rnd01(s: &mut u64) -> f32 {
     *s ^= *s >> 7;
     *s ^= *s << 17;
     (*s >> 40) as f32 / (1u64 << 24) as f32
-}
-
-// ---------- painting helpers ----------
-/// Emit shapes with scale + rotation about `center` and a translation.
-/// egui shapes can't rotate, so we tessellate to meshes and rotate vertices.
-fn emit_xf(ctx: &egui::Context, painter: &Painter, shapes: Vec<Shape>, center: Pos2, xf: &Xf) {
-    if xf.rot_deg.abs() < 1e-3 && (xf.scale - 1.0).abs() < 1e-4 {
-        for mut s in shapes {
-            s.translate(xf.translate);
-            painter.add(s);
-        }
-        return;
-    }
-    let clipped: Vec<ClippedShape> = shapes.into_iter().map(|shape| ClippedShape { clip_rect: Rect::EVERYTHING, shape, transform_after_tessellation: TSTransform::IDENTITY }).collect();
-    let prims = ctx.tessellate(clipped, ctx.pixels_per_point());
-    let rot = Rot2::from_angle(xf.rot_deg.to_radians());
-    for p in prims {
-        if let Primitive::Mesh(mut m) = p.primitive {
-            for v in &mut m.vertices {
-                let d = v.pos - center;
-                v.pos = center + xf.translate + rot * (d * xf.scale);
-            }
-            painter.add(Shape::mesh(m));
-        }
-    }
-}
-
-// ---------- card geometry ----------
-struct CardGeom {
-    title: Arc<Galley>,
-    title_y: f32,
-    spark: Rect,
-    foot_y: f32,
-    gate: Option<(f32, Arc<Galley>, f32, Rect, Rect)>, // line y, text, text y, approve, deny
-    h: f32,
-}
-
-fn card_geom(p: &Painter, c: &Card, x: f32, y: f32, w: f32) -> CardGeom {
-    let title = txt_clip(p, c.q, fm(13.5), FG(), w - 24.0, 2, Some(18.0));
-    let title_y = y + 12.0 + 16.0 + 6.0;
-    let sy = title_y + title.size().y + 8.0;
-    let spark = Rect::from_min_size(pos2(x + 12.0, sy), vec2(w - 24.0, 30.0));
-    let foot_y = spark.bottom() + 8.0 + 8.0;
-    let mut bottom = foot_y + 8.0;
-    let gate = c.gate.map(|g| {
-        let line_y = bottom + 8.0;
-        let text = txt_clip(p, g, f(12.5), FG(), w - 24.0, 1, None);
-        let ty = line_y + 9.0;
-        let by = ty + text.size().y + 8.0;
-        let aw = if c.approved { 90.0 } else { 71.0 };
-        let ap = Rect::from_min_size(pos2(x + 12.0, by), vec2(aw, 26.0));
-        let dn = Rect::from_min_size(pos2(ap.right() + 6.0, by), vec2(52.0, 26.0));
-        bottom = by + 26.0;
-        (line_y, text, ty, ap, dn)
-    });
-    CardGeom { title, title_y, spark, foot_y, gate, h: bottom + 10.0 - y }
-}
-
-struct CardHover {
-    card: bool,
-    del: bool,
-    approve: bool,
-    deny: bool,
-}
-
-fn card_shapes(p: &Painter, c: &Card, r: Rect, hv: &CardHover, gpu_hist: &VecDeque<f32>, shadow: f32) -> Vec<Shape> {
-    let mut out = Vec::with_capacity(32);
-    let g = card_geom(p, c, r.left(), r.top(), r.width());
-    if shadow > 0.0 {
-        let sh = Shadow { offset: [0, (22.0 * shadow) as i8], blur: (50.0 * shadow) as u8, spread: 0, color: Color32::from_black_alpha((0.35 * shadow * 255.0) as u8) };
-        out.push(Shape::Rect(sh.as_shape(r, 12)));
-    }
-    out.push(Shape::Rect(RectShape::new(r, 12, PANE(), Stroke::new(1.0, LINE()), StrokeKind::Inside)));
-    let x = r.left();
-    let cy = r.top() + 20.0;
-    match c.col {
-        Col::Working => {
-            for i in 0..3 {
-                out.push(Shape::circle_filled(pos2(x + 15.0 + i as f32 * 3.6, cy), 1.25, if i == 0 { FG() } else { MUTE() }));
-            }
-        }
-        Col::Needs => icon_shield(&mut out, pos2(x + 19.0, cy), MUTE()),
-    }
-    let nr = txt(&mut out, p, pos2(x + 33.0, cy), Align2::LEFT_CENTER, c.lp, f(12.0), MUTE());
-    let chip = p.layout_no_wrap(c.cli.to_string(), f(10.5), MUTE());
-    let chip_r = Rect::from_min_size(pos2(nr.right() + 7.0, cy - 8.0), vec2(chip.size().x + 12.0, 16.0));
-    out.push(Shape::Rect(RectShape::filled(chip_r, 5, h(6.0))));
-    out.push(Shape::galley(pos2(chip_r.left() + 6.0, cy - chip.size().y / 2.0), chip, MUTE()));
-    if hv.card {
-        let xr = Rect::from_center_size(pos2(r.right() - 18.0, cy), vec2(20.0, 20.0));
-        if hv.del {
-            out.push(Shape::Rect(RectShape::filled(xr, 6, h(8.0))));
-        }
-        let col = if hv.del { BAD() } else { MUTE() };
-        let s = Stroke::new(1.3, col);
-        out.push(Shape::line_segment([xr.center() + vec2(-3.5, -3.5), xr.center() + vec2(3.5, 3.5)], s));
-        out.push(Shape::line_segment([xr.center() + vec2(3.5, -3.5), xr.center() + vec2(-3.5, 3.5)], s));
-    } else {
-        txt(&mut out, p, pos2(r.right() - 12.0, cy), Align2::RIGHT_CENTER, c.t, f(12.0), MUTE());
-    }
-    out.push(Shape::galley(pos2(x + 12.0, g.title_y), g.title.clone(), FG()));
-    let (scol, live): (Color32, Vec<f32>) = match c.col {
-        Col::Working => (C2(), if c.live { gpu_hist.iter().copied().collect::<Vec<f32>>() } else { c.spark.clone() }),
-        Col::Needs => (WAIT(), c.spark.clone()),
-    };
-    spark_shapes(&mut out, g.spark, &live, scol, 0.10);
-    let mc = alpha(FG(), 0.8);
-    if c.machine == "rosie" {
-        icon_cloud(&mut out, pos2(x + 17.5, g.foot_y), mc);
-    } else {
-        icon_server(&mut out, pos2(x + 17.5, g.foot_y), mc);
-    }
-    let mr = txt(&mut out, p, pos2(x + 29.0, g.foot_y), Align2::LEFT_CENTER, c.machine, f(12.0), mc);
-    let dot = txt(&mut out, p, pos2(mr.right() + 8.0, g.foot_y), Align2::LEFT_CENTER, "·", f(12.0), MUTE());
-    let st = txt_clip(p, &c.state, f(12.0), MUTE(), (r.right() - 12.0 - dot.right() - 8.0).max(10.0), 1, None);
-    out.push(Shape::galley(pos2(dot.right() + 8.0, g.foot_y - st.size().y / 2.0), st, MUTE()));
-    if let Some((ly, text, ty, ap, dn)) = &g.gate {
-        out.push(Shape::line_segment([pos2(x + 12.0, *ly), pos2(r.right() - 12.0, *ly)], Stroke::new(1.0, LINE())));
-        out.push(Shape::galley(pos2(x + 12.0, *ty), text.clone(), FG()));
-        if c.approved {
-            out.push(Shape::Rect(RectShape::filled(*ap, 7, OK())));
-            icon_check(&mut out, pos2(ap.left() + 16.0, ap.center().y), BG(), 1.5);
-            txt(&mut out, p, pos2(ap.left() + 27.0, ap.center().y), Align2::LEFT_CENTER, "Approved", fm(12.0), BG());
-        } else {
-            let fill = if hv.approve { Color32::from_rgb(0x9b, 0xb4, 0xc0) } else { WAIT() };
-            out.push(Shape::Rect(RectShape::filled(*ap, 7, fill)));
-            txt(&mut out, p, ap.center(), Align2::CENTER_CENTER, "Approve", fm(12.0), BG());
-        }
-        out.push(Shape::Rect(RectShape::new(*dn, 7, if hv.deny { h(6.0) } else { Color32::TRANSPARENT }, Stroke::new(1.0, LINE()), StrokeKind::Inside)));
-        txt(&mut out, p, dn.center(), Align2::CENTER_CENTER, "Deny", fm(12.0), FG());
-    }
-    out
 }
 
 // ---------- the frame ----------
@@ -1611,316 +1339,75 @@ impl App {
         }
     }
 
-    fn board_view(&mut self, ui: &egui::Ui, p: &Painter, area: Rect, now: f64, live: bool, mix: f32) {
-        let ctx = ui.ctx().clone();
-        let cols = [(Col::Working, "Working", area.left() + 6.0), (Col::Needs, "Needs you", area.left() + 380.0)];
-        let w = 352.0;
-        let mut out = vec![];
-        for (col, name, x) in cols {
-            let hy = 62.0;
-            let nr = txt(&mut out, p, pos2(x + 6.0, hy), Align2::LEFT_CENTER, name, fm(13.0), MUTE());
-            let n = self.cards.iter().filter(|c| c.col == col).count();
-            let cr = txt(&mut out, p, pos2(x + w - 10.0, hy), Align2::RIGHT_CENTER, &n.to_string(), mono(11.5), MUTE());
-            out.push(Shape::line_segment([pos2(nr.right() + 10.0, hy), pos2(cr.left() - 10.0, hy)], Stroke::new(1.0, LINE())));
-        }
-        p.extend(out);
-
-        // layout pass: targets, start FLIP tweens on change
-        let mut placed: Vec<(usize, Rect)> = vec![];
-        for (col, _, x) in cols {
-            let mut y = 82.0;
-            for (i, c) in self.cards.iter().enumerate().filter(|(_, c)| c.col == col) {
-                let g = card_geom(p, c, x, y, w);
-                let target = Rect::from_min_size(pos2(x, y), vec2(w, g.h));
-                placed.push((i, target));
-                y += g.h + 8.0;
-            }
-        }
-        for &(i, target) in &placed {
-            self.card_rects.insert(self.cards[i].id, target);
-        }
-        if let Some(id) = self.pending_open.take() {
-            if let Some(&r) = self.card_rects.get(id) {
-                self.open_session(id, r, now);
-            }
-        }
-        for &(i, target) in &placed {
-            let id = self.cards[i].id;
-            match self.anims.get_mut(id) {
-                None => {
-                    self.anims.insert(id, CardAnim { target, from: target, t0: now, dur: 0.0, kind: AnimKind::Slide });
-                }
-                Some(a) if a.kind == AnimKind::Enter && a.target == Rect::NOTHING => {
-                    a.target = target;
-                    a.from = target;
-                    a.t0 = now;
-                }
-                Some(a) => {
-                    let moved = (a.target.min - target.min).length() > 0.5 || (a.target.height() - target.height()).abs() > 0.5;
-                    if moved {
-                        let (cur, _) = a.current(now);
-                        let is_moved = self.moved_id == Some(id);
-                        *a = CardAnim {
-                            target,
-                            from: cur,
-                            t0: now,
-                            dur: if is_moved { T_EXPAND() * 1.3 } else { T_EXPAND() },
-                            kind: if is_moved { AnimKind::Moved } else { AnimKind::Slide },
-                        };
-                        if is_moved {
-                            self.moved_id = None;
-                        }
-                    }
-                }
-            }
-        }
-
-        // interaction + paint
-        let fly = {
-            let mut f = ctx.layer_painter(LayerId::new(Order::Foreground, Id::new("fly")));
-            f.multiply_opacity(mix);
-            f
-        };
-        let hover_pos = ctx_hover(ui);
-        let screen_h = ctx.content_rect().height();
-        let mut actions: Vec<(u8, &'static str, Rect)> = vec![];
-        let mut bench_targets = (None, None, None, None);
-        for &(i, _) in &placed {
-            let c = &self.cards[i];
-            if self.ghosts.iter().any(|g| g.card.id == c.id) {
-                continue; // the ghost is flying; keep the slot until it's removed
-            }
-            if self.expand.as_ref().is_some_and(|e| e.card.id == c.id && e.hides_card(now)) {
-                continue; // the expander copy is in flight
-            }
-            let a = self.anims[c.id];
-            let (rect, xf) = a.current(now);
-            let animating = a.active(now);
-            let mut hv = CardHover { card: false, del: false, approve: false, deny: false };
-            if live && !animating {
-                // a click on the card (not on its buttons, which sit above it) opens the run
-                let resp = ui.interact(rect, Id::new(("card", c.id)), Sense::click());
-                hv.card = resp.hovered() || hover_pos.is_some_and(|hp| rect.contains(hp));
-                if resp.clicked() {
-                    actions.push((2, c.id, rect));
-                }
-                if c.id == "mem" {
-                    bench_targets.3 = Some(pos2(rect.left() + 120.0, rect.top() + 44.0));
-                }
-                let g = card_geom(p, c, rect.left(), rect.top(), rect.width());
-                let xr = Rect::from_center_size(pos2(rect.right() - 18.0, rect.top() + 20.0), vec2(20.0, 20.0));
-                if hv.card {
-                    let xresp = ui.interact(xr, Id::new(("del", c.id)), Sense::click());
-                    hv.del = xresp.hovered();
-                    if xresp.clicked() {
-                        actions.push((1, c.id, rect));
-                    }
-                }
-                if let Some((_, _, _, ap, dn)) = g.gate {
-                    let ar = ui.interact(ap, Id::new(("ap", c.id)), Sense::click());
-                    hv.approve = ar.hovered();
-                    if ar.clicked() {
-                        actions.push((0, c.id, rect));
-                    }
-                    let dr = ui.interact(dn, Id::new(("dn", c.id)), Sense::click());
-                    hv.deny = dr.hovered();
-                    if c.col == Col::Needs && bench_targets.0.is_none() && !c.approved {
-                        bench_targets.0 = Some(ap.center());
-                    }
-                }
-                if c.col == Col::Needs && c.id != "gh" && bench_targets.1.is_none() && c.gate.is_some() && !c.approved {
-                    bench_targets.1 = Some(rect.center());
-                    bench_targets.2 = Some(xr.center());
-                }
-            }
-            let shapes = card_shapes(p, c, rect, &hv, &self.panes.ms[0].m[0].hist, xf.shadow);
-            let center = rect.center();
-            if animating && a.kind != AnimKind::Slide {
-                let mut fp = fly.clone();
-                fp.multiply_opacity(xf.opacity);
-                emit_xf(&ctx, &fp, shapes, center, &xf);
-            } else {
-                p.extend(shapes);
-            }
-        }
-        // ghosts (deleted cards falling)
-        for g in &self.ghosts {
-            let xf = g.xf(now);
-            let hv = CardHover { card: false, del: false, approve: false, deny: false };
-            let shapes = card_shapes(p, &g.card, g.rect, &hv, &self.panes.ms[0].m[0].hist, 0.0);
-            let mut fp = ctx.layer_painter(LayerId::new(Order::Foreground, Id::new("ghost")));
-            fp.multiply_opacity(xf.opacity * mix);
-            emit_xf(&ctx, &fp, shapes, g.rect.center(), &xf);
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some((sh, _)) = &self.bench {
-            let mut t = sh.targets.lock().unwrap();
-            if bench_targets.0.is_some() {
-                t.approve = bench_targets.0;
-            }
-            if bench_targets.1.is_some() {
-                t.del_card = bench_targets.1;
-                t.del_x = bench_targets.2;
-            }
-            if bench_targets.3.is_some() {
-                t.open_card = bench_targets.3;
-            }
-        }
-        let _ = &bench_targets;
-        for (kind, id, rect) in actions {
-            match kind {
-                0 => self.approve(id, now),
-                1 => self.delete(id, rect, now, screen_h),
-                _ => self.open_session(id, rect, now),
-            }
-        }
-    }
-
-    /// The mockup's `#expander`: pane-coloured box (12 px radius, 1 px line, soft shadow) whose
-    /// rect moves on the spring (`expand`). It holds a copy of the card at the card's width;
-    /// opening, the copy fades out (`fast`); closing, it fades in from 45 %. After the move the
-    /// whole box fades (`fast`).
-    fn paint_expander(&self, ctx: &egui::Context, now: f64) {
-        let Some(e) = &self.expand else { return };
-        let age = now - e.t0;
-        let k = ease(((age / T_EXPAND()) as f32).clamp(0.0, 1.0));
-        let r = Rect::from_min_max(e.from.min + (e.to.min - e.from.min) * k, e.from.max + (e.to.max - e.from.max) * k);
-        let op = if age < T_EXPAND() { 1.0 } else { (1.0 - (age - T_EXPAND()) / T_FAST()) as f32 }.clamp(0.0, 1.0);
-        let clone_op = if e.open { 1.0 - (age / T_FAST()) as f32 } else { ((age - T_EXPAND() * 0.45) / T_FAST()) as f32 }.clamp(0.0, 1.0);
-        let mut p = ctx.layer_painter(LayerId::new(Order::Foreground, Id::new("expander")));
-        p.multiply_opacity(op);
-        p.add(Shadow { offset: [0, 20], blur: 60, spread: 0, color: Color32::from_black_alpha(64) }.as_shape(r, 12));
-        p.add(RectShape::new(r, 12, PANE(), Stroke::new(1.0, LINE()), StrokeKind::Inside));
-        if clone_op > 0.001 {
-            let card_r = if e.open { e.from } else { e.to };
-            let hv = CardHover { card: false, del: false, approve: false, deny: false };
-            let mut q = p.with_clip_rect(r.shrink(1.0));
-            q.multiply_opacity(clone_op);
-            // the copy has no background or border of its own (`#expander .card`)
-            let mut shapes = card_shapes(&q, &e.card, Rect::from_min_size(r.min, card_r.size()), &hv, &self.panes.ms[0].m[0].hist, 0.0);
-            let _ = shapes.remove(0);
-            q.extend(shapes);
-        }
-    }
-
+    /// Notices (NTC-01): bottom-left stack, newest at the bottom; in with cardin (`act`),
+    /// out by fading and moving 4 px down (`fast`).
     fn paint_notices(&mut self, ui: &egui::Ui, now: f64) {
         let ctx = ui.ctx().clone();
         let p = ctx.layer_painter(LayerId::new(Order::Foreground, Id::new("notices")));
         let screen = ctx.content_rect();
         let mut y = screen.bottom() - 16.0;
-        let mut undo_click = false;
-        let mut pane_undo_click = false;
+        let mut clicked: Option<Undo> = None;
+        let (pressed, ipos, hover) = ctx.input(|i| (i.pointer.primary_pressed(), i.pointer.interact_pos(), i.pointer.hover_pos()));
         for n in self.notices.iter().rev() {
             let age = now - n.t0;
-            let a_in = ease((age / 0.2) as f32);
-            let a_out = (((n.ttl - age) / T_FAST()) as f32).clamp(0.0, 1.0);
-            let op = a_in.min(1.0).min(a_out);
-            let g = p.layout_no_wrap(n.text.clone(), f(12.5), FG());
-            let extra = if n.undo || n.pane_undo { 62.0 } else { 0.0 } + if n.check { 20.0 } else { 0.0 };
-            let r = Rect::from_min_size(pos2(16.0, y - 40.0 + 4.0 * (1.0 - a_out)), vec2(g.size().x + 24.0 + extra, 40.0));
+            let a_in = if T_ACT() <= 0.0 { 1.0 } else { ease((age / T_ACT()) as f32) };
+            let a_out = if T_FAST() <= 0.0 { 1.0 } else { (((n.ttl - age) / T_FAST()) as f32).clamp(0.0, 1.0) };
+            let op = (age / T_ACT().max(1e-6)).clamp(0.0, 1.0) as f32;
+            let op = op.min(a_out);
+            let mut job = egui::text::LayoutJob::default();
+            job.append(&n.text, 0.0, egui::TextFormat { font_id: f(12.5), color: FG(), ..Default::default() });
+            if let Some(api) = &n.api {
+                job.append(" · ", 0.0, egui::TextFormat { font_id: f(12.5), color: FG(), ..Default::default() });
+                job.append(api, 0.0, egui::TextFormat { font_id: mono(12.0), color: alpha(FG(), 0.7), ..Default::default() });
+            }
+            let g = p.layout_job(job);
+            let btn = match n.undo {
+                Undo::None => None,
+                Undo::Delete => Some(("Undo".to_string(), None)),
+                Undo::Pane => Some(("Undo".to_string(), Some(crate::keys::show("⇧⌘T")))),
+                Undo::Settled => Some(("Undo".to_string(), Some(crate::keys::show("⌘Z")))),
+            };
+            let bw = btn.as_ref().map_or(0.0, |(_, k)| 20.0 + 30.0 + k.as_ref().map_or(0.0, |k| k.chars().count() as f32 * 6.6 + 6.0));
+            let iw = if n.icon.is_some() { 22.0 } else { 0.0 };
+            let hgt = (g.size().y + 14.0).max(if btn.is_some() { 40.0 } else { 0.0 });
+            let w = 12.0 + iw + g.size().x + if btn.is_some() { 10.0 + bw } else { 0.0 } + 8.0;
+            let dy = 6.0 * (1.0 - a_in) + 4.0 * (1.0 - a_out);
+            let r = Rect::from_min_size(pos2(16.0, y - hgt + dy), vec2(w, hgt));
             let mut pp = p.clone();
             pp.multiply_opacity(op);
             pp.add(Shadow { offset: [0, 10], blur: 30, spread: 0, color: Color32::from_black_alpha(64) }.as_shape(r, 12));
             pp.add(RectShape::new(r, 12, SIDE(), Stroke::new(1.0, LINE()), StrokeKind::Inside));
             let mut tx = r.left() + 12.0;
-            if n.check {
+            if let Some(ic) = n.icon {
                 let mut o = vec![];
-                icon_check(&mut o, pos2(tx + 6.0, r.center().y), OK(), 1.4);
+                let col = n.icon_col.unwrap_or(if ic == "check" { OK() } else { FG() });
+                crate::icons::icon(&mut o, ic, pos2(tx + 7.0, r.center().y), 14.0, col);
                 pp.extend(o);
-                tx += 20.0;
+                tx += iw;
             }
             pp.galley(pos2(tx, r.center().y - g.size().y / 2.0), g.clone(), FG());
-            if n.undo || n.pane_undo {
-                let br = Rect::from_min_size(pos2(r.right() - 62.0, r.center().y - 13.0), vec2(54.0, 26.0));
-                pp.add(RectShape::new(br, 7, Color32::TRANSPARENT, Stroke::new(1.0, LINE()), StrokeKind::Inside));
-                pp.text(br.center(), Align2::CENTER_CENTER, "Undo", fm(12.0), FG());
-                let clicked = ctx.input(|i| i.pointer.primary_clicked() && i.pointer.interact_pos().is_some_and(|q| br.contains(q)));
-                if clicked {
-                    if n.pane_undo {
-                        pane_undo_click = true;
-                    } else {
-                        undo_click = true;
-                    }
+            if let Some((label, k)) = btn {
+                let br = Rect::from_min_size(pos2(r.right() - 8.0 - bw, r.center().y - 13.0), vec2(bw, 26.0));
+                let hv = hover.is_some_and(|q| br.contains(q));
+                pp.add(RectShape::new(br, 7, if hv { h(8.0) } else { Color32::TRANSPARENT }, Stroke::new(1.0, LINE()), StrokeKind::Inside));
+                let lr = pp.text(pos2(br.left() + 10.0, br.center().y), Align2::LEFT_CENTER, label, fm(12.0), FG());
+                if let Some(k) = k {
+                    pp.text(pos2(lr.right() + 6.0, br.center().y), Align2::LEFT_CENTER, k, mono(11.0), alpha(FG(), 0.65));
+                }
+                if pressed && ipos.is_some_and(|q| br.contains(q)) {
+                    clicked = Some(n.undo);
                 }
             }
-            y -= 48.0;
+            y -= hgt + 8.0;
         }
-        if undo_click {
-            self.do_undo(now);
-        }
-        if pane_undo_click {
-            self.panes.undo_close(now);
-            self.notices.retain(|n| !n.pane_undo);
-        }
-    }
-
-    fn palette(&mut self, ui: &egui::Ui, now: f64) {
-        if !self.pal_open {
-            return;
-        }
-        let ctx = ui.ctx().clone();
-        let screen = ctx.content_rect();
-        let age = now - self.pal_t0;
-        let k = ((age / T_PAL()) as f32).clamp(0.0, 1.0);
-        let rise = 4.0 * (1.0 - ease(k));
-        let mut p = ctx.layer_painter(LayerId::new(Order::Tooltip, Id::new("palette")));
-        p.multiply_opacity(k);
-        let list = self.pal_list();
-        let row_h = 49.0;
-        let rows = list.len().min(8) as f32;
-        let w = 600.0f32.min(screen.width() - 32.0);
-        let hgt = 48.0 + 12.0 + rows.max(1.0) * row_h + 33.0;
-        let r = Rect::from_min_size(pos2(screen.center().x - w / 2.0, 126.0 + rise), vec2(w, hgt));
-        p.add(Shadow { offset: [0, 20], blur: 60, spread: 0, color: Color32::from_black_alpha(90) }.as_shape(r, 14));
-        p.add(RectShape::new(r, 14, alpha(SIDE(), 0.96), Stroke::new(1.0, LINE()), StrokeKind::Inside));
-        let iy = r.top() + 24.0;
-        if self.pal_q.is_empty() {
-            p.text(pos2(r.left() + 14.0, iy), Align2::LEFT_CENTER, "Search actions, ~agents, @machines, settings", f(15.0), MUTE());
-        } else {
-            let tr = p.text(pos2(r.left() + 14.0, iy), Align2::LEFT_CENTER, &self.pal_q, f(15.0), FG());
-            if (now * 2.0) as i64 % 2 == 0 {
-                p.rect_filled(Rect::from_min_size(pos2(tr.right() + 1.0, iy - 9.0), vec2(1.5, 18.0)), 0, FOCUS());
+        match clicked {
+            Some(Undo::Delete) => self.undo_delete(now),
+            Some(Undo::Settled) => self.undo_settled(now),
+            Some(Undo::Pane) => {
+                self.panes.undo_close(now);
+                self.notices.retain(|n| n.undo != Undo::Pane);
             }
-        }
-        p.line_segment([pos2(r.left(), r.top() + 48.0), pos2(r.right(), r.top() + 48.0)], Stroke::new(1.0, LINE()));
-        let mut click: Option<usize> = None;
-        let (clicked, ipos) = ctx.input(|i| (i.pointer.primary_clicked(), i.pointer.interact_pos()));
-        let hover = ctx_hover(ui);
-        for (i, (title, id, sc, _)) in list.iter().take(8).enumerate() {
-            let rr = Rect::from_min_size(pos2(r.left() + 6.0, r.top() + 54.0 + i as f32 * row_h), vec2(w - 12.0, row_h - 1.0));
-            if hover.is_some_and(|q| rr.contains(q)) && ctx.input(|i| i.pointer.delta().length() > 0.0) {
-                self.pal_sel = i;
-            }
-            if i == self.pal_sel {
-                p.rect_filled(rr, 8, h(8.0));
-            }
-            if clicked && ipos.is_some_and(|q| rr.contains(q)) {
-                click = Some(i);
-            }
-            let ic = pos2(rr.left() + 18.0, rr.center().y);
-            p.circle_stroke(ic, 5.0, Stroke::new(1.1, MUTE()));
-            p.text(pos2(rr.left() + 36.0, rr.top() + 15.0), Align2::LEFT_CENTER, title, f(13.0), FG());
-            let sub = if matches!(list[i].3, Cmd::Open(_)) { format!("agent · {id}") } else { id.to_string() };
-            p.text(pos2(rr.left() + 36.0, rr.top() + 33.0), Align2::LEFT_CENTER, sub, mono(11.0), MUTE());
-            if !sc.is_empty() {
-                p.text(pos2(rr.right() - 10.0, rr.center().y), Align2::RIGHT_CENTER, sc, mono(11.0), MUTE());
-            }
-        }
-        if list.is_empty() {
-            p.text(pos2(r.left() + 20.0, r.top() + 54.0 + row_h / 2.0), Align2::LEFT_CENTER, "No matching actions", f(13.0), MUTE());
-        }
-        let fy = r.bottom() - 16.0;
-        p.line_segment([pos2(r.left(), r.bottom() - 33.0), pos2(r.right(), r.bottom() - 33.0)], Stroke::new(1.0, LINE()));
-        p.text(pos2(r.left() + 14.0, fy), Align2::LEFT_CENTER, "↑↓ move   ↵ run   esc close", f(11.5), MUTE());
-        if let Some(res) = &self.pan_result {
-            p.text(pos2(r.right() - 14.0, fy), Align2::RIGHT_CENTER, res, mono(10.0), MUTE());
-        }
-        if let Some(i) = click {
-            let c = list[i].3;
-            self.pal_open = false;
-            self.run_cmd(c, &ctx, now);
-        } else if clicked && ipos.is_some_and(|q| !r.contains(q)) && age > 0.05 {
-            self.pal_open = false;
+            _ => {}
         }
     }
 

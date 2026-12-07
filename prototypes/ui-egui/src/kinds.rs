@@ -609,9 +609,9 @@ pub fn state(out: &mut Vec<Shape>, p: &Painter, body: Rect, s: &Series, ask: boo
     job.append(".", 0.0, hl(FG()));
     job.wrap.max_width = text_w.min(46.0 * 9.6); // max-width 46ch
     let g = p.layout_job(job);
-    let left = chart::LEN[2] < chart::N;
-    let pct = (chart::LEN[2] as f32 / chart::N as f32 * 100.0).round();
-    let mins = ((chart::N - chart::LEN[2]) as f32 / chart::N as f32 * 200.0 * 0.7).round();
+    let left = chart::len(2) < chart::N;
+    let pct = (chart::len(2) as f32 / chart::N as f32 * 100.0).round();
+    let mins = ((chart::N - chart::len(2)) as f32 / chart::N as f32 * 200.0 * 0.7).round();
     let sub_s = if left { format!("carry4x is {pct}% done, about {mins} min left.") } else { "All arms finished. The verdict is ready to review.".into() };
     let sub = txt_clip(p, &sub_s, f(13.0), MUTE(), text_w, 2, None);
     let th = g.size().y + 5.0 + sub.size().y;

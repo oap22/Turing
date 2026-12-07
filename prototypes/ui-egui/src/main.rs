@@ -14,6 +14,8 @@ mod themes_raw;
 mod icons_raw;
 mod settings;
 mod icons;
+mod tip;
+mod keys;
 #[cfg(feature = "shots")]
 mod shots;
 
