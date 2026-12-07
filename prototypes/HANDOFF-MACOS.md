@@ -26,7 +26,7 @@ UI in an HTML mockup. **Doing everything in the mockup matters most to him.**
   | Stack | State on 8 Dec |
   |---|---|
   | wgpu | Finished. Checklist 233 Done, 31 Partial, 1 Can't; PANES 25 Done, 5 Partial |
-  | egui | Still being built on Cthulhu |
+  | egui | Finished. Checklist 240 Done, 23 Partial, 2 Can't (of 270 IDs; it added 5 LIVE items); PANES 32 Done, 4 Partial |
   | GPUI | Still being built on Cthulhu |
 
   Each writes `CHECKLIST-STATUS.md` and a `RESULTS.md` v3 section, with screenshots in
