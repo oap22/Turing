@@ -19,7 +19,7 @@ if (-not $SummarizeOnly) { foreach ($a in $apps) {
     Write-Host "== $($a.name) run $i of $runs"
     $p = Start-Process -FilePath $a.exe -ArgumentList (@("--bench", "`"$json`"") + $a.args) `
          -WorkingDirectory (Split-Path $a.exe) -PassThru
-    if (-not $p.WaitForExit(120000)) { Write-Host "   timed out, stopping it"; $p.Kill() }
+    if (-not $p.WaitForExit(240000)) { Write-Host "   timed out, stopping it"; $p.Kill() }
     $size = (Get-Item $a.exe).Length / 1MB
     if (Test-Path $json) { Write-Host "   ok" } else { Write-Host "   no JSON written" }
   }
@@ -40,11 +40,15 @@ foreach ($a in $apps) {
     "interval p99" = (Med ($ds | % { $_.interval_ms.pan_p99 }))
     "in->frame p50"= (Med ($ds | % { $_.input_to_frame_ms.p50 }))
     "in->frame p99"= (Med ($ds | % { $_.input_to_frame_ms.p99 }))
+    "anim p50"     = (Med ($ds | % { $_.anim.frame_ms_p50 }))
+    "anim p99"     = (Med ($ds | % { $_.anim.frame_ms_p99 }))
+    "anim dropped" = (Med ($ds | % { $_.anim.dropped }))
+    "key->motion"  = (Med ($ds | % { $_.anim.input_to_first_motion_ms_p50 }))
     "idle MB"      = (Med ($ds | % { $_.idle_rss_mb }))
     "exe MB"       = $exeMB
   }
 }
-$table = $rows | Format-Table -AutoSize | Out-String -Width 200
+$table = $rows | Format-Table -AutoSize | Out-String -Width 260
 Write-Host $table
 $table | Set-Content (Join-Path $out "table.txt")
 Write-Host "Median of $runs runs each. Results in $out"

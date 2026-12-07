@@ -9,6 +9,53 @@ windows to about 4–9 frames a second, and the WSLg compositor crashed every ~1
 prototype was measured in a real window on a live display.** The numbers below are what could
 be measured. They are useful for CPU cost, memory and size, but not for feel. Step 1 fixes that.
 
+## v2 (8 Dec, afternoon): the full Panes view in all three
+
+Owen said v1 was not enough of the app to choose from. All three stacks now build the mockup's
+whole Panes view with its animations (`SPEC-v2.md`):
+- three machine sections;
+- the Health, Runs, Chart, btop and Terminal panes;
+- the mockup-style chart (seed bands, crosshair, Δ), which follows the Runs selection;
+- split, close (with undo), zoom, focus moves, Health ⇄ btop, machine bar, view switch,
+  staggered entry and divider drag, all with the mockup's spring timings.
+
+Same start points as below: the Windows `.cmd` files, `open-all.cmd`, and the web links.
+
+**Keys** (they differ a little between stacks):
+
+| | GPUI | wgpu | egui |
+|---|---|---|---|
+| Split right / down | Ctrl+D / Ctrl+Shift+D | same | same |
+| Close / undo close | Ctrl+W / Ctrl+Shift+T | same | same |
+| Zoom (Esc unzooms) | Ctrl+Shift+Enter | same | same |
+| Move focus | Ctrl+arrows | same | same |
+| Machine bar | Ctrl+1..4 | Alt+1..4 | Alt+1..4 |
+| Panes / Agents | Alt+1 / Alt+2 | Ctrl+1 / Ctrl+2 | Ctrl+1 / Ctrl+2 |
+
+In a browser, Ctrl+W, Ctrl+D and Ctrl+Shift+T go to the browser, so use the pane's hover
+buttons there. **Things to try:**
+1. Click a carry4x row in Runs, then split Runs right: the chart compares carry4x with control.
+2. Split, close, then undo quickly, several times in a row. Do the animations stay smooth?
+3. Zoom a pane and unzoom it. Use the Health pane's btop button.
+4. Click machines in the left bar, then All.
+
+**Animation numbers** below are offscreen or CPU-rendered, and each stack measured them in
+its own way. They show cost, not feel. `bench-all.cmd` now adds animation columns
+(`anim p50/p99`, `anim dropped`, `key->motion`) from real windows.
+
+| | GPUI | Custom wgpu | egui |
+|---|---|---|---|
+| Anim frame p50 / p99 (CPU) | 3.7 / 13.4 ms | 15.2 / 66.9 ms (llvmpipe renders on the CPU) | 1.3 / 3.6 ms |
+| Dropped frames | 4 of 480 | 82 of 289 | 1 of 432 |
+| Key to first motion p50 | 6.1 ms | 34.1 ms | 26.8 ms |
+| Lines of Rust now (added in v2) | 5,391 (+2,585) | 6,569 (+2,072, of which `tree.rs`, a hand-made layout engine, is 574) | 5,011 (+2,627) |
+| Hardest part (agents' own words, see each `RESULTS.md` v2) | No layout animation and no way to ask where an element is, so zoom, focusDir and dividers read last frame's sizes; no transforms or blur | Writing flex/split layout and tweens by hand; text can't be scaled or blurred, so panes are drawn into textures and blurred in a shader | No layout engine: split tree and sizing by hand; almost all animation state is custom tween code |
+| Faked or missing | Close scale faked with margins; no blur; the Chart pane isn't in the starting layout (split Runs to get it) | btop uses block characters; one section at phone width | No blur; hand-drawn icons; no tooltips |
+
+Screenshots: `ui-*/results/v2/` (`panes`, `zoomed`, `split-mid`, `machine-focus`, `btop`, `chart-hover`).
+All three are close to the mockup; GPUI's sparklines and btop graph look the most alive.
+None of them has been used in a real window yet.
+
 ## 1. Run the fair benchmark (2 minutes, hands off)
 
 On the Windows desktop, double-click **`C:\Users\oap17\TuringPrototypes\bench-all.cmd`**.
