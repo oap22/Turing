@@ -47,6 +47,13 @@ impl App {
         }
         true
     }
+    /// Headless screenshot hook: `--shot settings-…` names. phase 0 at t=0, phase 1 at t=0.5;
+    /// the frame is captured at t=1.2.
+    pub fn settings_shot(&mut self, view: &str, phase: u8) {
+        if view.starts_with("settings") && phase == 0 {
+            self.open_settings();
+        }
+    }
     pub fn settings_wheel(&mut self, _p: [f32; 2], _dy: f32) -> bool {
         self.settings.open
     }

@@ -40,6 +40,13 @@ impl App {
     }
     /// Draw on layer 4.
     pub fn draw_onb(&mut self, _p: &mut Painter) {}
+    /// Headless screenshot hook: `--shot onb-…` names. phase 0 at t=0, phase 1 at t=0.5;
+    /// the frame is captured at t=1.2.
+    pub fn onb_shot(&mut self, view: &str, phase: u8) {
+        if view.starts_with("onb") && phase == 0 {
+            self.start_onb();
+        }
+    }
     pub fn onb_down(&mut self, _h: Option<Hit>, _pos: [f32; 2]) -> bool {
         self.onb.shown
     }

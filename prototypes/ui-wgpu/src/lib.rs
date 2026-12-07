@@ -542,8 +542,14 @@ pub fn headless_shot(opts: &Opts) {
                 _ => {}
             }
         }
+        if t == 0.0 {
+            app.settings_shot(view, 0);
+            app.onb_shot(view, 0);
+        }
         app.update(t);
         if (t - 0.5).abs() < 1e-6 {
+            app.settings_shot(view, 1);
+            app.onb_shot(view, 1);
             match view {
                 "palette" => {
                     for c in "res".chars() {
