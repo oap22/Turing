@@ -244,8 +244,8 @@ Regenerate them with `tools/shots-v2.sh`.
 1. **Scale 0.97 on close is faked.** GPUI divs have no transform. I shrink the pane with margins computed from
    its slot size (1.5 % each side) while it fades. It looks close, but text does not scale; it re-lays out.
 2. **No blur in the stagger.** GPUI has no blur filter on elements. The stagger has offset + fade only.
-3. **btop graphs use 1/8 block characters (▁..█), not braille.** JetBrains Mono has no braille glyphs and GPUI
-   falls back badly. The look is close but coarser.
+3. **btop graphs use 1/8 block characters (▁..█), not braille.** JetBrains Mono has no braille glyphs, and I did not
+   test GPUI's font fallback for them. The look is close but coarser.
 4. **Key conflict in the spec:** Ctrl+1/2 for views and Ctrl+1..4 for the machine bar. I followed the mockup:
    Ctrl+1..4 = machines, views = Alt+1 / Alt+2 off Mac (⌘1/⌘2 on Mac).
 5. **Velocity is not carried over** when an animation is interrupted. Position is continuous; speed restarts.
