@@ -1000,6 +1000,7 @@ impl Shell {
             (Kind::Health, Sz::S) => self.render_health_s(p.machine, h),
             (Kind::Health, Sz::L) => self.render_health_l(p.machine, h),
             (Kind::Health, _) => self.render_health(p.machine, w).into_any_element(),
+            (Kind::Runs, _) if self.is_live() => self.render_runs_live(id, p.machine, cx),
             (Kind::Runs, Sz::M) => self.render_runs(id, p.machine, cx),
             (Kind::Runs, _) if self.runs[p.machine].is_empty() => self.render_runs(id, p.machine, cx),
             (Kind::Runs, _) => self.render_runs_sz(id, p.machine, sz, cx),

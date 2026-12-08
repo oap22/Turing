@@ -169,6 +169,11 @@ pub struct Shell {
     pub chart_seeds: bool,
     /// The real app keeps the pane layout in settings (ADR 0013 decision 1); shots and benches don't.
     pub keep_layout: bool,
+    /// The live connection to turingd on cthulhu (real app only; benches and shots use demo data).
+    #[cfg(not(target_family = "wasm"))]
+    pub live: Option<gpui::Entity<crate::live::client::Live>>,
+    /// The run picked in each Runs pane, by real ID (audit must-fix: one selection per Runs pane).
+    pub run_pick: HashMap<PaneId, crate::live::model::RunId>,
 }
 
 impl Shell {
@@ -336,6 +341,9 @@ impl Shell {
             state_pop: None,
             chart_seeds: false,
             keep_layout: false,
+            #[cfg(not(target_family = "wasm"))]
+            live: None,
+            run_pick: HashMap::new(),
         };
         data::set_mnames(&s.machines);
         s.apply_all(false, window);
@@ -454,6 +462,12 @@ impl Shell {
     /// The real app's start: no panes, then the ones open when it was last closed (ADR 0013).
     pub fn start_saved(&mut self, cx: &mut Context<Self>) {
         self.keep_layout = true;
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let live = crate::live::client::Live::start(cx);
+            cx.observe(&live, |_, _, cx| cx.notify()).detach();
+            self.live = Some(live);
+        }
         self.panes = Panes::empty();
         if let Some(l) = self.settings.layout() {
             self.panes.restore(&l);

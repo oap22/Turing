@@ -153,6 +153,115 @@ impl Shell {
     }
 
     /// The mockup's `drawRuns`. Clicking a cthulhu row selects that arm and seed; the Chart follows.
+    /// Real data from turingd, or demo data (benches, shots)?
+    pub(crate) fn is_live(&self) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        return self.live.is_some();
+        #[cfg(target_family = "wasm")]
+        return false;
+    }
+
+    /// The Runs pane on turingd's data (ADR 0013): grouped by batch; a status dot, the name,
+    /// the eval score, and a progress bar only while running. Hover shows step, ETA and fps.
+    pub(crate) fn render_runs_live(&self, id: PaneId, machine: usize, cx: &mut Context<Self>) -> AnyElement {
+        use crate::live::view::{RunState, runs_groups};
+        let note = |t: String| div().absolute().size_full().flex().items_center().justify_center().text_color(c(MUTE)).child(t).into_any_element();
+        let name = data::mname(machine);
+        #[cfg(target_family = "wasm")]
+        return note(format!("No Turing server on {name}"));
+        #[cfg(not(target_family = "wasm"))]
+        {
+            use crate::live::client::Status;
+            let Some(live) = self.live.as_ref() else { return note(format!("No Turing server on {name}")) };
+            if Some(machine) != data::machine_index("cthulhu") {
+                return note(format!("No Turing server on {name}"));
+            }
+            let (groups, status) = {
+                let l = live.read(cx);
+                (runs_groups(&l.model), l.status.clone())
+            };
+            if groups.is_empty() {
+                return note(match status {
+                    Status::Connecting => format!("Connecting to {name}…"),
+                    Status::Offline(why) => format!("{name} is not reachable · {why}"),
+                    Status::Live => format!("No runs on {name}"),
+                });
+            }
+            let pick = self.run_pick.get(&id).cloned();
+            let mut list = div()
+                .id(SharedString::from(format!("liveruns-{id}")))
+                .absolute()
+                .size_full()
+                .overflow_y_scroll()
+                .px(px(6.))
+                .pt(px(2.))
+                .pb(px(8.))
+                .flex()
+                .flex_col();
+            if let Status::Offline(why) = &status {
+                list = list.child(div().px(px(8.)).py(px(4.)).text_size(px(11.5)).text_color(c(WAIT)).child(format!("Reconnecting · {why}")));
+            }
+            for (gi, g) in groups.into_iter().enumerate() {
+                list = list.child(
+                    div()
+                        .flex_none()
+                        .px(px(8.))
+                        .pt(px(if gi == 0 { 4. } else { 12. }))
+                        .pb(px(4.))
+                        .text_size(px(11.))
+                        .text_color(c(MUTE))
+                        .child(g.title.to_uppercase()),
+                );
+                for r in g.rows {
+                    let col = match r.state {
+                        RunState::Running => RUN,
+                        RunState::Done => OK,
+                        RunState::Warn | RunState::Queued => WAIT,
+                        RunState::Failed => BAD,
+                        RunState::Other => MUTE,
+                    };
+                    let is_sel = pick.as_ref() == Some(&r.id);
+                    let rid = r.id.clone();
+                    let row = div()
+                        .id(SharedString::from(format!("lr-{id}-{}", r.id.0)))
+                        .flex_none()
+                        .h(px(28.))
+                        .px(px(8.))
+                        .rounded(px(7.))
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .hover(|s| s.bg(ca(FG, 0.06)))
+                        .when(is_sel, |d| d.bg(ca(FG, 0.11)))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |s, _, _, cx| {
+                                s.input();
+                                s.run_pick.insert(id, rid.clone());
+                                cx.notify();
+                            }),
+                        )
+                        .child(div().w(px(14.)).flex().justify_center().child(div().size(px(7.)).rounded(px(4.)).bg(c(col))))
+                        .child(div().flex_1().min_w(px(0.)).whitespace_nowrap().overflow_hidden().text_ellipsis().child(r.name.clone()))
+                        .when_some(r.progress, |d, p| d.child(div().w(px(64.)).h(px(3.)).rounded(px(2.)).bg(ca(FG, 0.08)).child(div().h_full().w(relative(p)).bg(c(RUN)))))
+                        .child(
+                            div()
+                                .w(px(56.))
+                                .flex()
+                                .justify_end()
+                                .font_family(MONO)
+                                .text_size(px(12.))
+                                .text_color(c(MUTE))
+                                .child(r.score.map(|v| format!("{v:.2}")).unwrap_or_else(|| "—".into())),
+                        );
+                    let key = format!("lr-{id}-{}", r.id.0);
+                    list = list.child(self.tipped(row, &key, r.detail, None, cx));
+                }
+            }
+            list.into_any_element()
+        }
+    }
+
     pub(crate) fn render_runs(&self, id: PaneId, machine: usize, cx: &mut Context<Self>) -> AnyElement {
         let rows = &self.runs[machine];
         if rows.is_empty() {

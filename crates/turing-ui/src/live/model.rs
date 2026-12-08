@@ -40,7 +40,8 @@ pub struct Batch {
 }
 
 /// One run (RunSummary). `state` is turingd's run state (SPEC.md §7), e.g.
-/// `running`, `queued`, `done-clean`, `done-warn`, `failed`, `resumed-set-aside`.
+/// `training`, `starting`, `retrying`, `scoring:<stage>`, `queued`, `done-clean`, `done-warn`,
+/// `failed`, `interrupted`, `refused`, `unknown`, `resumed-set-aside`.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct Run {
@@ -272,7 +273,7 @@ mod tests {
     #[test]
     fn run_and_batch_messages_replace_the_summary_or_add_a_new_one() {
         let mut m = Model::from_snapshot(SNAPSHOT).unwrap();
-        let new_run = r#"{"t":"run","seq":132249,"id":"gh395_mem_practice~bundle_s20","batch_id":"gh395_mem_practice","name":"bundle_s20","variant":"bundle","seed":20,"state":"running","step":1000,"total_steps":410000}"#;
+        let new_run = r#"{"t":"run","seq":132249,"id":"gh395_mem_practice~bundle_s20","batch_id":"gh395_mem_practice","name":"bundle_s20","variant":"bundle","seed":20,"state":"training","step":1000,"total_steps":410000}"#;
         assert_eq!(m.apply(new_run), Applied::Changed);
         assert_eq!(m.runs.len(), 15);
         assert_eq!(m.run(&RunId("gh395_mem_practice~bundle_s20".into())).unwrap().step, Some(1000));
