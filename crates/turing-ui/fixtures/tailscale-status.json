@@ -1,0 +1,401 @@
+{
+  "Version": "1.106.4-t88274021a-g0d21e28df",
+  "TUN": true,
+  "BackendState": "Running",
+  "HaveNodeKey": true,
+  "AuthURL": "",
+  "TailscaleIPs": [
+    "100.64.0.1",
+    "fd7a:115c:a1e0::1"
+  ],
+  "Self": {
+    "ID": "nFakeNode01CNTRL",
+    "NodeID": 9001,
+    "PublicKey": "nodekey:0000000000000000000000000000000000000000000000000000000000000001",
+    "HostName": "nyarlathotep",
+    "DNSName": "nyarlathotep.tail0example.ts.net.",
+    "OS": "macOS",
+    "UserID": 1000001,
+    "TailscaleIPs": [
+      "100.64.0.1",
+      "fd7a:115c:a1e0::1"
+    ],
+    "AllowedIPs": [
+      "100.64.0.1/32",
+      "fd7a:115c:a1e0::1/128"
+    ],
+    "Addrs": [
+      "192.0.2.1:41641"
+    ],
+    "CurAddr": "",
+    "Relay": "xyz",
+    "PeerRelay": "",
+    "RxBytes": 0,
+    "TxBytes": 0,
+    "Created": "2026-01-01T00:00:00Z",
+    "LastWrite": "0001-01-01T00:00:00Z",
+    "LastSeen": "0001-01-01T00:00:00Z",
+    "LastHandshake": "0001-01-01T00:00:00Z",
+    "Online": true,
+    "ExitNode": false,
+    "ExitNodeOption": false,
+    "Active": false,
+    "PeerAPIURL": [
+      "http://100.64.0.1:40000",
+      "http://[fd7a:115c:a1e0::1]:40001"
+    ],
+    "TaildropTarget": 0,
+    "NoFileSharingReason": "",
+    "Capabilities": [
+      "HTTPS://TAILSCALE.COM/s/DEPRECATED-NODE-CAPS#see-https://github.com/tailscale/tailscale/issues/11508",
+      "default-auto-update",
+      "https",
+      "https://tailscale.com/cap/file-sharing",
+      "https://tailscale.com/cap/is-admin",
+      "https://tailscale.com/cap/is-owner",
+      "https://tailscale.com/cap/ssh",
+      "https://tailscale.com/cap/tailnet-lock",
+      "probe-udp-lifetime",
+      "ssh-behavior-v1",
+      "ssh-env-vars",
+      "store-appc-routes",
+      "tailnet-display-name"
+    ],
+    "CapMap": {
+      "default-auto-update": [
+        true
+      ],
+      "https": null,
+      "https://tailscale.com/cap/file-sharing": null,
+      "https://tailscale.com/cap/is-admin": null,
+      "https://tailscale.com/cap/is-owner": null,
+      "https://tailscale.com/cap/ssh": null,
+      "https://tailscale.com/cap/tailnet-lock": null,
+      "probe-udp-lifetime": null,
+      "ssh-behavior-v1": null,
+      "ssh-env-vars": null,
+      "store-appc-routes": null,
+      "tailnet-display-name": [
+        "someone@example.com"
+      ]
+    },
+    "InNetworkMap": true,
+    "InMagicSock": false,
+    "InEngine": false,
+    "KeyExpiry": "2026-01-01T00:00:00Z"
+  },
+  "Health": [],
+  "MagicDNSSuffix": "tail0example.ts.net",
+  "CurrentTailnet": {
+    "Name": "someone@example.com",
+    "StableID": "TFakeTailnetCNTRL",
+    "MagicDNSSuffix": "tail0example.ts.net",
+    "MagicDNSEnabled": true
+  },
+  "CertDomains": [
+    "nyarlathotep.tail0example.ts.net"
+  ],
+  "ExtraRecords": null,
+  "Peer": {
+    "nodekey:0000000000000000000000000000000000000000000000000000000000000002": {
+      "ID": "nFakeNode02CNTRL",
+      "NodeID": 9002,
+      "PublicKey": "nodekey:0000000000000000000000000000000000000000000000000000000000000002",
+      "HostName": "jetson-3",
+      "DNSName": "jetson-3.tail0example.ts.net.",
+      "OS": "linux",
+      "UserID": 1000001,
+      "TailscaleIPs": [
+        "100.64.0.2",
+        "fd7a:115c:a1e0::2"
+      ],
+      "AllowedIPs": [
+        "100.64.0.2/32",
+        "fd7a:115c:a1e0::2/128"
+      ],
+      "Addrs": null,
+      "CurAddr": "",
+      "Relay": "",
+      "PeerRelay": "",
+      "RxBytes": 0,
+      "TxBytes": 0,
+      "Created": "2026-01-01T00:00:00Z",
+      "LastWrite": "0001-01-01T00:00:00Z",
+      "LastSeen": "2026-01-01T00:00:00Z",
+      "LastHandshake": "0001-01-01T00:00:00Z",
+      "Online": false,
+      "ExitNode": false,
+      "ExitNodeOption": false,
+      "Active": false,
+      "PeerAPIURL": [
+        "http://100.64.0.2:40000",
+        "http://[fd7a:115c:a1e0::2]:40001"
+      ],
+      "TaildropTarget": 5,
+      "NoFileSharingReason": "",
+      "InNetworkMap": true,
+      "InMagicSock": true,
+      "InEngine": false,
+      "Expired": true,
+      "KeyExpiry": "2026-01-01T00:00:00Z"
+    },
+    "nodekey:0000000000000000000000000000000000000000000000000000000000000003": {
+      "ID": "nFakeNode03CNTRL",
+      "NodeID": 9003,
+      "PublicKey": "nodekey:0000000000000000000000000000000000000000000000000000000000000003",
+      "HostName": "jetson-2",
+      "DNSName": "jetson-2.tail0example.ts.net.",
+      "OS": "linux",
+      "UserID": 1000001,
+      "TailscaleIPs": [
+        "100.64.0.3",
+        "fd7a:115c:a1e0::3"
+      ],
+      "AllowedIPs": [
+        "100.64.0.3/32",
+        "fd7a:115c:a1e0::3/128"
+      ],
+      "Addrs": null,
+      "CurAddr": "",
+      "Relay": "",
+      "PeerRelay": "",
+      "RxBytes": 0,
+      "TxBytes": 0,
+      "Created": "2026-01-01T00:00:00Z",
+      "LastWrite": "0001-01-01T00:00:00Z",
+      "LastSeen": "2026-01-01T00:00:00Z",
+      "LastHandshake": "0001-01-01T00:00:00Z",
+      "Online": false,
+      "ExitNode": false,
+      "ExitNodeOption": false,
+      "Active": false,
+      "PeerAPIURL": [
+        "http://100.64.0.3:40000",
+        "http://[fd7a:115c:a1e0::3]:40001"
+      ],
+      "TaildropTarget": 5,
+      "NoFileSharingReason": "",
+      "InNetworkMap": true,
+      "InMagicSock": true,
+      "InEngine": false,
+      "Expired": true,
+      "KeyExpiry": "2026-01-01T00:00:00Z"
+    },
+    "nodekey:0000000000000000000000000000000000000000000000000000000000000004": {
+      "ID": "nFakeNode04CNTRL",
+      "NodeID": 9004,
+      "PublicKey": "nodekey:0000000000000000000000000000000000000000000000000000000000000004",
+      "HostName": "cthulhu-wsl",
+      "DNSName": "cthulhu-wsl.tail0example.ts.net.",
+      "OS": "linux",
+      "UserID": 1000001,
+      "TailscaleIPs": [
+        "100.64.0.4",
+        "fd7a:115c:a1e0::4"
+      ],
+      "AllowedIPs": [
+        "100.64.0.4/32",
+        "fd7a:115c:a1e0::4/128"
+      ],
+      "Addrs": null,
+      "CurAddr": "",
+      "Relay": "xyz",
+      "PeerRelay": "",
+      "RxBytes": 4394017744,
+      "TxBytes": 401105096,
+      "Created": "2026-01-01T00:00:00Z",
+      "LastWrite": "2026-12-07T08:26:58.085794625-06:00",
+      "LastSeen": "0001-01-01T00:00:00Z",
+      "LastHandshake": "2026-12-08T13:52:18.994952-06:00",
+      "Online": true,
+      "ExitNode": false,
+      "ExitNodeOption": false,
+      "Protocol": "wg-v1",
+      "Active": true,
+      "PeerAPIURL": [
+        "http://100.64.0.4:40000",
+        "http://[fd7a:115c:a1e0::4]:40001"
+      ],
+      "TaildropTarget": 1,
+      "NoFileSharingReason": "",
+      "sshHostKeys": [
+        "ssh-ed25519 AAAAFAKEHOSTKEY"
+      ],
+      "InNetworkMap": true,
+      "InMagicSock": true,
+      "InEngine": true
+    },
+    "nodekey:0000000000000000000000000000000000000000000000000000000000000005": {
+      "ID": "nFakeNode05CNTRL",
+      "NodeID": 9005,
+      "PublicKey": "nodekey:0000000000000000000000000000000000000000000000000000000000000005",
+      "HostName": "debian1",
+      "DNSName": "debian1.tail0example.ts.net.",
+      "OS": "linux",
+      "UserID": 1000001,
+      "TailscaleIPs": [
+        "100.64.0.5",
+        "fd7a:115c:a1e0::5"
+      ],
+      "AllowedIPs": [
+        "100.64.0.5/32",
+        "fd7a:115c:a1e0::5/128"
+      ],
+      "Addrs": null,
+      "CurAddr": "",
+      "Relay": "xyz",
+      "PeerRelay": "",
+      "RxBytes": 0,
+      "TxBytes": 0,
+      "Created": "2026-01-01T00:00:00Z",
+      "LastWrite": "0001-01-01T00:00:00Z",
+      "LastSeen": "2026-01-01T00:00:00Z",
+      "LastHandshake": "0001-01-01T00:00:00Z",
+      "Online": false,
+      "ExitNode": false,
+      "ExitNodeOption": false,
+      "Active": false,
+      "PeerAPIURL": [
+        "http://100.64.0.5:40000",
+        "http://[fd7a:115c:a1e0::5]:40001"
+      ],
+      "TaildropTarget": 5,
+      "NoFileSharingReason": "",
+      "InNetworkMap": true,
+      "InMagicSock": true,
+      "InEngine": false,
+      "KeyExpiry": "2026-01-01T00:00:00Z"
+    },
+    "nodekey:0000000000000000000000000000000000000000000000000000000000000006": {
+      "ID": "nFakeNode06CNTRL",
+      "NodeID": 9006,
+      "PublicKey": "nodekey:0000000000000000000000000000000000000000000000000000000000000006",
+      "HostName": "cthulhu",
+      "DNSName": "cthulhu.tail0example.ts.net.",
+      "OS": "windows",
+      "UserID": 1000001,
+      "TailscaleIPs": [
+        "100.64.0.6",
+        "fd7a:115c:a1e0::6"
+      ],
+      "AllowedIPs": [
+        "100.64.0.6/32",
+        "fd7a:115c:a1e0::6/128"
+      ],
+      "Addrs": null,
+      "CurAddr": "",
+      "Relay": "xyz",
+      "PeerRelay": "",
+      "RxBytes": 0,
+      "TxBytes": 0,
+      "Created": "2026-01-01T00:00:00Z",
+      "LastWrite": "2026-12-06T04:33:49.7272525-06:00",
+      "LastSeen": "0001-01-01T00:00:00Z",
+      "LastHandshake": "0001-01-01T00:00:00Z",
+      "Online": true,
+      "ExitNode": false,
+      "ExitNodeOption": false,
+      "Active": false,
+      "PeerAPIURL": [
+        "http://100.64.0.6:40000",
+        "http://[fd7a:115c:a1e0::6]:40001"
+      ],
+      "TaildropTarget": 1,
+      "NoFileSharingReason": "",
+      "InNetworkMap": true,
+      "InMagicSock": true,
+      "InEngine": false
+    },
+    "nodekey:0000000000000000000000000000000000000000000000000000000000000007": {
+      "ID": "nFakeNode07CNTRL",
+      "NodeID": 9007,
+      "PublicKey": "nodekey:0000000000000000000000000000000000000000000000000000000000000007",
+      "HostName": "jetson-1",
+      "DNSName": "jetson-1.tail0example.ts.net.",
+      "OS": "linux",
+      "UserID": 1000001,
+      "TailscaleIPs": [
+        "100.64.0.7",
+        "fd7a:115c:a1e0::7"
+      ],
+      "AllowedIPs": [
+        "100.64.0.7/32",
+        "fd7a:115c:a1e0::7/128"
+      ],
+      "Addrs": null,
+      "CurAddr": "",
+      "Relay": "",
+      "PeerRelay": "",
+      "RxBytes": 0,
+      "TxBytes": 0,
+      "Created": "2026-01-01T00:00:00Z",
+      "LastWrite": "0001-01-01T00:00:00Z",
+      "LastSeen": "2026-01-01T00:00:00Z",
+      "LastHandshake": "0001-01-01T00:00:00Z",
+      "Online": false,
+      "ExitNode": false,
+      "ExitNodeOption": false,
+      "Active": false,
+      "PeerAPIURL": [
+        "http://100.64.0.7:40000",
+        "http://[fd7a:115c:a1e0::7]:40001"
+      ],
+      "TaildropTarget": 5,
+      "NoFileSharingReason": "",
+      "InNetworkMap": true,
+      "InMagicSock": true,
+      "InEngine": false,
+      "Expired": true,
+      "KeyExpiry": "2026-01-01T00:00:00Z"
+    },
+    "nodekey:0000000000000000000000000000000000000000000000000000000000000008": {
+      "ID": "nFakeNode08CNTRL",
+      "NodeID": 9008,
+      "PublicKey": "nodekey:0000000000000000000000000000000000000000000000000000000000000008",
+      "HostName": "nyarlathotep-rex",
+      "DNSName": "nyarlathotep-rex.tail0example.ts.net.",
+      "OS": "macOS",
+      "UserID": 1000001,
+      "TailscaleIPs": [
+        "100.64.0.8",
+        "fd7a:115c:a1e0::8"
+      ],
+      "AllowedIPs": [
+        "100.64.0.8/32",
+        "fd7a:115c:a1e0::8/128"
+      ],
+      "Addrs": null,
+      "CurAddr": "",
+      "Relay": "xyz",
+      "PeerRelay": "",
+      "RxBytes": 0,
+      "TxBytes": 0,
+      "Created": "2026-01-01T00:00:00Z",
+      "LastWrite": "0001-01-01T00:00:00Z",
+      "LastSeen": "2026-01-01T00:00:00Z",
+      "LastHandshake": "0001-01-01T00:00:00Z",
+      "Online": true,
+      "ExitNode": false,
+      "ExitNodeOption": false,
+      "Active": false,
+      "PeerAPIURL": null,
+      "TaildropTarget": 8,
+      "NoFileSharingReason": "",
+      "InNetworkMap": true,
+      "InMagicSock": true,
+      "InEngine": false,
+      "KeyExpiry": "2026-01-01T00:00:00Z"
+    }
+  },
+  "User": {
+    "1000001": {
+      "ID": 1000001,
+      "LoginName": "someone@example.com",
+      "DisplayName": "Example User",
+      "ProfilePicURL": ""
+    }
+  },
+  "ClientVersion": {
+    "RunningLatest": true
+  }
+}

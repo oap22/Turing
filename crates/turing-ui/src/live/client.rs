@@ -42,6 +42,12 @@ impl Live {
         let base = std::env::var("TURING_TURINGD_URL").unwrap_or_else(|_| DEFAULT_URL.into());
         gpui_tokio::init(cx);
         let http: Arc<dyn HttpClient> = Arc::new(reqwest_client::ReqwestClient::user_agent("turing-ui").expect("HTTP client"));
+        Self::start_at(base, http, cx)
+    }
+
+    /// Connect to the `turingd` at `base` (`http://host:7878`). One per host; the
+    /// registry in `hosts.rs` calls it. `gpui_tokio::init(cx)` must have run once.
+    pub fn start_at(base: String, http: Arc<dyn HttpClient>, cx: &mut App) -> Entity<Self> {
         cx.new(|cx: &mut Context<Self>| {
             cx.spawn(async move |this, cx| run(this, cx).await).detach();
             Self { model: Model::default(), status: Status::Connecting, base, http, asked: HashSet::new() }

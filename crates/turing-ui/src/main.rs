@@ -172,6 +172,10 @@ fn main() {
         live::check::run(gpui_platform::application());
         return;
     }
+    if std::env::args().any(|x| x == "--tailnet-check") {
+        live::hosts::check(gpui_platform::application());
+        return;
+    }
 
     let t = web_time::Instant::now();
     let series = Arc::new(chart::Series::generate());
