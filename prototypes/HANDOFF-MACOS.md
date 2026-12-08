@@ -97,3 +97,16 @@ UI in an HTML mockup. **Doing everything in the mockup matters most to him.**
 - Owen is a student. Use plain short sentences, and say "unknown" instead of guessing.
 - Cthulhu's own rules (no reboot, no network or Tailscale changes, long jobs in tmux) are in
   `~/.claude/CLAUDE.md` on Cthulhu. They apply to anything you run there over SSH.
+
+## Mac session status (8 Dec 2026, evening)
+- Step 1 done: `prototypes/MACOS-NOTES.md` (build fixes, first real-window numbers).
+  Build on this Mac: `PATH=~/.cargo/bin:$PATH cargo run --release -p turing-ui --features gpui_platform/runtime_shaders`
+  (no Xcode here, so shaders compile at runtime).
+- Step 2, first slice done: `crates/turing-ui/src/live/` reads turingd (snapshot, `/ws`,
+  `series.bin`) on Zed's HTTP stack; `turing-ui --live-check` proves it. No pane uses it yet.
+- **ADR 0013 changes the target** (Owen, 8 Dec): panes open only by choice (empty first
+  launch, restore after), essentials with details on demand, the Chart shows every variant
+  of a batch, and the Mac runs its own small server that reopens the app when work finishes.
+- Next, in order: empty start + restore layout; Runs on live data; Chart on live data; the Mac
+  server (ask Owen: new binary or a turingd mode); then steps 4 and 5.
+- SSH from the Mac works as `owen@cthulhu-wsl` (not as the Mac user name).
