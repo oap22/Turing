@@ -49,7 +49,7 @@ fn default_roots() -> Vec<RootCfg> {
             path: expand_home("~/Owen's Awesome Vault"),
         },
         // Project-agnostic on purpose: the watched results root lives outside
-        // any one repo, so a run in ~/Developer/active/mnist (or anywhere
+        // any one repo, so a run in ~/code/mnist (or anywhere
         // else) lights up the metrics/images panes without dumping artifacts
         // into the Turing checkout. The id stays "results" — the frontend
         // panes hardcode it.
@@ -59,7 +59,7 @@ fn default_roots() -> Vec<RootCfg> {
         },
         RootCfg {
             id: "repo".to_string(),
-            path: expand_home("~/Developer/active/Turing"),
+            path: expand_home("~/code/res/Turing"),
         },
         RootCfg {
             id: "claude-sessions".to_string(),

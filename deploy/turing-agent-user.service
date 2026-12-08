@@ -33,7 +33,7 @@ Type=simple
 # (`pip install --user -e .` or `pipx install .` putting `turing` on
 # ~/.local/bin). Running from a repo venv instead? Override with:
 #   systemctl --user edit turing-agent-user.service
-# and set ExecStart=%h/Developer/active/Turing/.venv/bin/turing (or wherever).
+# and set ExecStart=%h/code/res/Turing/.venv/bin/turing (or wherever).
 WorkingDirectory=%h
 # %E = $XDG_CONFIG_HOME, falling back to ~/.config. `-` makes it optional so
 # the unit still starts when all TURING_* config comes from elsewhere.

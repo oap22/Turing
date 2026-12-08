@@ -64,8 +64,8 @@
 set -euo pipefail
 
 # ── tunables ─────────────────────────────────────────────────────────
-SOURCE_REPO="${TURING_SKILLS_SOURCE:-${HOME}/Developer/active/skills}"
-DEST_REPO="${TURING_SKILLS_DEST:-${HOME}/Developer/active/turing-skills}"
+SOURCE_REPO="${TURING_SKILLS_SOURCE:-${HOME}/code/me/skills}"
+DEST_REPO="${TURING_SKILLS_DEST:-${HOME}/code/turing-skills}"
 FREEZE_COMMIT=""
 FORK_TAG="fork-point"
 PROVENANCE_FILE="FORK-PROVENANCE.md"

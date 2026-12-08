@@ -10,6 +10,9 @@
 [workspace]
 members = ["crates/turingd", "crates/turing-ui", "crates/turing-term"]
 default-members = ["crates/turing-ui"]
+# Packages that build on their own. Without this, cargo treats them as
+# stray members of this workspace and refuses to build them at all.
+exclude = ["desktop/src-tauri", "tui", "prototypes"]
 resolver = "3"
 
 # GPUI is a git dependency of zed-industries/zed. Zed's own [patch] section is

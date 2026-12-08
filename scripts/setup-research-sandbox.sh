@@ -412,7 +412,7 @@ run_step "sudo chmod 700 ${SANDBOX_WORKSPACE}"
 step "5. Tighten the operator home ${OPERATOR_HOME} (currently mode ${OPERATOR_HOME_MODE})"
 info "This is the step that actually creates the boundary. Without it the sandbox"
 info "user can traverse the operator home and read anything world-readable inside"
-info "it — ~/Developer, ~/Documents, and any repo checked out there."
+info "it — ~/code, ~/Documents, and any repo checked out there."
 info "The .ssh and Library directories are already mode 700 by default; the rest are not."
 if [[ "$OPERATOR_HOME_MODE" == "700" || "$OPERATOR_HOME_MODE" == "750" ]]; then
     already "mode ${OPERATOR_HOME_MODE} already excludes 'other'"

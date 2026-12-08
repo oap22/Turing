@@ -31,7 +31,7 @@ export const UPDATE_COMMAND = "git pull --ff-only && scripts/install-desktop.sh 
 
 // Mirrors `default_roots()` in desktop/src-tauri/src/config.rs, same as
 // runners.ts does for the results root; used if reading the config fails.
-const DEFAULT_REPO_ROOT = "~/Developer/active/Turing";
+const DEFAULT_REPO_ROOT = "~/code/res/Turing";
 
 interface AppConfigView {
   roots: { id: string; path: string }[];
