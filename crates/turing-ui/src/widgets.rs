@@ -29,6 +29,15 @@ pub fn rec<K: Hash + Eq + 'static>(map: &BoundsMap<K>, key: K) -> impl IntoEleme
     .size_full()
 }
 
+/// A stroke for dense data lines (charts, sparklines): round ends, bevel joins. A round
+/// join builds an arc at every point; at about a pixel apart it cannot be seen, and it
+/// made a 1000-point line about 2.5x as costly to build (and more to rasterize).
+pub fn stroke_line(w: f32) -> PathBuilder {
+    let mut pb = PathBuilder::stroke(px(w));
+    pb.style = PathStyle::Stroke(StrokeOptions { line_width: w, line_cap: LineCap::Round, line_join: LineJoin::Bevel, ..Default::default() });
+    pb
+}
+
 pub fn stroke_round(w: f32) -> PathBuilder {
     let mut pb = PathBuilder::stroke(px(w));
     pb.style = PathStyle::Stroke(StrokeOptions { line_width: w, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Default::default() });
@@ -63,7 +72,7 @@ pub fn sparkline(data: Vec<f32>, color: u32, stroke: f32) -> gpui::Canvas<()> {
             if let Ok(p) = area.build() {
                 window.paint_path(p, ca(color, 0.12));
             }
-            let mut line = stroke_round(stroke);
+            let mut line = stroke_line(stroke);
             line.move_to(pts[0]);
             for p in &pts[1..] {
                 line.line_to(*p);

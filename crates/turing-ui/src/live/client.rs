@@ -4,7 +4,9 @@
 //!
 //! Flow: fetch `/api/snapshot`, then listen on `/ws`. After a drop, reconnect with
 //! `{"t":"resume","seq":n}`; fetch the snapshot again only when the server answers
-//! `resync`. Chart data is fetched per run when a pane asks for it (`want_series`).
+//! `resync`. Chart data is fetched per run when a pane asks for it (`want_series`), and
+//! loaded ahead after each snapshot for the runs a Chart is likely to show (`PREFETCH_CAP`),
+//! so a Chart usually opens from data already here.
 
 use super::model::{Applied, Model, RunId};
 use super::series_bin::RunSeries;
@@ -12,9 +14,14 @@ use anyhow::Context as _;
 use futures::{AsyncReadExt, SinkExt, StreamExt, channel::mpsc};
 use gpui::{App, AppContext, AsyncApp, Context, Entity, WeakEntity};
 use http_client::{AsyncBody, HttpClient};
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
+
+/// Runs whose chart data is loaded ahead after a snapshot (about 110 KB each), and how
+/// many of those fetches run at once, so a pane's own request is not stuck behind them.
+pub const PREFETCH_CAP: usize = 120;
+pub const PREFETCH_PARALLEL: usize = 4;
 
 /// Where `turingd` listens. `TURING_TURINGD_URL` overrides it.
 pub const DEFAULT_URL: &str = "http://cthulhu-wsl:7878";
@@ -36,6 +43,11 @@ pub struct Live {
     asked: HashSet<RunId>,
     /// Counts snapshots, so chart data fetched for an older one is dropped.
     snap_no: u64,
+    /// Runs to load ahead, and how many of those fetches are running.
+    queue: VecDeque<RunId>,
+    in_flight: usize,
+    /// Runs a pane asked for: their data arriving redraws the window.
+    shown: HashSet<RunId>,
 }
 
 impl Live {
@@ -52,7 +64,7 @@ impl Live {
     pub fn start_at(base: String, http: Arc<dyn HttpClient>, cx: &mut App) -> Entity<Self> {
         cx.new(|cx: &mut Context<Self>| {
             cx.spawn(async move |this, cx| run(this, cx).await).detach();
-            Self { model: Model::default(), status: Status::Connecting, base, http, asked: HashSet::new(), snap_no: 0 }
+            Self { model: Model::default(), status: Status::Connecting, base, http, asked: HashSet::new(), snap_no: 0, queue: VecDeque::new(), in_flight: 0, shown: HashSet::new() }
         })
     }
 
@@ -61,31 +73,73 @@ impl Live {
     pub fn forget_series(&mut self) {
         self.model.forget_series();
         self.asked.clear();
+        self.shown.clear();
+        self.queue.clear();
+        self.in_flight = 0;
         self.snap_no += 1;
+    }
+
+    /// A new snapshot replaced the model: start loading chart data ahead.
+    fn after_snapshot(&mut self, cx: &mut Context<Self>) {
+        self.asked.clear();
+        self.shown.clear();
+        self.in_flight = 0;
+        self.snap_no += 1;
+        self.queue = super::view::prefetch_order(&self.model, PREFETCH_CAP).into();
+        self.pump(cx);
+    }
+
+    /// Start queued fetches up to `PREFETCH_PARALLEL`.
+    fn pump(&mut self, cx: &mut Context<Self>) {
+        while self.in_flight < PREFETCH_PARALLEL {
+            let Some(id) = self.queue.pop_front() else { break };
+            if !self.asked.contains(&id) {
+                self.in_flight += 1;
+                self.fetch(id, true, cx);
+            }
+        }
     }
 
     /// Ask for one run's chart data. Fetched once per snapshot; live `pt` messages keep it
     /// current. Cheap to call on every frame.
     pub fn want_series(&mut self, id: &RunId, cx: &mut Context<Self>) {
-        if !self.asked.insert(id.clone()) {
+        if !self.shown.contains(id) {
+            self.shown.insert(id.clone());
+        }
+        if self.asked.contains(id) {
             return;
         }
-        self.model.want(id);
+        self.fetch(id.clone(), false, cx);
+    }
+
+    /// Fetch one run's series. `ahead`: a prefetch, counted in `in_flight`.
+    fn fetch(&mut self, id: RunId, ahead: bool, cx: &mut Context<Self>) {
+        self.asked.insert(id.clone());
+        self.model.want(&id);
         let url = format!("{}/api/runs/{}/series.bin", self.base, encode(&id.0));
         let http = self.http.clone();
-        let id = id.clone();
         let snap_no = self.snap_no;
         cx.spawn(async move |this, cx| {
-            let got = get(&http, &url).await.and_then(|b| RunSeries::decode(&b));
+            // Decode off the main thread: a frame must not wait for it (DESIGN C11).
+            let got = match get(&http, &url).await {
+                Ok(b) => cx.background_executor().spawn(async move { RunSeries::decode(&b) }).await,
+                Err(e) => Err(e),
+            };
             let failed = this
                 .update(cx, |live, cx| {
                     if live.snap_no != snap_no {
                         return false; // a newer snapshot replaced the model; the panes ask again
                     }
+                    if ahead {
+                        live.in_flight = live.in_flight.saturating_sub(1);
+                        live.pump(cx);
+                    }
                     match got {
                         Ok(s) => {
                             live.model.insert_series(id.clone(), s);
-                            cx.notify();
+                            if live.shown.contains(&id) {
+                                cx.notify();
+                            }
                             false
                         }
                         Err(e) => {
@@ -123,9 +177,8 @@ async fn run(this: WeakEntity<Live>, cx: &mut AsyncApp) {
                         // Keep the loaded series: `pt` will continue them. After a resync they may
                         // miss points, so drop them and let the panes ask again.
                         fresh.series.clear();
-                        l.asked.clear();
-                        l.snap_no += 1;
                         l.model = fresh;
+                        l.after_snapshot(cx);
                         l.status = Status::Live;
                         cx.notify();
                     });

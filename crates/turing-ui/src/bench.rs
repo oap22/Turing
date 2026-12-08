@@ -163,9 +163,10 @@ pub fn start(out: PathBuf, platform: String, window: &mut Window, cx: &mut Conte
         let opens = pane_opens(&this, cx).await;
         // 7. a live Chart opened cold against turingd (second half); demo panes become live
         #[cfg(not(target_family = "wasm"))]
-        let fetched = live_chart_opens(&this, cx).await;
+        let (warm, fetched) = live_chart_opens(&this, cx).await;
         #[cfg(target_family = "wasm")]
-        let fetched: Option<Vec<f64>> = None;
+        let (warm, fetched): (Vec<u32>, Option<Vec<f64>>) = (vec![], None);
+        let opens: Vec<u32> = opens.into_iter().chain(warm).collect();
         set_phase(&this, cx, 9);
         let (json, v) = this
             .update(cx, |s, _| {
@@ -247,16 +248,91 @@ async fn pane_opens(this: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Ve
     out
 }
 
-/// Connect to turingd, then 5 times: drop all chart data, open a Chart beside a cthulhu
-/// pane, and time it to the end of the first frame drawn after all its runs' data arrived.
-/// None when turingd does not answer within 15 s.
+/// Connect to turingd and let the chart data load ahead. Then 5 warm opens: a Chart beside
+/// a cthulhu pane, counted in frames until drawn (its data is already here). Then 5 cold
+/// opens: drop all chart data first, and time to the end of the first frame drawn after
+/// all its runs' data arrived. The cold half is None when turingd does not answer.
 #[cfg(not(target_family = "wasm"))]
-async fn live_chart_opens(this: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Option<Vec<f64>> {
-    use crate::live::client::{Live, Status};
+async fn live_chart_opens(this: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> (Vec<u32>, Option<Vec<f64>>) {
+    let Some(live) = live_connect(this, cx).await else { return (vec![], None) };
+    // Wait for the load-ahead to finish (about 7 MB over the tailnet).
+    let t_wait = Instant::now();
+    while t_wait.elapsed() < Duration::from_secs(60) {
+        let done = cx
+            .update(|_, app| {
+                let m = &live.read(app).model;
+                crate::live::view::prefetch_order(m, crate::live::client::PREFETCH_CAP).iter().all(|r| m.series.contains_key(r))
+            })
+            .unwrap_or(false);
+        if done {
+            break;
+        }
+        sleep(cx, Duration::from_millis(100)).await;
+    }
+    eprintln!("bench: chart data loaded ahead in {:.1} s", t_wait.elapsed().as_secs_f64());
+    let mut warm = vec![];
+    for _ in 0..5 {
+        let t0 = Instant::now();
+        let Some(id) = split_chart(this, cx) else { break };
+        let ready = this
+            .update(cx, |s, cx| {
+                let pick = s.live_pick(id, cx)?;
+                let m = &live.read(cx).model;
+                Some(crate::live::view::chart_runs(m, &pick).iter().all(|r| m.series.contains_key(r)))
+            })
+            .ok()
+            .flatten()
+            .unwrap_or(false);
+        if !ready {
+            eprintln!("bench: a warm Chart open found its data missing");
+        }
+        let mut frames = 99;
+        for _ in 0..500 {
+            let seen = this
+                .update(cx, |s, _| s.hits.borrow().contains_key(&format!("c-{id}")).then(|| s.metrics.borrow().frames_started_since(t0)))
+                .ok()
+                .flatten();
+            if let Some(n) = seen {
+                frames = if ready { n.max(1) as u32 } else { 99 };
+                break;
+            }
+            sleep(cx, Duration::from_millis(1)).await;
+        }
+        warm.push(frames);
+        this.update(cx, |s, cx| s.close(id, cx)).ok();
+        sleep(cx, Duration::from_millis(700)).await;
+    }
+    let cold = live_chart_cold_opens(this, cx, &live).await;
+    (warm, cold)
+}
+
+/// Split a Chart in beside the first visible cthulhu pane.
+#[cfg(not(target_family = "wasm"))]
+fn split_chart(this: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Option<crate::panes::PaneId> {
     use crate::panes::{Dir, Kind};
+    let id = this
+        .update(cx, |s, cx| {
+            let vis = s.panes.visible();
+            let at = *vis.iter().find(|p| s.panes.panes[*p].machine == 0)?;
+            let id = s.panes.split(at, Dir::Row, Kind::Chart, Instant::now());
+            cx.notify();
+            id
+        })
+        .ok()
+        .flatten();
+    if id.is_none() {
+        eprintln!("bench: no cthulhu pane to split");
+    }
+    id
+}
+
+/// Start the live connection in the bench window and wait for the first snapshot.
+#[cfg(not(target_family = "wasm"))]
+async fn live_connect(this: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Option<gpui::Entity<crate::live::client::Live>> {
+    use crate::live::client::Status;
     let live = this
         .update(cx, |s, cx| {
-            let live = Live::start(cx);
+            let live = crate::live::client::Live::start(cx);
             cx.observe(&live, |_, _, cx| cx.notify()).detach();
             s.live = Some(live.clone());
             s.reset_panes();
@@ -279,24 +355,17 @@ async fn live_chart_opens(this: &WeakEntity<Shell>, cx: &mut AsyncWindowContext)
         sleep(cx, Duration::from_millis(50)).await;
     }
     sleep(cx, Duration::from_millis(500)).await;
+    Some(live)
+}
+
+/// 5 cold opens: drop all chart data, open a Chart, time to the first frame with all of it.
+#[cfg(not(target_family = "wasm"))]
+async fn live_chart_cold_opens(this: &WeakEntity<Shell>, cx: &mut AsyncWindowContext, live: &gpui::Entity<crate::live::client::Live>) -> Option<Vec<f64>> {
     let mut out = vec![];
     for _ in 0..5 {
         cx.update(|_, app| live.update(app, |l, _| l.forget_series())).ok()?;
         let t0 = Instant::now();
-        let id = this
-            .update(cx, |s, cx| {
-                let vis = s.panes.visible();
-                let at = *vis.iter().find(|p| s.panes.panes[*p].machine == 0)?;
-                let id = s.panes.split(at, Dir::Row, Kind::Chart, Instant::now());
-                cx.notify();
-                id
-            })
-            .ok()
-            .flatten();
-        let Some(id) = id else {
-            eprintln!("bench: no cthulhu pane to split");
-            return None;
-        };
+        let id = split_chart(this, cx)?;
         let mut t_data = None;
         let t_limit = Instant::now() + Duration::from_secs(10);
         while Instant::now() < t_limit {
@@ -330,6 +399,9 @@ async fn live_chart_opens(this: &WeakEntity<Shell>, cx: &mut AsyncWindowContext)
             out.push(f64::INFINITY);
             continue;
         };
+        // The frame that drew the last data may have begun before this poll saw it, and
+        // nothing else may change after it: ask for one more frame (overstates by <= 1 frame).
+        this.update(cx, |_, cx| cx.notify()).ok();
         let mut end = None;
         for _ in 0..200 {
             end = this.update(cx, |s, _| s.metrics.borrow().first_frame_end_since(td)).ok().flatten();

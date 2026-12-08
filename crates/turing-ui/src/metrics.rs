@@ -152,19 +152,42 @@ pub fn rss_mb() -> f64 {
     }
     #[cfg(target_os = "macos")]
     {
-        // `ps` reports resident size in KiB; good enough for a bench number.
-        std::process::Command::new("ps")
-            .args(["-o", "rss=", "-p", &std::process::id().to_string()])
-            .output()
-            .ok()
-            .and_then(|o| String::from_utf8(o.stdout).ok())
-            .and_then(|t| t.trim().parse::<f64>().ok())
-            .map_or(0.0, |kb| kb / 1024.0)
+        mac_rss_mb()
     }
     #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     {
         0.0
     }
+}
+
+/// Resident size from one kernel call (`proc_pid_rusage`, libSystem). The shell calls this
+/// every second on the main thread, so it must not start a process (`ps` took about 7 ms).
+#[cfg(target_os = "macos")]
+fn mac_rss_mb() -> f64 {
+    /// `struct rusage_info_v0` from <sys/resource.h>.
+    #[repr(C)]
+    #[derive(Default)]
+    struct RusageInfoV0 {
+        uuid: [u8; 16],
+        user_time: u64,
+        system_time: u64,
+        pkg_idle_wkups: u64,
+        interrupt_wkups: u64,
+        pageins: u64,
+        wired_size: u64,
+        resident_size: u64,
+        phys_footprint: u64,
+        proc_start_abstime: u64,
+        proc_exit_abstime: u64,
+    }
+    unsafe extern "C" {
+        fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut RusageInfoV0) -> i32;
+    }
+    const RUSAGE_INFO_V0: i32 = 0;
+    let mut info = RusageInfoV0::default();
+    // SAFETY: `info` is a valid, writable rusage_info_v0 for the V0 flavor.
+    let rc = unsafe { proc_pid_rusage(std::process::id() as i32, RUSAGE_INFO_V0, &mut info) };
+    if rc == 0 { info.resident_size as f64 / (1024.0 * 1024.0) } else { 0.0 }
 }
 
 #[cfg(target_os = "windows")]
@@ -289,4 +312,19 @@ pub fn anim_json(m: &Metrics, phase: u8) -> serde_json::Value {
         "input_to_first_motion_ms_p50": r(pct(&mut mo, 50.0)),
         "input_to_first_motion_n": mo.len(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn rss_on_the_mac_matches_ps_and_is_quick() {
+        let ps = std::process::Command::new("ps").args(["-o", "rss=", "-p", &std::process::id().to_string()]).output().unwrap();
+        let ps_mb = String::from_utf8(ps.stdout).unwrap().trim().parse::<f64>().unwrap() / 1024.0;
+        let t = std::time::Instant::now();
+        let ours = super::rss_mb();
+        // One kernel call, not a process start: far under a frame.
+        assert!(t.elapsed() < std::time::Duration::from_millis(1), "took {:?}", t.elapsed());
+        assert!(ours > 1.0 && (ours - ps_mb).abs() / ps_mb < 0.25, "ours {ours:.1} MB, ps {ps_mb:.1} MB");
+    }
 }

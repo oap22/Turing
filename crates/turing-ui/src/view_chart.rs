@@ -8,7 +8,7 @@ use crate::panes::PaneId;
 use crate::shell::{ChartCache, PLOT_B, PLOT_L, PLOT_R, PLOT_T, Shell};
 use crate::sized::Sz;
 use crate::theme::*;
-use crate::widgets::stroke_round;
+use crate::widgets::stroke_line;
 use gpui::{AnyElement, Bounds, Context, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, PathBuilder, ScrollEvent, SharedString, canvas, div, fill, point, prelude::*, px, size};
 
 impl Shell {
@@ -327,7 +327,7 @@ impl Shell {
                                 for k in 0..2 {
                                     let arm = arms[k];
                                     for seed in 0..chart::SEEDS {
-                                        let mut pb = stroke_round(1.0);
+                                        let mut pb = stroke_line(1.0);
                                         let mut started = false;
                                         for i in 0..pw {
                                             let a = v.x0 + i as f64 * v.span() / pw as f64;
@@ -365,7 +365,7 @@ impl Shell {
                                     window.paint_path(path, ca(col, 0.16));
                                 }
                                 for (wid, alpha) in [(7.0, 0.10), (2.0, 1.0)] {
-                                    let mut pb = stroke_round(wid);
+                                    let mut pb = stroke_line(wid);
                                     for i in 0..n {
                                         let p = point(px(xs(i)), px(ymap(at(i).2)));
                                         if i == 0 { pb.move_to(p) } else { pb.line_to(p) }

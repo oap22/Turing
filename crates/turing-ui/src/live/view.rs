@@ -81,6 +81,12 @@ pub fn runs_groups(m: &Model) -> Vec<RunsGroup> {
     out
 }
 
+/// Runs whose chart data to load ahead, in the Runs pane's order (running batches, then
+/// the newest), at most `cap`. A Chart then opens from data already here (DESIGN C11).
+pub fn prefetch_order(m: &Model, cap: usize) -> Vec<RunId> {
+    runs_groups(m).into_iter().flat_map(|g| g.rows.into_iter().map(|r| r.id)).take(cap).collect()
+}
+
 /// Compare names with their numbers as numbers: `s2` before `s10`.
 fn natural(a: &str, b: &str) -> std::cmp::Ordering {
     fn chunks(s: &str) -> Vec<(bool, &str)> {
@@ -266,6 +272,24 @@ mod tests {
         for s in ["refused", "unknown", "resumed-set-aside"] {
             assert_eq!(RunState::of(s), RunState::Other, "{s}");
         }
+    }
+
+    #[test]
+    fn chart_data_loads_ahead_for_running_batches_first_then_the_newest_up_to_a_cap() {
+        let mut m = Model::default();
+        let mut old = run("Old~a1", "Old", "a", 1);
+        old.started_at = Some(100.0);
+        let mut new = run("New~a1", "New", "a", 1);
+        new.started_at = Some(300.0);
+        let mut live = run("Live~a1", "Live", "a", 1);
+        live.started_at = Some(50.0);
+        live.state = "training".into();
+        let mut past = run("Live~a0", "Live", "a", 0);
+        past.is_past_attempt = true;
+        m.runs = vec![old, new, live, past];
+        let ids = |v: Vec<RunId>| v.into_iter().map(|r| r.0).collect::<Vec<_>>();
+        assert_eq!(ids(prefetch_order(&m, 10)), ["Live~a1", "New~a1", "Old~a1"]);
+        assert_eq!(ids(prefetch_order(&m, 2)), ["Live~a1", "New~a1"]);
     }
 
     fn run(id: &str, batch: &str, variant: &str, seed: i64) -> crate::live::model::Run {
