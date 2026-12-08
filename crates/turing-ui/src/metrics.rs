@@ -321,10 +321,18 @@ mod tests {
     fn rss_on_the_mac_matches_ps_and_is_quick() {
         let ps = std::process::Command::new("ps").args(["-o", "rss=", "-p", &std::process::id().to_string()]).output().unwrap();
         let ps_mb = String::from_utf8(ps.stdout).unwrap().trim().parse::<f64>().unwrap() / 1024.0;
-        let t = std::time::Instant::now();
+        // One kernel call, not a process start: far under a frame. Fastest of 5, so a busy
+        // machine does not fail it.
+        let fastest = (0..5)
+            .map(|_| {
+                let t = std::time::Instant::now();
+                std::hint::black_box(super::rss_mb());
+                t.elapsed()
+            })
+            .min()
+            .unwrap();
+        assert!(fastest < std::time::Duration::from_millis(1), "took {fastest:?}");
         let ours = super::rss_mb();
-        // One kernel call, not a process start: far under a frame.
-        assert!(t.elapsed() < std::time::Duration::from_millis(1), "took {:?}", t.elapsed());
         assert!(ours > 1.0 && (ours - ps_mb).abs() / ps_mb < 0.25, "ours {ours:.1} MB, ps {ps_mb:.1} MB");
     }
 }

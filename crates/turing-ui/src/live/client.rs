@@ -46,9 +46,13 @@ pub struct Live {
     /// Runs to load ahead, and how many of those fetches are running.
     queue: VecDeque<RunId>,
     in_flight: usize,
-    /// Runs a pane asked for: their data arriving redraws the window.
-    shown: HashSet<RunId>,
+    /// Load-ahead runs already retried once after a failure.
+    retried: HashSet<RunId>,
 }
+
+/// A series fetch that has not finished by then fails, so a stalled request does not hold
+/// a load-ahead slot forever (the HTTP client has no read timeout of its own).
+const FETCH_TIMEOUT: Duration = Duration::from_secs(20);
 
 impl Live {
     /// Start the connection. Call once, from the app's setup.
@@ -64,7 +68,7 @@ impl Live {
     pub fn start_at(base: String, http: Arc<dyn HttpClient>, cx: &mut App) -> Entity<Self> {
         cx.new(|cx: &mut Context<Self>| {
             cx.spawn(async move |this, cx| run(this, cx).await).detach();
-            Self { model: Model::default(), status: Status::Connecting, base, http, asked: HashSet::new(), snap_no: 0, queue: VecDeque::new(), in_flight: 0, shown: HashSet::new() }
+            Self { model: Model::default(), status: Status::Connecting, base, http, asked: HashSet::new(), snap_no: 0, queue: VecDeque::new(), in_flight: 0, retried: HashSet::new() }
         })
     }
 
@@ -73,7 +77,7 @@ impl Live {
     pub fn forget_series(&mut self) {
         self.model.forget_series();
         self.asked.clear();
-        self.shown.clear();
+        self.retried.clear();
         self.queue.clear();
         self.in_flight = 0;
         self.snap_no += 1;
@@ -82,7 +86,7 @@ impl Live {
     /// A new snapshot replaced the model: start loading chart data ahead.
     fn after_snapshot(&mut self, cx: &mut Context<Self>) {
         self.asked.clear();
-        self.shown.clear();
+        self.retried.clear();
         self.in_flight = 0;
         self.snap_no += 1;
         self.queue = super::view::prefetch_order(&self.model, PREFETCH_CAP).into();
@@ -103,9 +107,7 @@ impl Live {
     /// Ask for one run's chart data. Fetched once per snapshot; live `pt` messages keep it
     /// current. Cheap to call on every frame.
     pub fn want_series(&mut self, id: &RunId, cx: &mut Context<Self>) {
-        if !self.shown.contains(id) {
-            self.shown.insert(id.clone());
-        }
+        self.model.show(id);
         if self.asked.contains(id) {
             return;
         }
@@ -121,7 +123,16 @@ impl Live {
         let snap_no = self.snap_no;
         cx.spawn(async move |this, cx| {
             // Decode off the main thread: a frame must not wait for it (DESIGN C11).
-            let got = match get(&http, &url).await {
+            let timeout = cx.background_executor().timer(FETCH_TIMEOUT);
+            let fetched = {
+                let fetch = get(&http, &url);
+                futures::pin_mut!(fetch);
+                match futures::future::select(fetch, timeout).await {
+                    futures::future::Either::Left((r, _)) => r,
+                    futures::future::Either::Right(_) => Err(anyhow::anyhow!("GET {url}: no answer in {FETCH_TIMEOUT:?}")),
+                }
+            };
+            let got = match fetched {
                 Ok(b) => cx.background_executor().spawn(async move { RunSeries::decode(&b) }).await,
                 Err(e) => Err(e),
             };
@@ -137,7 +148,7 @@ impl Live {
                     match got {
                         Ok(s) => {
                             live.model.insert_series(id.clone(), s);
-                            if live.shown.contains(&id) {
+                            if live.model.is_shown(&id) {
                                 cx.notify();
                             }
                             false
@@ -149,12 +160,17 @@ impl Live {
                     }
                 })
                 .unwrap_or(false);
-            // Let the panes ask again in 5 s (they ask on every frame, so not sooner).
+            // Ask again in 5 s: a pane asks on its next frame; a load-ahead run goes back
+            // in the queue once.
             if failed {
                 cx.background_executor().timer(Duration::from_secs(5)).await;
                 this.update(cx, |live, cx| {
                     if live.snap_no == snap_no {
                         live.asked.remove(&id);
+                        if ahead && live.retried.insert(id.clone()) {
+                            live.queue.push_back(id.clone());
+                            live.pump(cx);
+                        }
                         cx.notify();
                     }
                 })

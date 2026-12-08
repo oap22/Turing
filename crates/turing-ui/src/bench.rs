@@ -171,7 +171,9 @@ pub fn start(out: PathBuf, platform: String, window: &mut Window, cx: &mut Conte
         let (json, v) = this
             .update(cx, |s, _| {
                 let m = s.metrics.borrow();
-                (metrics::bench_json(&m, &platform, &s.backend, &s.adapter, idle_rss), verdicts(&m, &opens, fetched.as_deref()))
+                // Warm opens are asked for only when turingd answered (then `fetched` is Some).
+                let expected = SPLIT_OPENS + if fetched.is_some() { WARM_OPENS } else { 0 };
+                (metrics::bench_json(&m, &platform, &s.backend, &s.adapter, idle_rss), verdicts_n(&m, &opens, expected, fetched.as_deref()))
             })
             .unwrap();
         let mut json = json;
@@ -203,6 +205,33 @@ pub fn start(out: PathBuf, platform: String, window: &mut Window, cx: &mut Conte
 /// Phase of the replica pane-open measurement (its frames count toward the frame rule).
 const OPEN_PHASE: u8 = 13;
 
+/// Pane opens the bench asks for: splits through the key path, and warm live Chart opens.
+pub const SPLIT_OPENS: usize = 10;
+pub const WARM_OPENS: usize = 5;
+
+/// Pane ids restart after a reset, and hit boxes are never removed, so a new pane's close
+/// tool may already have an entry from an earlier pane: clear it before any frame.
+fn forget_hit(this: &WeakEntity<Shell>, cx: &mut AsyncWindowContext, id: crate::panes::PaneId) {
+    this.update(cx, |s, _| s.hits.borrow_mut().remove(&format!("c-{id}"))).ok();
+}
+
+/// Frames that began after `t0` until pane `id`'s close tool was laid out (it is drawn).
+/// 99 when not drawn within 500 ms, which fails the rule.
+async fn wait_drawn(this: &WeakEntity<Shell>, cx: &mut AsyncWindowContext, id: crate::panes::PaneId, t0: Instant) -> u32 {
+    for _ in 0..500 {
+        let n = this
+            .update(cx, |s, _| s.hits.borrow().contains_key(&format!("c-{id}")).then(|| s.metrics.borrow().frames_started_since(t0)))
+            .ok()
+            .flatten();
+        // 0 frames begun cannot have drawn it: keep waiting.
+        if let Some(n) = n.filter(|&n| n > 0) {
+            return n as u32;
+        }
+        sleep(cx, Duration::from_millis(1)).await;
+    }
+    99
+}
+
 /// Split a pane 10 times with the real key path; for each, count the frames that began
 /// after the key until the new pane's close tool was laid out (it is drawn).
 async fn pane_opens(this: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Vec<u32> {
@@ -217,7 +246,7 @@ async fn pane_opens(this: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Ve
     })
     .ok();
     sleep(cx, Duration::from_millis(600)).await;
-    for _ in 0..10 {
+    for _ in 0..SPLIT_OPENS {
         let before: HashSet<PaneId> = this.update(cx, |s, _| s.panes.panes.keys().copied().collect()).unwrap_or_default();
         let t0 = Instant::now();
         key(cx, &format!("{MOD}-d"), None);
@@ -225,22 +254,10 @@ async fn pane_opens(this: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Ve
         let Some(id) = new else {
             let why = this.update(cx, |s, _| format!("view {:?}, {} panes, {} visible, focus {:?}", s.view, s.panes.panes.len(), s.panes.visible().len(), s.panes.focus)).unwrap_or_default();
             eprintln!("bench: {MOD}-d opened no pane ({why})");
-            break;
+            break; // fewer opens than asked for: the verdict fails
         };
-        let mut frames = None;
-        for _ in 0..500 {
-            let seen = this
-                .update(cx, |s, _| s.hits.borrow().contains_key(&format!("c-{id}")).then(|| s.metrics.borrow().frames_started_since(t0)))
-                .ok()
-                .flatten();
-            if let Some(n) = seen {
-                frames = Some(n.max(1) as u32);
-                break;
-            }
-            sleep(cx, Duration::from_millis(1)).await;
-        }
-        // Not drawn within 500 ms counts as a large number of frames, so it fails.
-        out.push(frames.unwrap_or(99));
+        forget_hit(this, cx, id);
+        out.push(wait_drawn(this, cx, id, t0).await);
         sleep(cx, Duration::from_millis(450)).await;
         key(cx, &format!("{MOD}-w"), None);
         sleep(cx, Duration::from_millis(600)).await;
@@ -271,9 +288,10 @@ async fn live_chart_opens(this: &WeakEntity<Shell>, cx: &mut AsyncWindowContext)
     }
     eprintln!("bench: chart data loaded ahead in {:.1} s", t_wait.elapsed().as_secs_f64());
     let mut warm = vec![];
-    for _ in 0..5 {
+    for _ in 0..WARM_OPENS {
         let t0 = Instant::now();
         let Some(id) = split_chart(this, cx) else { break };
+        forget_hit(this, cx, id);
         let ready = this
             .update(cx, |s, cx| {
                 let pick = s.live_pick(id, cx)?;
@@ -286,19 +304,8 @@ async fn live_chart_opens(this: &WeakEntity<Shell>, cx: &mut AsyncWindowContext)
         if !ready {
             eprintln!("bench: a warm Chart open found its data missing");
         }
-        let mut frames = 99;
-        for _ in 0..500 {
-            let seen = this
-                .update(cx, |s, _| s.hits.borrow().contains_key(&format!("c-{id}")).then(|| s.metrics.borrow().frames_started_since(t0)))
-                .ok()
-                .flatten();
-            if let Some(n) = seen {
-                frames = if ready { n.max(1) as u32 } else { 99 };
-                break;
-            }
-            sleep(cx, Duration::from_millis(1)).await;
-        }
-        warm.push(frames);
+        let frames = wait_drawn(this, cx, id, t0).await;
+        warm.push(if ready { frames } else { 99 });
         this.update(cx, |s, cx| s.close(id, cx)).ok();
         sleep(cx, Duration::from_millis(700)).await;
     }
@@ -365,7 +372,10 @@ async fn live_chart_cold_opens(this: &WeakEntity<Shell>, cx: &mut AsyncWindowCon
     for _ in 0..5 {
         cx.update(|_, app| live.update(app, |l, _| l.forget_series())).ok()?;
         let t0 = Instant::now();
-        let id = split_chart(this, cx)?;
+        let Some(id) = split_chart(this, cx) else {
+            out.push(f64::INFINITY); // measured as a failure, not skipped
+            continue;
+        };
         let mut t_data = None;
         let t_limit = Instant::now() + Duration::from_secs(10);
         while Instant::now() < t_limit {
@@ -628,6 +638,11 @@ fn judge(ok: bool) -> Status {
 /// `fetched`: ms from opening a live Chart to the first frame with all its data, or None
 /// when turingd could not be reached.
 pub fn verdicts(m: &metrics::Metrics, opens: &[u32], fetched: Option<&[f64]>) -> Vec<Verdict> {
+    verdicts_n(m, opens, opens.len(), fetched)
+}
+
+/// `verdicts`, where `expected` pane opens were asked for: fewer measured is a FAIL.
+pub fn verdicts_n(m: &metrics::Metrics, opens: &[u32], expected: usize, fetched: Option<&[f64]>) -> Vec<Verdict> {
     let r = |x: f64| (x * 100.0).round() / 100.0;
     let mut inp: Vec<f64> = m.inputs.iter().filter(|(_, p)| *p >= 1).map(|(d, _)| metrics::ms(*d)).collect();
     let mut fr: Vec<f64> = m.frames.iter().filter(|f| f.phase >= 1).map(|f| metrics::ms(f.end - f.start)).collect();
@@ -662,8 +677,9 @@ pub fn verdicts(m: &metrics::Metrics, opens: &[u32], fetched: Option<&[f64]>) ->
     let worst = opens.iter().copied().max();
     let mut fetched_v: Vec<f64> = fetched.map(<[f64]>::to_vec).unwrap_or_default();
     let fetched_max = fetched_v.iter().cloned().fold(f64::NAN, f64::max);
+    let short = opens.len() < expected;
     let replica = match worst {
-        Some(w) => format!("replica worst {w} frame(s) (n {})", opens.len()),
+        Some(w) => format!("replica worst {w} frame(s) ({} of {expected} opens)", opens.len()),
         None => "replica not measured".into(),
     };
     let fetch = match fetched {
@@ -671,6 +687,7 @@ pub fn verdicts(m: &metrics::Metrics, opens: &[u32], fetched: Option<&[f64]>) ->
         _ => "fetched not measured (no turingd)".into(),
     };
     let status = match (worst, fetched.filter(|f| !f.is_empty())) {
+        _ if short => Status::Fail,
         (Some(w), _) if w > OPEN_FRAMES => Status::Fail,
         (_, Some(_)) if fetched_max > OPEN_FETCHED_MS => Status::Fail,
         (Some(_), Some(_)) => Status::Pass,
@@ -786,6 +803,15 @@ mod tests {
         let m = metrics(&[4.0; 200], &[3.0; 50]);
         assert_eq!(status(&verdicts(&m, &[1, 2, 1], Some(&[50.0])), "PERF-UI-pane-open"), Status::Fail);
         assert_eq!(status(&verdicts(&m, &[1, 1, 1], Some(&[50.0, 140.0])), "PERF-UI-pane-open"), Status::Fail);
+    }
+
+    #[test]
+    fn fewer_pane_opens_than_asked_for_fails() {
+        // The key path opened nothing (as Ctrl on the Mac did): 5 other opens must not pass it.
+        let m = metrics(&[4.0; 200], &[3.0; 50]);
+        let v = verdicts_n(&m, &[1; 5], 15, Some(&[50.0]));
+        assert_eq!(status(&v, "PERF-UI-pane-open"), Status::Fail);
+        assert!(v[2].value.contains("5 of 15"), "{}", v[2].value);
     }
 
     #[test]

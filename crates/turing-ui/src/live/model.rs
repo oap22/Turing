@@ -108,6 +108,8 @@ pub struct Model {
     pub series: HashMap<RunId, RunSeries>,
     /// Live points for runs whose chart data is on its way; applied when it arrives.
     pending: HashMap<RunId, Vec<(f64, f64, Vec<(String, Option<f64>)>)>>,
+    /// Runs a pane draws. A point for any other run is kept with no redraw.
+    shown: std::collections::HashSet<RunId>,
     /// Frames that came before a lower seq still on its way (turingd sends a resume's replay
     /// after newer live frames). Applied in order when the hole fills.
     ahead: std::collections::BTreeMap<u64, String>,
@@ -156,7 +158,7 @@ impl Model {
             }
         }
         let s: Snapshot = serde_json::from_slice(bytes)?;
-        Ok(Self { seq: s.seq, batches: s.batches, runs: s.runs, sys: s.sys_current, sys_hist: s.sys_recent, series: HashMap::new(), pending: HashMap::new(), ahead: Default::default(), ahead_since_ms: None })
+        Ok(Self { seq: s.seq, batches: s.batches, runs: s.runs, sys: s.sys_current, sys_hist: s.sys_recent, series: HashMap::new(), pending: HashMap::new(), shown: Default::default(), ahead: Default::default(), ahead_since_ms: None })
     }
 
     pub fn run(&self, id: &RunId) -> Option<&Run> {
@@ -167,11 +169,22 @@ impl Model {
         self.batches.iter().find(|b| &b.id == id)
     }
 
-    /// Apply one `/ws` text message.
     /// Drop all chart data, as if none had been asked for (the bench's cold pane open).
     pub fn forget_series(&mut self) {
         self.series.clear();
         self.pending.clear();
+        self.shown.clear();
+    }
+
+    /// A pane draws this run's chart data: its new points redraw the window.
+    pub fn show(&mut self, id: &RunId) {
+        if !self.shown.contains(id) {
+            self.shown.insert(id.clone());
+        }
+    }
+
+    pub fn is_shown(&self, id: &RunId) -> bool {
+        self.shown.contains(id)
     }
 
     /// The UI asked for this run's chart data: keep its live points until the data arrives.
@@ -193,6 +206,7 @@ impl Model {
         self.series.insert(id, s);
     }
 
+    /// Apply one `/ws` text message.
     pub fn apply(&mut self, msg: &str) -> Applied {
         let mut out = self.apply_one(msg);
         if out == Applied::Resync {
@@ -305,7 +319,7 @@ impl Model {
                 let values: Vec<(String, Option<f64>)> = pt.v.into_iter().map(|(k, v)| (k, v.as_f64())).collect();
                 if let Some(s) = self.series.get_mut(&pt.id) {
                     s.put(pt.step, pt.wall, &values);
-                    return Applied::Changed;
+                    return if self.shown.contains(&pt.id) { Applied::Changed } else { Applied::Nothing };
                 }
                 if let Some(p) = self.pending.get_mut(&pt.id) {
                     if p.len() < PENDING_KEEP {
@@ -464,6 +478,21 @@ mod tests {
     }
 
     #[test]
+    fn a_point_for_a_run_no_pane_shows_is_kept_without_a_redraw() {
+        // Chart data loaded ahead for 120 runs must not redraw the window on each point.
+        let mut m = Model::from_snapshot(SNAPSHOT).unwrap();
+        let id = RunId("gh395_mem_practice~bundle_s10".into());
+        let bin = RunSeries::decode(include_bytes!("../../fixtures/series-bundle_s10.bin")).unwrap();
+        let last = *bin.steps.last().unwrap();
+        m.insert_series(id.clone(), bin);
+        let pt = |seq: u64, step: f64| format!(r#"{{"t":"pt","seq":{seq},"id":"{}","step":{step},"wall":1.0,"v":{{"episode/eval_score":5.0}}}}"#, id.0);
+        assert_eq!(m.apply(&pt(132249, last + 10.0)), Applied::Nothing);
+        assert_eq!(*m.series[&id].steps.last().unwrap(), last + 10.0);
+        m.show(&id);
+        assert_eq!(m.apply(&pt(132250, last + 20.0)), Applied::Changed);
+    }
+
+    #[test]
     fn resync_asks_for_a_new_snapshot() {
         let mut m = Model::from_snapshot(SNAPSHOT).unwrap();
         assert_eq!(m.apply(r#"{"t":"resync","seq":1}"#), Applied::Resync);
@@ -475,6 +504,7 @@ mod tests {
         let id = RunId("gh395_mem_practice~bundle_s10".into());
         let bin = include_bytes!("../../fixtures/series-bundle_s10.bin");
         m.series.insert(id.clone(), RunSeries::decode(bin).unwrap());
+        m.show(&id); // a Chart draws it
 
         let pt = r#"{"t":"pt","seq":132249,"id":"gh395_mem_practice~bundle_s10","step":410000,"wall":1796361400.0,"v":{"episode/eval_score":-2.0,"train/loss":null}}"#;
         assert_eq!(m.apply(pt), Applied::Changed);
@@ -502,6 +532,7 @@ mod tests {
         // turingd sends one `pt` per metrics line; a train line and an episode line can share a step.
         let mut m = Model::from_snapshot(SNAPSHOT).unwrap();
         let id = loaded(&mut m);
+        m.show(&id); // a Chart draws it
         let last = *m.series[&id].steps.last().unwrap();
         let pt = format!(r#"{{"t":"pt","seq":132249,"id":"{}","step":{last},"wall":1.0,"v":{{"episode/eval_score":7.5}}}}"#, id.0);
         assert_eq!(m.apply(&pt), Applied::Changed);
@@ -519,6 +550,7 @@ mod tests {
         // SPEC.md §7.2: a resumed logdir's steps go backwards once; newest wins.
         let mut m = Model::from_snapshot(SNAPSHOT).unwrap();
         let id = loaded(&mut m);
+        m.show(&id); // a Chart draws it
         let steps = m.series[&id].steps.clone();
         let back = steps[100];
         let pt = format!(r#"{{"t":"pt","seq":132249,"id":"{}","step":{back},"wall":1.0,"v":{{"episode/eval_score":1.25}}}}"#, id.0);
