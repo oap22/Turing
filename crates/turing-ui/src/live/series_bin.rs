@@ -86,7 +86,11 @@ impl RunSeries {
                 return;
             }
             if step < last {
-                let keep = self.steps.partition_point(|&s| s < step);
+                // Pop from the end: after a resume the steps are not sorted, so no binary search.
+                let mut keep = self.steps.len();
+                while keep > 0 && self.steps[keep - 1] >= step {
+                    keep -= 1;
+                }
                 self.steps.truncate(keep);
                 self.times.truncate(keep);
                 for (_, col) in &mut self.metrics {
@@ -107,6 +111,18 @@ mod tests {
     use super::*;
 
     const BIN: &[u8] = include_bytes!("../../fixtures/series-bundle_s10.bin");
+
+    #[test]
+    fn a_lower_step_cuts_back_even_when_steps_are_not_sorted() {
+        // After a resume turingd appends the new attempt's lower steps without sorting.
+        let mut s = RunSeries::default();
+        for step in [100.0, 200.0, 300.0, 150.0, 250.0] {
+            s.push(step, 0.0, &[("x".into(), Some(step))]);
+        }
+        s.put(200.0, 0.0, &[("x".into(), Some(-1.0))]);
+        assert_eq!(s.steps, vec![100.0, 200.0, 300.0, 150.0, 200.0]);
+        assert_eq!(s.get("x").unwrap(), &[100.0, 200.0, 300.0, 150.0, -1.0]);
+    }
 
     #[test]
     fn decodes_steps_times_and_eval_score_of_a_real_run() {

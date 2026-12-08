@@ -54,11 +54,13 @@ impl Live {
         })
     }
 
-    /// Ask for one run's chart data. Fetched once; live `pt` messages keep it current.
+    /// Ask for one run's chart data. Fetched once per snapshot; live `pt` messages keep it
+    /// current. Cheap to call on every frame.
     pub fn want_series(&mut self, id: &RunId, cx: &mut Context<Self>) {
         if !self.asked.insert(id.clone()) {
             return;
         }
+        self.model.want(id);
         let url = format!("{}/api/runs/{}/series.bin", self.base, encode(&id.0));
         let http = self.http.clone();
         let id = id.clone();
@@ -66,13 +68,11 @@ impl Live {
             let got = get(&http, &url).await.and_then(|b| RunSeries::decode(&b));
             this.update(cx, |live, cx| match got {
                 Ok(s) => {
-                    live.model.series.insert(id, s);
+                    live.model.insert_series(id, s);
                     cx.notify();
                 }
-                Err(e) => {
-                    log::warn!("series for {}: {e:#}", id.0);
-                    live.asked.remove(&id);
-                }
+                // Not asked again until the next snapshot: the panes ask on every frame.
+                Err(e) => log::warn!("series for {}: {e:#}", id.0),
             })
             .ok();
         })
@@ -130,6 +130,11 @@ async fn run(this: WeakEntity<Live>, cx: &mut AsyncApp) {
                         Applied::Resync => return true,
                         Applied::Nothing => {}
                     }
+                }
+                // Data is flowing again: clear "reconnecting" (a resume needs no new snapshot).
+                if l.status != Status::Live {
+                    l.status = Status::Live;
+                    changed = true;
                 }
                 if changed {
                     cx.notify();

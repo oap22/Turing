@@ -42,7 +42,7 @@ impl RunState {
             "queued" => Self::Queued,
             "done-clean" => Self::Done,
             "done-warn" => Self::Warn,
-            "failed" => Self::Failed,
+            "failed" | "interrupted" => Self::Failed,
             _ => Self::Other,
         }
     }
@@ -55,7 +55,8 @@ pub fn runs_groups(m: &Model) -> Vec<RunsGroup> {
     for r in m.runs.iter().filter(|r| !r.is_past_attempt) {
         let row = runs_row(r);
         let running = row.state == RunState::Running;
-        let started = r.started_at.unwrap_or(0.0);
+        // Not started yet (queued) counts as newest: it is the work still to come.
+        let started = r.started_at.unwrap_or(f64::MAX);
         match groups.iter_mut().find(|(g, _, _)| g.batch == r.batch_id) {
             Some((g, any_running, newest)) => {
                 g.rows.push(row);
@@ -75,9 +76,36 @@ pub fn runs_groups(m: &Model) -> Vec<RunsGroup> {
     groups.sort_by(|a, b| b.1.cmp(&a.1).then(b.2.total_cmp(&a.2)));
     let mut out: Vec<RunsGroup> = groups.into_iter().map(|(g, _, _)| g).collect();
     for g in &mut out {
-        g.rows.sort_by(|a, b| a.name.cmp(&b.name));
+        g.rows.sort_by(|a, b| (b.state == RunState::Running).cmp(&(a.state == RunState::Running)).then_with(|| natural(&a.name, &b.name)));
     }
     out
+}
+
+/// Compare names with their numbers as numbers: `s2` before `s10`.
+fn natural(a: &str, b: &str) -> std::cmp::Ordering {
+    fn chunks(s: &str) -> Vec<(bool, &str)> {
+        let mut v = vec![];
+        let mut start = 0;
+        let b = s.as_bytes();
+        for i in 1..=b.len() {
+            if i == b.len() || b[i].is_ascii_digit() != b[i - 1].is_ascii_digit() {
+                v.push((b[start].is_ascii_digit(), &s[start..i]));
+                start = i;
+            }
+        }
+        v
+    }
+    let (ca, cb) = (chunks(a), chunks(b));
+    for (x, y) in ca.iter().zip(&cb) {
+        let o = match (x, y) {
+            ((true, x), (true, y)) => x.trim_start_matches('0').len().cmp(&y.trim_start_matches('0').len()).then(x.trim_start_matches('0').cmp(y.trim_start_matches('0'))),
+            ((_, x), (_, y)) => x.cmp(y),
+        };
+        if o.is_ne() {
+            return o;
+        }
+    }
+    ca.len().cmp(&cb.len())
 }
 
 fn runs_row(r: &Run) -> RunsRow {
@@ -205,7 +233,7 @@ mod tests {
     #[test]
     fn a_running_run_shows_progress_and_puts_its_batch_first() {
         let mut m = Model::from_snapshot(SNAPSHOT).unwrap();
-        let msg = r#"{"t":"run","seq":132249,"id":"gh395_mem_practice~carry_s13","batch_id":"gh395_mem_practice","name":"carry_s13","variant":"carry","seed":13,"state":"training","step":205000,"total_steps":410000,"eval_score":1.5,"fps_now":61.7,"eta_secs":1920.0,"started_at":1796600000.0}"#;
+        let msg = r#"{"t":"run","seq":132249,"id":"gh395_mem_practice~carry_s13","batch_id":"gh395_mem_practice","name":"carry_s13","variant":"carry","seed":13,"state":"training","step":205000,"total_steps":410000,"eval_score":1.5,"fps_now":61.7,"eta_secs":1920.0,"started_at":1796000000.0}"#;
         m.apply(msg);
         let g = runs_groups(&m);
         assert_eq!(g[0].title, "gh395_mem_practice");
@@ -213,6 +241,15 @@ mod tests {
         assert_eq!(r.state, RunState::Running);
         assert_eq!(r.progress, Some(0.5));
         assert_eq!(r.detail, "step 205k / 410k · ETA 32 min · 62 fps");
+    }
+
+    #[test]
+    fn in_a_batch_running_runs_come_first_and_seeds_sort_as_numbers() {
+        let mut m = Model::default();
+        m.runs = vec![run("B~a_s10", "B", "a", 10), run("B~a_s2", "B", "a", 2), run("B~a_s3", "B", "a", 3)];
+        m.runs[2].state = "training".into();
+        let names: Vec<_> = runs_groups(&m)[0].rows.iter().map(|r| r.name.clone()).collect();
+        assert_eq!(names, ["B~a_s3", "B~a_s2", "B~a_s10"]);
     }
 
     #[test]
@@ -225,7 +262,8 @@ mod tests {
         assert_eq!(RunState::of("done-clean"), RunState::Done);
         assert_eq!(RunState::of("done-warn"), RunState::Warn);
         assert_eq!(RunState::of("failed"), RunState::Failed);
-        for s in ["interrupted", "refused", "unknown", "resumed-set-aside"] {
+        assert_eq!(RunState::of("interrupted"), RunState::Failed);
+        for s in ["refused", "unknown", "resumed-set-aside"] {
             assert_eq!(RunState::of(s), RunState::Other, "{s}");
         }
     }

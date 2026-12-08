@@ -66,10 +66,9 @@ impl Shell {
             let run_name = l.model.run(&pick).map(|r| r.name.clone()).unwrap_or_default();
             (chart_variants(&l.model, &pick, KEY, BUCKETS), run_name, missing)
         };
-        // Ask for each run's data once per app run: a failing request must not repeat every frame.
-        let ask: Vec<RunId> = missing.into_iter().filter(|r| self.series_asked.borrow_mut().insert(r.clone())).collect();
-        if !ask.is_empty() {
-            live.update(cx, |l, cx| ask.iter().for_each(|r| l.want_series(r, cx)));
+        // `want_series` asks once per snapshot, so a refetched snapshot loads the data again.
+        if !missing.is_empty() {
+            live.update(cx, |l, cx| missing.iter().for_each(|r| l.want_series(r, cx)));
         }
         if lines.is_empty() {
             return note(format!("No eval score yet for {run_name}"));

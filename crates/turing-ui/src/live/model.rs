@@ -106,7 +106,18 @@ pub struct Model {
     pub sys_hist: SysHistory,
     /// Chart data of the runs the UI has asked for; live `pt` messages extend them.
     pub series: HashMap<RunId, RunSeries>,
+    /// Live points for runs whose chart data is on its way; applied when it arrives.
+    pending: HashMap<RunId, Vec<(f64, f64, Vec<(String, Option<f64>)>)>>,
+    /// Frames that came before a lower seq still on its way (turingd sends a resume's replay
+    /// after newer live frames). Applied in order when the hole fills.
+    ahead: std::collections::BTreeMap<u64, String>,
 }
+
+/// Frames to hold for a hole before calling it lost and fetching the snapshot.
+const AHEAD_KEEP: usize = 256;
+
+/// Points kept per run while its chart data loads (a few seconds of training at most).
+const PENDING_KEEP: usize = 4096;
 
 /// What one live message did to the model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,7 +150,7 @@ impl Model {
             }
         }
         let s: Snapshot = serde_json::from_slice(bytes)?;
-        Ok(Self { seq: s.seq, batches: s.batches, runs: s.runs, sys: s.sys_current, sys_hist: s.sys_recent, series: HashMap::new() })
+        Ok(Self { seq: s.seq, batches: s.batches, runs: s.runs, sys: s.sys_current, sys_hist: s.sys_recent, series: HashMap::new(), pending: HashMap::new(), ahead: Default::default() })
     }
 
     pub fn run(&self, id: &RunId) -> Option<&Run> {
@@ -151,7 +162,48 @@ impl Model {
     }
 
     /// Apply one `/ws` text message.
+    /// The UI asked for this run's chart data: keep its live points until the data arrives.
+    pub fn want(&mut self, id: &RunId) {
+        if !self.series.contains_key(id) {
+            self.pending.entry(id.clone()).or_default();
+        }
+    }
+
+    /// The run's chart data arrived: add the live points it does not have yet.
+    pub fn insert_series(&mut self, id: RunId, mut s: RunSeries) {
+        let last = s.steps.last().copied().unwrap_or(f64::NEG_INFINITY);
+        for (step, wall, values) in self.pending.remove(&id).unwrap_or_default() {
+            if step > last {
+                s.put(step, wall, &values);
+            }
+        }
+        self.series.insert(id, s);
+    }
+
     pub fn apply(&mut self, msg: &str) -> Applied {
+        let mut out = self.apply_one(msg);
+        if out == Applied::Resync {
+            self.ahead.clear();
+            return out;
+        }
+        loop {
+            while self.ahead.first_key_value().is_some_and(|(&q, _)| q <= self.seq) {
+                self.ahead.pop_first();
+            }
+            let Some(next) = self.ahead.remove(&(self.seq + 1)) else { break };
+            match self.apply_one(&next) {
+                Applied::Changed => out = Applied::Changed,
+                Applied::Resync => {
+                    self.ahead.clear();
+                    return Applied::Resync;
+                }
+                Applied::Nothing => {}
+            }
+        }
+        out
+    }
+
+    fn apply_one(&mut self, msg: &str) -> Applied {
         #[derive(Deserialize)]
         struct Head {
             t: String,
@@ -163,16 +215,19 @@ impl Model {
             return Applied::Resync;
         }
         if head.t == "hello" {
-            return Applied::Nothing;
+            // A lower seq than ours: turingd restarted and counts from 1 again.
+            return if self.seq > 0 && head.seq < self.seq { Applied::Resync } else { Applied::Nothing };
         }
         if head.seq <= self.seq {
             return Applied::Nothing;
         }
-        // turingd numbers every broadcast and sends it to every client, so a jump means a missed
-        // message (a reconnect race, or a full queue). The snapshot puts the model right again.
+        // turingd numbers every broadcast and sends it to every client, so a jump means a frame
+        // still on its way (a resume replays after newer live frames) or a lost one (a full
+        // queue). Hold it; if the hole does not fill, the snapshot puts the model right again.
         // `log` and `proc` reuse the current seq; they are not used yet and must skip this filter.
         if self.seq > 0 && head.seq > self.seq + 1 {
-            return Applied::Resync;
+            self.ahead.insert(head.seq, msg.to_string());
+            return if self.ahead.len() > AHEAD_KEEP { Applied::Resync } else { Applied::Nothing };
         }
         self.seq = head.seq;
         match head.t.as_str() {
@@ -225,10 +280,17 @@ impl Model {
                     v: serde_json::Map<String, serde_json::Value>,
                 }
                 let Ok(pt) = serde_json::from_str::<Pt>(msg) else { return Applied::Nothing };
-                let Some(s) = self.series.get_mut(&pt.id) else { return Applied::Nothing };
                 let values: Vec<(String, Option<f64>)> = pt.v.into_iter().map(|(k, v)| (k, v.as_f64())).collect();
-                s.put(pt.step, pt.wall, &values);
-                Applied::Changed
+                if let Some(s) = self.series.get_mut(&pt.id) {
+                    s.put(pt.step, pt.wall, &values);
+                    return Applied::Changed;
+                }
+                if let Some(p) = self.pending.get_mut(&pt.id) {
+                    if p.len() < PENDING_KEEP {
+                        p.push((pt.step, pt.wall, values));
+                    }
+                }
+                Applied::Nothing
             }
             _ => Applied::Nothing,
         }
@@ -310,18 +372,58 @@ mod tests {
     }
 
     #[test]
-    fn a_gap_in_seq_means_a_missed_message_so_fetch_the_snapshot() {
-        // Reconnect race (contract-tests session): the client saw 4, then frames 7, 5, 6, 7 arrive.
+    fn frames_that_arrive_early_wait_for_the_missing_ones_then_apply_in_order() {
+        // Resume race, seen live: the client is at 4; turingd sends live frame 7 before it
+        // replays 5 and 6, then sends 7 again in the replay.
         let run = |seq: u64| format!(r#"{{"t":"run","seq":{seq},"id":"B~r{seq}","batch_id":"B","name":"r{seq}","state":"training"}}"#);
         let mut m = Model::default();
         m.seq = 4;
-        assert_eq!(m.apply(&run(7)), Applied::Resync);
+        assert_eq!(m.apply(&run(7)), Applied::Nothing);
         assert_eq!(m.seq, 4);
         assert!(m.runs.is_empty());
         assert_eq!(m.apply(&run(5)), Applied::Changed);
         assert_eq!(m.apply(&run(6)), Applied::Changed);
-        assert_eq!(m.apply(&run(7)), Applied::Changed);
+        assert_eq!(m.seq, 7, "6 lets the waiting 7 apply");
         assert_eq!(m.runs.len(), 3);
+        assert_eq!(m.apply(&run(7)), Applied::Nothing);
+        assert_eq!(m.runs.len(), 3);
+    }
+
+    #[test]
+    fn a_message_that_never_comes_means_fetch_the_snapshot() {
+        // turingd drops frames for a slow client; the hole never fills.
+        let run = |seq: u64| format!(r#"{{"t":"run","seq":{seq},"id":"B~r{seq}","batch_id":"B","name":"r{seq}","state":"training"}}"#);
+        let mut m = Model::default();
+        m.seq = 4;
+        let got: Vec<Applied> = (6..6 + 300).map(|q| m.apply(&run(q))).collect();
+        assert!(got.contains(&Applied::Resync));
+        assert_eq!(m.seq, 4);
+    }
+
+    #[test]
+    fn a_restarted_server_says_hello_with_a_lower_seq_so_fetch_the_snapshot() {
+        // turingd's seq starts at 1 after a restart; the old seq would hide every new message.
+        let mut m = Model::from_snapshot(SNAPSHOT).unwrap();
+        assert_eq!(m.apply(r#"{"t":"hello","seq":3,"v":1}"#), Applied::Resync);
+        assert_eq!(m.apply(r#"{"t":"hello","seq":132300,"v":1}"#), Applied::Nothing);
+    }
+
+    #[test]
+    fn points_that_arrive_while_the_chart_data_loads_are_kept() {
+        let mut m = Model::from_snapshot(SNAPSHOT).unwrap();
+        let id = RunId("gh395_mem_practice~bundle_s10".into());
+        m.want(&id);
+        let bin = RunSeries::decode(include_bytes!("../../fixtures/series-bundle_s10.bin")).unwrap();
+        let last = *bin.steps.last().unwrap();
+        let pt = |seq: u64, step: f64| format!(r#"{{"t":"pt","seq":{seq},"id":"{}","step":{step},"wall":1.0,"v":{{"episode/eval_score":5.0}}}}"#, id.0);
+        // one point the fetched data already has, one it does not
+        assert_eq!(m.apply(&pt(132249, last)), Applied::Nothing);
+        assert_eq!(m.apply(&pt(132250, last + 1000.0)), Applied::Nothing);
+        m.insert_series(id.clone(), bin);
+        let s = &m.series[&id];
+        assert_eq!(s.steps.len(), 192);
+        assert_eq!(*s.steps.last().unwrap(), last + 1000.0);
+        assert_eq!(*s.get("episode/eval_score").unwrap().last().unwrap(), 5.0);
     }
 
     #[test]

@@ -172,6 +172,13 @@ pub struct UndoClose {
     pub at: Instant,
 }
 
+fn spec(t: &Tree) -> Spec {
+    match t {
+        Tree::Pane(k) => Spec::P(*k),
+        Tree::Split { dir, a, a_grow, b, b_grow } => Spec::S(*dir, Box::new(spec(a)), *a_grow, Box::new(spec(b)), *b_grow),
+    }
+}
+
 pub struct Panes {
     pub sections: Vec<Section>,
     pub panes: BTreeMap<PaneId, Pane>,
@@ -334,15 +341,21 @@ impl Panes {
         Layout { sections }
     }
 
+    /// Show the kept sections whose machine the app knows now (a device came online),
+    /// so they are not saved twice.
+    pub fn revive_kept(&mut self) {
+        let (back, still): (Vec<_>, Vec<_>) = std::mem::take(&mut self.kept).into_iter().partition(|sl| crate::data::machine_index(&sl.machine).is_some());
+        self.kept = still;
+        for sl in back {
+            if let Some(m) = crate::data::machine_index(&sl.machine) {
+                self.add_section(m, spec(&sl.tree), sl.grow);
+            }
+        }
+    }
+
     /// Replace the Panes view's sections with a saved layout. Sections for machines
     /// the app does not know are not shown, but `layout()` keeps them.
     pub fn restore(&mut self, l: &Layout) {
-        fn spec(t: &Tree) -> Spec {
-            match t {
-                Tree::Pane(k) => Spec::P(*k),
-                Tree::Split { dir, a, a_grow, b, b_grow } => Spec::S(*dir, Box::new(spec(a)), *a_grow, Box::new(spec(b)), *b_grow),
-            }
-        }
         let mut gone = vec![];
         self.sections.retain(|s| {
             if s.ws.is_none() {
@@ -1065,6 +1078,22 @@ mod tests {
         let saved = p.layout();
         assert_eq!(saved.sections.len(), 2);
         assert_eq!(saved.sections[1], gone);
+    }
+
+    #[test]
+    fn a_kept_section_comes_back_once_when_its_machine_appears() {
+        let gone = SectionLayout { machine: "gone-box".into(), grow: 1.0, tree: Tree::Pane(Kind::Health) };
+        let mut p = Panes::empty();
+        p.restore(&Layout { sections: vec![gone] });
+        let mut ms = crate::data::machines();
+        let mut extra = crate::data::machines().remove(0);
+        extra.name = "gone-box";
+        ms.push(extra);
+        crate::data::set_mnames(&ms);
+        p.revive_kept();
+        assert_eq!(panes_view_kinds(&p), vec![(3, Kind::Health)]);
+        let names: Vec<String> = p.layout().sections.into_iter().map(|s| s.machine).collect();
+        assert_eq!(names, vec!["gone-box".to_string()]);
     }
 
     #[test]
