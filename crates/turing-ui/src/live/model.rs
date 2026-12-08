@@ -111,7 +111,13 @@ pub struct Model {
     /// Frames that came before a lower seq still on its way (turingd sends a resume's replay
     /// after newer live frames). Applied in order when the hole fills.
     ahead: std::collections::BTreeMap<u64, String>,
+    /// Server time (`srv_ms`) of the first frame held for the current hole.
+    ahead_since_ms: Option<u64>,
 }
+
+/// How long (server time) a hole may stay open before it counts as lost. turingd drops
+/// frames for a slow client with no resync, and the hole never fills on that connection.
+const HOLD_MS: u64 = 2000;
 
 /// Frames to hold for a hole before calling it lost and fetching the snapshot.
 const AHEAD_KEEP: usize = 256;
@@ -150,7 +156,7 @@ impl Model {
             }
         }
         let s: Snapshot = serde_json::from_slice(bytes)?;
-        Ok(Self { seq: s.seq, batches: s.batches, runs: s.runs, sys: s.sys_current, sys_hist: s.sys_recent, series: HashMap::new(), pending: HashMap::new(), ahead: Default::default() })
+        Ok(Self { seq: s.seq, batches: s.batches, runs: s.runs, sys: s.sys_current, sys_hist: s.sys_recent, series: HashMap::new(), pending: HashMap::new(), ahead: Default::default(), ahead_since_ms: None })
     }
 
     pub fn run(&self, id: &RunId) -> Option<&Run> {
@@ -173,7 +179,8 @@ impl Model {
     pub fn insert_series(&mut self, id: RunId, mut s: RunSeries) {
         let last = s.steps.last().copied().unwrap_or(f64::NEG_INFINITY);
         for (step, wall, values) in self.pending.remove(&id).unwrap_or_default() {
-            if step > last {
+            // `>=`: the same step merges (an eval line written after the file was read).
+            if step >= last {
                 s.put(step, wall, &values);
             }
         }
@@ -184,6 +191,7 @@ impl Model {
         let mut out = self.apply_one(msg);
         if out == Applied::Resync {
             self.ahead.clear();
+            self.ahead_since_ms = None;
             return out;
         }
         loop {
@@ -195,10 +203,14 @@ impl Model {
                 Applied::Changed => out = Applied::Changed,
                 Applied::Resync => {
                     self.ahead.clear();
+                    self.ahead_since_ms = None;
                     return Applied::Resync;
                 }
                 Applied::Nothing => {}
             }
+        }
+        if self.ahead.is_empty() {
+            self.ahead_since_ms = None;
         }
         out
     }
@@ -209,6 +221,8 @@ impl Model {
             t: String,
             #[serde(default)]
             seq: u64,
+            #[serde(default)]
+            srv_ms: u64,
         }
         let Ok(head) = serde_json::from_str::<Head>(msg) else { return Applied::Nothing };
         if head.t == "resync" {
@@ -227,7 +241,9 @@ impl Model {
         // `log` and `proc` reuse the current seq; they are not used yet and must skip this filter.
         if self.seq > 0 && head.seq > self.seq + 1 {
             self.ahead.insert(head.seq, msg.to_string());
-            return if self.ahead.len() > AHEAD_KEEP { Applied::Resync } else { Applied::Nothing };
+            let since = *self.ahead_since_ms.get_or_insert(head.srv_ms);
+            let lost = self.ahead.len() > AHEAD_KEEP || head.srv_ms.saturating_sub(since) > HOLD_MS;
+            return if lost { Applied::Resync } else { Applied::Nothing };
         }
         self.seq = head.seq;
         match head.t.as_str() {
@@ -390,6 +406,18 @@ mod tests {
     }
 
     #[test]
+    fn a_hole_that_stays_open_two_seconds_means_fetch_the_snapshot() {
+        // turingd drops a sys tick for a slow client and sends no resync; on an idle server
+        // the next frames come once a second, so a count limit alone would wait minutes.
+        let sys = |seq: u64, ms: u64| format!(r#"{{"t":"sys","seq":{seq},"srv_ms":{ms},"ts":1.0}}"#);
+        let mut m = Model::default();
+        m.seq = 1001;
+        assert_eq!(m.apply(&sys(1003, 10_000)), Applied::Nothing);
+        assert_eq!(m.apply(&sys(1004, 11_000)), Applied::Nothing);
+        assert_eq!(m.apply(&sys(1005, 12_001)), Applied::Resync);
+    }
+
+    #[test]
     fn a_message_that_never_comes_means_fetch_the_snapshot() {
         // turingd drops frames for a slow client; the hole never fills.
         let run = |seq: u64| format!(r#"{{"t":"run","seq":{seq},"id":"B~r{seq}","batch_id":"B","name":"r{seq}","state":"training"}}"#);
@@ -424,6 +452,9 @@ mod tests {
         assert_eq!(s.steps.len(), 192);
         assert_eq!(*s.steps.last().unwrap(), last + 1000.0);
         assert_eq!(*s.get("episode/eval_score").unwrap().last().unwrap(), 5.0);
+        // The same step as the fetched data's last: the eval line came after the file was read.
+        let evals = s.get("episode/eval_score").unwrap();
+        assert_eq!(evals[evals.len() - 2], 5.0);
     }
 
     #[test]

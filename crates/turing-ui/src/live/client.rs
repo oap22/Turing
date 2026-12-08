@@ -34,6 +34,8 @@ pub struct Live {
     http: Arc<dyn HttpClient>,
     /// Runs whose series is loaded or on its way.
     asked: HashSet<RunId>,
+    /// Counts snapshots, so chart data fetched for an older one is dropped.
+    snap_no: u64,
 }
 
 impl Live {
@@ -50,7 +52,7 @@ impl Live {
     pub fn start_at(base: String, http: Arc<dyn HttpClient>, cx: &mut App) -> Entity<Self> {
         cx.new(|cx: &mut Context<Self>| {
             cx.spawn(async move |this, cx| run(this, cx).await).detach();
-            Self { model: Model::default(), status: Status::Connecting, base, http, asked: HashSet::new() }
+            Self { model: Model::default(), status: Status::Connecting, base, http, asked: HashSet::new(), snap_no: 0 }
         })
     }
 
@@ -64,17 +66,38 @@ impl Live {
         let url = format!("{}/api/runs/{}/series.bin", self.base, encode(&id.0));
         let http = self.http.clone();
         let id = id.clone();
+        let snap_no = self.snap_no;
         cx.spawn(async move |this, cx| {
             let got = get(&http, &url).await.and_then(|b| RunSeries::decode(&b));
-            this.update(cx, |live, cx| match got {
-                Ok(s) => {
-                    live.model.insert_series(id, s);
-                    cx.notify();
-                }
-                // Not asked again until the next snapshot: the panes ask on every frame.
-                Err(e) => log::warn!("series for {}: {e:#}", id.0),
-            })
-            .ok();
+            let failed = this
+                .update(cx, |live, cx| {
+                    if live.snap_no != snap_no {
+                        return false; // a newer snapshot replaced the model; the panes ask again
+                    }
+                    match got {
+                        Ok(s) => {
+                            live.model.insert_series(id.clone(), s);
+                            cx.notify();
+                            false
+                        }
+                        Err(e) => {
+                            log::warn!("series for {}: {e:#}", id.0);
+                            true
+                        }
+                    }
+                })
+                .unwrap_or(false);
+            // Let the panes ask again in 5 s (they ask on every frame, so not sooner).
+            if failed {
+                cx.background_executor().timer(Duration::from_secs(5)).await;
+                this.update(cx, |live, cx| {
+                    if live.snap_no == snap_no {
+                        live.asked.remove(&id);
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }
         })
         .detach();
     }
@@ -93,6 +116,7 @@ async fn run(this: WeakEntity<Live>, cx: &mut AsyncApp) {
                         // miss points, so drop them and let the panes ask again.
                         fresh.series.clear();
                         l.asked.clear();
+                        l.snap_no += 1;
                         l.model = fresh;
                         l.status = Status::Live;
                         cx.notify();

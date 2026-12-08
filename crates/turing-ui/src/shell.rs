@@ -465,6 +465,10 @@ impl Shell {
     /// The real app's start: no panes, then the ones open when it was last closed (ADR 0013).
     pub fn start_saved(&mut self, cx: &mut Context<Self>) {
         self.keep_layout = true;
+        // Only cthulhu runs a Turing server today (Owen, 2026-12-08: "just get cthulhu rn,
+        // the others are offline"). Saved sections for the others are kept, not shown.
+        self.machines.retain(|m| m.name == "cthulhu");
+        data::set_mnames(&self.machines);
         #[cfg(not(target_family = "wasm"))]
         {
             let live = crate::live::client::Live::start(cx);
