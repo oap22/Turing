@@ -10,6 +10,7 @@ mod chart;
 mod chrome;
 mod data;
 mod kinds;
+mod live;
 mod metrics;
 mod motion;
 mod onboarding;
@@ -167,6 +168,10 @@ fn main() {
     let verbose = std::env::var_os("RUST_LOG").is_some();
     log::set_boxed_logger(Box::new(Logger { verbose })).ok();
     log::set_max_level(log::LevelFilter::Info);
+    if std::env::args().any(|x| x == "--live-check") {
+        live::check::run(gpui_platform::application());
+        return;
+    }
 
     let t = web_time::Instant::now();
     let series = Arc::new(chart::Series::generate());

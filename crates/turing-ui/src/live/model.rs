@@ -1,0 +1,327 @@
+//! `turingd`'s snapshot and WebSocket messages as typed structs.
+//!
+//! Field names follow `crates/turingd/src/adapters/mod.rs` (RunSummary, BatchSummary)
+//! and `GET /api/snapshot`. Every field the UI does not need is ignored, and every
+//! field it does need has a default, so a newer `turingd` does not break the client.
+
+use crate::live::series_bin::RunSeries;
+use serde::Deserialize;
+use std::collections::HashMap;
+
+/// A run's key in turingd: `<job_folder>[~<batch_subpath>]~<run_name>`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize, Default)]
+#[serde(transparent)]
+pub struct RunId(pub String);
+
+/// A batch's key in turingd: `<job_folder>[~<batch_subpath>]`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize, Default)]
+#[serde(transparent)]
+pub struct BatchId(pub String);
+
+/// One batch (BatchSummary): a queue of runs that share a commit.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Batch {
+    pub id: BatchId,
+    pub job_folder: String,
+    pub subpath: String,
+    pub issue: Option<String>,
+    pub canary: bool,
+    pub slots: u32,
+    pub paused: bool,
+    pub queue_state: Option<String>,
+    pub queue_reason: Option<String>,
+    pub running_count: u32,
+    pub scoring_count: u32,
+    pub queued_count: u32,
+    pub done_count: u32,
+    pub failed_count: u32,
+    pub total_count: u32,
+}
+
+/// One run (RunSummary). `state` is turingd's run state (SPEC.md §7), e.g.
+/// `running`, `queued`, `done-clean`, `done-warn`, `failed`, `resumed-set-aside`.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Run {
+    pub id: RunId,
+    pub batch_id: BatchId,
+    pub name: String,
+    pub variant: String,
+    pub seed: Option<i64>,
+    pub issue: Option<String>,
+    pub task: Option<String>,
+    pub state: String,
+    pub is_past_attempt: bool,
+    pub step: Option<u64>,
+    pub total_steps: Option<u64>,
+    pub eval_score: Option<f64>,
+    pub eval_best: Option<f64>,
+    pub fps_now: Option<f64>,
+    pub eta_secs: Option<f64>,
+    pub started_at: Option<f64>,
+    pub ended_at: Option<f64>,
+    /// The last 40 eval scores, oldest first.
+    pub eval_spark: Vec<Option<f64>>,
+}
+
+/// One system sample from Cthulhu (`sys_current`, and each `sys` message).
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Sys {
+    pub ts: f64,
+    pub gpu_util: Option<f64>,
+    pub gpu_mem_used_mb: Option<f64>,
+    pub gpu_mem_total_mb: Option<f64>,
+    pub gpu_power_w: Option<f64>,
+    pub gpu_temp_c: Option<f64>,
+    pub cpu_pct: Option<f64>,
+    pub ram_used_gb: Option<f64>,
+    pub ram_total_gb: Option<f64>,
+    pub disk_free_gb: Option<f64>,
+    pub disk_total_gb: Option<f64>,
+    pub running_trainers: Option<u32>,
+}
+
+/// The last minutes of system samples, columnar like `sys_recent`.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct SysHistory {
+    pub ts: Vec<f64>,
+    pub gpu_util: Vec<Option<f64>>,
+    pub gpu_power_w: Vec<Option<f64>>,
+    pub gpu_temp_c: Vec<Option<f64>>,
+    pub cpu_pct: Vec<Option<f64>>,
+    pub ram_used_gb: Vec<Option<f64>>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Model {
+    /// The last message number applied; `resume` from here after a reconnect.
+    pub seq: u64,
+    pub batches: Vec<Batch>,
+    pub runs: Vec<Run>,
+    pub sys: Option<Sys>,
+    pub sys_hist: SysHistory,
+    /// Chart data of the runs the UI has asked for; live `pt` messages extend them.
+    pub series: HashMap<RunId, RunSeries>,
+}
+
+/// What one live message did to the model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Applied {
+    /// Old, duplicate or unknown message: nothing to redraw.
+    Nothing,
+    Changed,
+    /// The server lost our place: fetch `/api/snapshot` again.
+    Resync,
+}
+
+/// How many system samples to keep (10 minutes at one per second).
+pub const SYS_KEEP: usize = 600;
+
+impl Model {
+    /// Parse `GET /api/snapshot`.
+    pub fn from_snapshot(bytes: &[u8]) -> anyhow::Result<Self> {
+        #[derive(Deserialize)]
+        #[serde(default)]
+        struct Snapshot {
+            seq: u64,
+            batches: Vec<Batch>,
+            runs: Vec<Run>,
+            sys_current: Option<Sys>,
+            sys_recent: SysHistory,
+        }
+        impl Default for Snapshot {
+            fn default() -> Self {
+                Self { seq: 0, batches: vec![], runs: vec![], sys_current: None, sys_recent: SysHistory::default() }
+            }
+        }
+        let s: Snapshot = serde_json::from_slice(bytes)?;
+        Ok(Self { seq: s.seq, batches: s.batches, runs: s.runs, sys: s.sys_current, sys_hist: s.sys_recent, series: HashMap::new() })
+    }
+
+    pub fn run(&self, id: &RunId) -> Option<&Run> {
+        self.runs.iter().find(|r| &r.id == id)
+    }
+
+    pub fn batch(&self, id: &BatchId) -> Option<&Batch> {
+        self.batches.iter().find(|b| &b.id == id)
+    }
+
+    /// Apply one `/ws` text message.
+    pub fn apply(&mut self, msg: &str) -> Applied {
+        #[derive(Deserialize)]
+        struct Head {
+            t: String,
+            #[serde(default)]
+            seq: u64,
+        }
+        let Ok(head) = serde_json::from_str::<Head>(msg) else { return Applied::Nothing };
+        if head.t == "resync" {
+            return Applied::Resync;
+        }
+        if head.t == "hello" {
+            return Applied::Nothing;
+        }
+        if head.seq <= self.seq {
+            return Applied::Nothing;
+        }
+        self.seq = head.seq;
+        match head.t.as_str() {
+            "sys" => {
+                let Ok(s) = serde_json::from_str::<Sys>(msg) else { return Applied::Nothing };
+                let h = &mut self.sys_hist;
+                h.ts.push(s.ts);
+                h.gpu_util.push(s.gpu_util);
+                h.gpu_power_w.push(s.gpu_power_w);
+                h.gpu_temp_c.push(s.gpu_temp_c);
+                h.cpu_pct.push(s.cpu_pct);
+                h.ram_used_gb.push(s.ram_used_gb);
+                if h.ts.len() > SYS_KEEP {
+                    let cut = h.ts.len() - SYS_KEEP;
+                    h.ts.drain(..cut);
+                    h.gpu_util.drain(..cut);
+                    h.gpu_power_w.drain(..cut);
+                    h.gpu_temp_c.drain(..cut);
+                    h.cpu_pct.drain(..cut);
+                    h.ram_used_gb.drain(..cut);
+                }
+                self.sys = Some(s);
+                Applied::Changed
+            }
+            // turingd sends the whole summary on every change (collectors/discovery.rs).
+            "run" => {
+                let Ok(r) = serde_json::from_str::<Run>(msg) else { return Applied::Nothing };
+                match self.runs.iter_mut().find(|x| x.id == r.id) {
+                    Some(x) => *x = r,
+                    None => self.runs.push(r),
+                }
+                Applied::Changed
+            }
+            "batch" => {
+                let Ok(b) = serde_json::from_str::<Batch>(msg) else { return Applied::Nothing };
+                match self.batches.iter_mut().find(|x| x.id == b.id) {
+                    Some(x) => *x = b,
+                    None => self.batches.push(b),
+                }
+                Applied::Changed
+            }
+            "pt" => {
+                #[derive(Deserialize)]
+                struct Pt {
+                    id: RunId,
+                    step: f64,
+                    #[serde(default)]
+                    wall: f64,
+                    #[serde(default)]
+                    v: serde_json::Map<String, serde_json::Value>,
+                }
+                let Ok(pt) = serde_json::from_str::<Pt>(msg) else { return Applied::Nothing };
+                let Some(s) = self.series.get_mut(&pt.id) else { return Applied::Nothing };
+                let values: Vec<(String, Option<f64>)> = pt.v.into_iter().map(|(k, v)| (k, v.as_f64())).collect();
+                s.push(pt.step, pt.wall, &values);
+                Applied::Changed
+            }
+            _ => Applied::Nothing,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SNAPSHOT: &[u8] = include_bytes!("../../fixtures/snapshot.json");
+    /// Recorded from turingd: a `hello`, then one `sys`.
+    const WS: &str = include_str!("../../fixtures/ws-hello-sys.jsonl");
+
+    #[test]
+    fn snapshot_gives_batches_runs_and_cthulhu_now() {
+        let m = Model::from_snapshot(SNAPSHOT).unwrap();
+        assert_eq!(m.seq, 132248);
+        assert_eq!(m.batches.len(), 2);
+        assert_eq!(m.runs.len(), 14);
+
+        let r = m.run(&RunId("gh395_mem_practice~bundle_s10".into())).unwrap();
+        assert_eq!(r.batch_id, BatchId("gh395_mem_practice".into()));
+        assert_eq!((r.variant.as_str(), r.seed, r.state.as_str()), ("bundle", Some(10), "done-clean"));
+        assert_eq!((r.step, r.total_steps), (Some(410000), Some(410000)));
+        assert_eq!(r.eval_spark.len(), 40);
+
+        let b = m.batch(&BatchId("gh395_mem_practice".into())).unwrap();
+        assert_eq!((b.done_count, b.total_count), (12, 12));
+
+        let sys = m.sys.as_ref().unwrap();
+        assert_eq!(sys.gpu_temp_c, Some(57.0));
+        assert_eq!(m.sys_hist.ts.len(), 30);
+    }
+
+    #[test]
+    fn a_live_sys_message_updates_now_and_extends_history() {
+        let mut m = Model::from_snapshot(SNAPSHOT).unwrap();
+        let sys_line = WS.lines().nth(1).unwrap();
+        assert_eq!(m.apply(sys_line), Applied::Changed);
+        assert_eq!(m.seq, 132460);
+        assert_eq!(m.sys.as_ref().unwrap().gpu_temp_c, Some(47.0));
+        assert_eq!(m.sys_hist.ts.len(), 31);
+        assert_eq!(*m.sys_hist.ts.last().unwrap(), 1796757910.2403822);
+        assert_eq!(*m.sys_hist.gpu_temp_c.last().unwrap(), Some(47.0));
+    }
+
+    #[test]
+    fn run_and_batch_messages_replace_the_summary_or_add_a_new_one() {
+        let mut m = Model::from_snapshot(SNAPSHOT).unwrap();
+        let new_run = r#"{"t":"run","seq":132249,"id":"gh395_mem_practice~bundle_s20","batch_id":"gh395_mem_practice","name":"bundle_s20","variant":"bundle","seed":20,"state":"running","step":1000,"total_steps":410000}"#;
+        assert_eq!(m.apply(new_run), Applied::Changed);
+        assert_eq!(m.runs.len(), 15);
+        assert_eq!(m.run(&RunId("gh395_mem_practice~bundle_s20".into())).unwrap().step, Some(1000));
+
+        let changed = r#"{"t":"run","seq":132250,"id":"gh395_mem_practice~bundle_s10","batch_id":"gh395_mem_practice","name":"bundle_s10","variant":"bundle","seed":10,"state":"done-warn","step":410000}"#;
+        assert_eq!(m.apply(changed), Applied::Changed);
+        assert_eq!(m.runs.len(), 15);
+        assert_eq!(m.run(&RunId("gh395_mem_practice~bundle_s10".into())).unwrap().state, "done-warn");
+
+        let batch = r#"{"t":"batch","seq":132251,"id":"gh395_mem_practice","done_count":12,"total_count":13,"running_count":1}"#;
+        assert_eq!(m.apply(batch), Applied::Changed);
+        let b = m.batch(&BatchId("gh395_mem_practice".into())).unwrap();
+        assert_eq!((b.running_count, b.total_count), (1, 13));
+        assert_eq!(m.batches.len(), 2);
+    }
+
+    #[test]
+    fn a_replayed_message_changes_nothing() {
+        let mut m = Model::from_snapshot(SNAPSHOT).unwrap();
+        let sys_line = WS.lines().nth(1).unwrap();
+        assert_eq!(m.apply(sys_line), Applied::Changed);
+        assert_eq!(m.apply(sys_line), Applied::Nothing);
+        assert_eq!(m.sys_hist.ts.len(), 31);
+    }
+
+    #[test]
+    fn resync_asks_for_a_new_snapshot() {
+        let mut m = Model::from_snapshot(SNAPSHOT).unwrap();
+        assert_eq!(m.apply(r#"{"t":"resync","seq":1}"#), Applied::Resync);
+    }
+
+    #[test]
+    fn a_point_extends_a_loaded_run_and_skips_runs_not_loaded() {
+        let mut m = Model::from_snapshot(SNAPSHOT).unwrap();
+        let id = RunId("gh395_mem_practice~bundle_s10".into());
+        let bin = include_bytes!("../../fixtures/series-bundle_s10.bin");
+        m.series.insert(id.clone(), RunSeries::decode(bin).unwrap());
+
+        let pt = r#"{"t":"pt","seq":132249,"id":"gh395_mem_practice~bundle_s10","step":410000,"wall":1796361400.0,"v":{"episode/eval_score":-2.0,"train/loss":null}}"#;
+        assert_eq!(m.apply(pt), Applied::Changed);
+        let s = &m.series[&id];
+        assert_eq!(s.steps.len(), 192);
+        assert_eq!(*s.steps.last().unwrap(), 410000.0);
+        assert_eq!(*s.times.last().unwrap(), 1796361400.0);
+        assert_eq!(*s.get("episode/eval_score").unwrap().last().unwrap(), -2.0);
+        assert!(s.get("episode/eval_length").unwrap().last().unwrap().is_nan());
+        assert!(s.metrics.iter().all(|(_, v)| v.len() == 192));
+
+        let other = r#"{"t":"pt","seq":132250,"id":"gh433_framediff_fp16~framediff_s1","step":5,"wall":1.0,"v":{"x":1.0}}"#;
+        assert_eq!(m.apply(other), Applied::Nothing);
+    }
+}

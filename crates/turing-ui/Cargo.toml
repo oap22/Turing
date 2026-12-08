@@ -16,6 +16,7 @@ path = "src/main.rs"
 gpui = { git = "https://github.com/zed-industries/zed", rev = "344bcda06a42124147911e689684d48a8853ef6b" }
 gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "344bcda06a42124147911e689684d48a8853ef6b", default-features = false }
 anyhow = "1"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 log = "0.4"
 web-time = "1"
@@ -25,6 +26,16 @@ image = { version = "0.25", optional = true, default-features = false, features 
 [features]
 # --screenshot support (headless GPUI + wgpu offscreen renderer); off in the normal build.
 shot = ["gpui/test-support", "gpui_platform/test-support", "dep:gpui_wgpu", "dep:image"]
+
+# Live data from turingd (docs/design/CLIENT-API.md), on Zed's own HTTP stack:
+# reqwest_client for HTTP, async-tungstenite for /ws, both on gpui_tokio's runtime.
+# The web build has no live client yet; it stays on demo data.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+http_client = { git = "https://github.com/zed-industries/zed", rev = "344bcda06a42124147911e689684d48a8853ef6b" }
+reqwest_client = { git = "https://github.com/zed-industries/zed", rev = "344bcda06a42124147911e689684d48a8853ef6b" }
+gpui_tokio = { git = "https://github.com/zed-industries/zed", rev = "344bcda06a42124147911e689684d48a8853ef6b" }
+async-tungstenite = { version = "0.33", features = ["tokio-runtime"] }
+futures = "0.3"
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 wasm-bindgen = "0.2"
