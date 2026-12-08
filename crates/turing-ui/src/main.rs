@@ -72,6 +72,9 @@ pub fn backend_name() -> String {
     if cfg!(target_os = "windows") {
         return "d3d11 (gpui_d3d11)".into();
     }
+    if cfg!(target_os = "macos") {
+        return "metal (gpui_macos)".into();
+    }
     let s = SELECTED.lock().unwrap().clone();
     // "Selected GPU (passed configuration test): NAME (Gl)"
     if let Some(i) = s.rfind('(') {
@@ -84,6 +87,8 @@ pub fn backend_name() -> String {
 fn platform_name() -> String {
     if cfg!(target_os = "windows") {
         "windows-arm64".into()
+    } else if cfg!(target_os = "macos") {
+        format!("macos-{}", std::env::consts::ARCH)
     } else if std::env::var_os("WSL_DISTRO_NAME").is_some() || std::path::Path::new("/mnt/wslg").exists() {
         "linux-wslg".into()
     } else {
