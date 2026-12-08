@@ -1,6 +1,6 @@
 # How the client talks to Cthulhu (8 Dec 2026)
 
-The Mac app (`crates/turing-ui`) is a pure client. Everything it shows comes from
+The Mac app (`crates/turing-ui`) is a client. (ADR 0013 adds a small server on the Mac that keeps running when the app is closed; it reads the same API below.) Everything it shows comes from
 daemons on Cthulhu (ADR 0012, decisions 4 and 5). This page says which daemon, which
 port, and how to reach it from the Mac **without exposing anything new**.
 

@@ -113,3 +113,6 @@ These need Owen:
 2. Remote files (0.8): take the recommendation?
 3. ~~Should the Mac run its own `turingd`?~~ **No (Owen, 8 Dec):** `turingd` runs on Cthulhu,
    and the Mac is a pure client. Client work happens on the Mac from now on.
+   **Changed (Owen, 8 Dec, later):** every host runs a server. Cthulhu runs `turingd`; the Mac
+   runs a small server of its own that keeps going when the app is closed and reopens the app
+   when work finishes. See `docs/adr/0013-simpler-panes-and-a-server-on-every-host.md`.
