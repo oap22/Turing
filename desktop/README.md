@@ -317,7 +317,7 @@ port and is scripted against). On Linux the base directory honors
   "roots": [
     { "id": "vault", "path": "~/Owen's Awesome Vault" },
     { "id": "results", "path": "~/research-results" },
-    { "id": "repo", "path": "~/Developer/active/Turing" },
+    { "id": "repo", "path": "~/code/res/Turing" },
     { "id": "claude-sessions", "path": "~/.claude/projects" },
     { "id": "codex-sessions", "path": "~/.codex/sessions" }
   ]
@@ -329,7 +329,7 @@ proxied requests and the WS handshake; the frontend only ever sees
 `gateway_token_set: bool` via the `app_config` command.
 
 The `results` root is deliberately **not** inside the Turing checkout: any
-project (`~/Developer/active/mnist`, a scratch notebook, a cluster mirror) can
+project (`~/code/mnist`, a scratch notebook, a cluster mirror) can
 write `<run-id>/metrics.jsonl` under `~/research-results/` and light up the
 metrics, images and flywheel panes, without leaving untracked artifacts in a
 repo. Repoint it here if you keep results elsewhere; keep the id `results`,

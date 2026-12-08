@@ -6,7 +6,7 @@ the four numbers mean, and what is deliberately not built yet.
 - **Source of record:** `research/briefs/2026-08-12-autonomous-research-agent.md`.
   Where this guide and the brief disagree, the brief wins.
 - **Decision record:** `docs/adr/0011-autonomous-research-agent-retarget.md`.
-- **Measurement spec:** `~/Developer/active/skills/skills/research-loop/driving-functions.md`.
+- **Measurement spec:** `~/code/me/skills/skills/research-loop/driving-functions.md`.
 - **On-disk spec for `research/`:** `conventions.md`, same directory.
 
 > **Status, honestly.** Loop 1 is under construction. The contracts, the solver,
@@ -103,7 +103,7 @@ later rigour recovers it. Write the criterion down before looking at any result.
 > **The order matters and the defaults conflict.** The sandbox script tightens
 > your home directory to mode 750 and deliberately keeps `turing` out of `staff`,
 > so after it runs, **nothing under your home is reachable by the agent** —
-> including `~/Developer/active/turing-skills`, which is where the bootstrap
+> including `~/code/turing-skills`, which is where the bootstrap
 > script puts the fork by default. Run them in the order below, with the env vars
 > below, or you get a machine where either the boundary holds and the agent
 > cannot reach its own scaffold, or the loop runs as you and the boundary is

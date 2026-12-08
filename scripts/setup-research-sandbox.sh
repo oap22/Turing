@@ -57,7 +57,7 @@
 #
 # ── STEP 5 TIGHTENS THE OPERATOR HOME, WHICH HIDES THE SCAFFOLD FORK ────────
 # Mode 750 on the operator home means a process running as turing
-# cannot traverse it — including `~/Developer/active/turing-skills`, the
+# cannot traverse it — including `~/code/turing-skills`, the
 # default destination of scripts/bootstrap-turing-skills.sh. The agent's own
 # writable scaffold would be unreachable to the agent. Step 7 provisions a
 # shared exchange directory outside both homes and --verify asserts the fork is

@@ -8,8 +8,8 @@
 #   bash scripts/bootstrap-turing-skills.sh --apply --yes
 #
 # Options:
-#   --source <path>   source repo            (default ~/Developer/active/skills)
-#   --dest <path>     fork destination       (default ~/Developer/active/turing-skills)
+#   --source <path>   source repo            (default ~/code/me/skills)
+#   --dest <path>     fork destination       (default ~/code/turing-skills)
 #   --commit <sha>    freeze at this commit  (default: the source's current HEAD)
 #
 # ── THIS SCRIPT DOES NOTHING UNLESS YOU PASS --apply ────────────────────────

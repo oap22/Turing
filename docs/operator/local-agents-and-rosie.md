@@ -34,7 +34,7 @@ a billing or resource-accounting record.
 
 ## Run locally
 
-Use the project Python environment from `CLAUDE.md`. From a fresh worktree,
+Use the project Python environment from `AGENTS.md`. From a fresh worktree,
 either install a venv there or use an existing compatible interpreter with
 `PYTHONPATH=src` so imports resolve to this checkout.
 
