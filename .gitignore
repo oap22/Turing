@@ -37,3 +37,6 @@ crates/turingd/web/node_modules/
 crates/turingd/web/dist/
 *.db-shm
 *.db-wal
+
+# Local git worktrees (see skills/multi-agent-workflow/SKILL.md)
+.worktrees/

@@ -1,22 +1,24 @@
 # Agent guidance
 
-Multi-contributor / multi-agent workflow rules — claiming via issue assignee,
-`<user>/<issue>-<slug>` branches, review tiers, alembic/ADR sequence guards —
-live in **`skills/multi-agent-workflow/SKILL.md`** and apply to every agent,
-not just Claude. Load it before starting any non-trivial change.
+**This is a solo project (owner: @oap22).** Work lands on `main` directly, or
+in a worktree whose branch merges into `main` locally. There are no issue
+claims, no pull requests, no review tiers, and no branch protection. The full
+workflow, with the alembic/ADR sequence guards that still apply, is in
+**`skills/multi-agent-workflow/SKILL.md`**. Load it before any non-trivial
+change.
 
 ## Start here (Codex, Claude, and other coding agents)
 
-Use the build commands and architecture below, then the portable
-workflow above. Before edits, inspect `git status --short` and
-`git worktree list`; claim a GitHub issue and enter your own worktree on
-`<github-user>/<issue>-<slug>`. Preserve other sessions' edits. Never share
-their branch, reset their checkout, or remove an active worktree.
+Use the build commands and architecture below, then the workflow above.
+Before edits, inspect `git status --short` and `git worktree list`. Work on
+`main`, or in a worktree under `.worktrees/` when the operator asks for one
+or another session is editing `main`. Preserve other sessions' edits. Never
+reset another session's checkout or remove an active worktree.
 
 The operator's confirmed task scope authorizes routine implementation,
-verification, commits, and a draft PR. It does not waive the review tier:
-classify the final PR, run relevant checks, and leave required human review
-and merge gates intact. See `skills/multi-agent-workflow/SKILL.md`.
+verification, and commits on `main`. To finish: run the relevant checks, merge
+any worktree branch into `main` locally, push `main`, then remove the merged
+worktree and its branch. See `skills/multi-agent-workflow/SKILL.md`.
 
 ## Build & Development Commands
 
@@ -118,26 +120,26 @@ Canonical label vocabulary (`needs-triage`, `needs-info`, `ready-for-agent`, `re
 
 Single-context layout: `CONTEXT.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
 
-## Multi-contributor & multi-agent workflow
+## Solo workflow (several agent sessions, one owner)
 
-Multiple humans each run multiple agent sessions against this repo in parallel.
-Claiming work, branch naming, PR review tiers, and the alembic/ADR sequence
-guards that keep them from colliding are in the portable skill
-`skills/multi-agent-workflow/SKILL.md` (see the top of this file). (Decision
-record: issue #356.)
+One human runs this repo, often with several agent sessions at once. Work
+goes to `main` directly or through a local worktree merge; nothing goes
+through a PR. Worktree rules and the alembic/ADR sequence guards are in
+`skills/multi-agent-workflow/SKILL.md`. (Changed from the multi-contributor
+PR workflow of issue #356 on 2026-12-08.)
 
-Its companion `skills/adversarial-review/SKILL.md` covers how to run a review
+Its companion `skills/adversarial-review/SKILL.md` covers how to run an optional review
 that finds defects rather than confirming a green suite: reproduce before
 reporting, drive real code instead of fixtures, watch for checks that cannot
-fail, and re-review the fixes. Load it when reviewing a PR or auditing a
-subsystem. (Derived from the RES-12 review, PRs #401–#404.)
+fail, and re-review the fixes. Load it when the operator asks for a review
+or when auditing a subsystem. (Derived from the RES-12 review, PRs #401–#404.)
 
 ## Local agents and ROSIE
 
 `docs/operator/local-agents-and-rosie.md` describes the hardware-independent
 local coordinator/worker runner and the SSH/Slurm round-trip check. Local
 inference workers are runtime agents; they do not claim coding issues or
-edit this repository. Coding agents still each own an issue and worktree.
+edit this repository. Coding agents work on `main` or in their own worktree.
 
 For research execution, discover and read the installed `turing`,
 `research-loop`, and `rosie-run` skills. Use `research-interview` when a

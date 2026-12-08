@@ -137,5 +137,5 @@ codex debug prompt-input 'Check repository workflow discovery' > /tmp/turing-pro
 Inspect the rendered prompt for this repository's `AGENTS.md` guidance and
 `multi-agent-workflow` skill. A successful TOML parse alone does not prove the
 rules reached the agent. The prompt can include personal context; keep it local.
-Use one issue/branch/worktree per coding agent, preserve concurrent edits,
-self-classify the PR review tier, and satisfy CI and review before merging.
+Work on `main` or in one worktree per coding agent, preserve concurrent
+edits, and run the relevant checks before merging into `main`.

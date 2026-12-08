@@ -1,10 +1,10 @@
 ---
 name: adversarial-review
-description: How to review a change in the Turing repo so the review actually finds defects — reproduce before reporting, drive real code, re-review the fixes. Load this when reviewing a PR (the `multi-agent-workflow` skill's fresh-agent review tier), when auditing a subsystem, or before declaring work ready to merge.
+description: How to review a change in the Turing repo so the review actually finds defects — reproduce before reporting, drive real code, re-review the fixes. Load this when the operator asks for a review of a change, when auditing a subsystem, or before declaring work ready to merge into main.
 ---
 
-The companion to `skills/multi-agent-workflow/SKILL.md` § PRs & review tiers,
-which says *who* reviews. This is *how*, so the review finds real defects
+The companion to `skills/multi-agent-workflow/SKILL.md` § Checks before a
+change reaches `main`, which says when a review is optional. This is *how*, so the review finds real defects
 instead of confirming a green suite.
 
 Derived from the RES-12 reporting-contract review (PRs #401–#404), where four
