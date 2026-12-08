@@ -43,7 +43,9 @@ async fn click(cx: &mut AsyncWindowContext, p: Point<gpui::Pixels>) {
     up(cx, p);
 }
 
-fn key(cx: &mut AsyncWindowContext, spec: &'static str, ch: Option<&str>) {
+fn key(cx: &mut AsyncWindowContext, spec: &str, ch: Option<&str>) {
+    // GPUI's parser wants a 'static string; the bench sends a few dozen keys, so leak them.
+    let spec: &'static str = Box::leak(spec.to_string().into_boxed_str());
     let mut ks = Keystroke::parse(spec).expect("keystroke");
     ks.key_char = ch.map(|s| s.to_string());
     send(cx, PlatformInput::KeyDown(KeyDownEvent { keystroke: ks, is_held: false, prefer_character_input: false }));
@@ -91,7 +93,16 @@ async fn pan_phase(this: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) {
     }
 }
 
+/// The app's command modifier: ⌘ on the Mac, Ctrl elsewhere (`Shell::on_key`'s `md`).
+#[cfg(target_os = "macos")]
+pub const MOD: &str = "cmd";
+#[cfg(not(target_os = "macos"))]
+pub const MOD: &str = "ctrl";
+
 pub fn start(out: PathBuf, platform: String, window: &mut Window, cx: &mut Context<Shell>) {
+    // macOS draws no frames for a covered window, which would time every input in seconds.
+    cx.activate(true);
+    window.activate_window();
     cx.spawn_in(window, async move |this, cx| {
         sleep(cx, Duration::from_millis(300)).await; // first frames, font atlas warm-up
         // v2's initial layout has no Chart pane: split one in (Runs' "split right" tool) so phase 2 can pan it.
@@ -135,7 +146,7 @@ pub fn start(out: PathBuf, platform: String, window: &mut Window, cx: &mut Conte
         sleep(cx, Duration::from_millis(1500)).await;
         // 4. palette, type "res" one key every 50 ms
         set_phase(&this, cx, 4);
-        key(cx, "ctrl-k", None);
+        key(cx, &format!("{MOD}-k"), None);
         for ch in ["r", "e", "s"] {
             sleep(cx, Duration::from_millis(50)).await;
             let spec: &'static str = match ch { "r" => "r", "e" => "e", _ => "s" };
@@ -147,18 +158,191 @@ pub fn start(out: PathBuf, platform: String, window: &mut Window, cx: &mut Conte
         for _ in 0..2 {
             run_steps(&this, cx, &anim_steps()).await;
         }
+        // 6. pane open from the replica (PERF-UI-pane-open, first half)
+        set_phase(&this, cx, OPEN_PHASE);
+        let opens = pane_opens(&this, cx).await;
+        // 7. a live Chart opened cold against turingd (second half); demo panes become live
+        #[cfg(not(target_family = "wasm"))]
+        let fetched = live_chart_opens(&this, cx).await;
+        #[cfg(target_family = "wasm")]
+        let fetched: Option<Vec<f64>> = None;
         set_phase(&this, cx, 9);
-        let json = this
-            .update(cx, |s, _| metrics::bench_json(&s.metrics.borrow(), &platform, &s.backend, &s.adapter, idle_rss))
+        let (json, v) = this
+            .update(cx, |s, _| {
+                let m = s.metrics.borrow();
+                (metrics::bench_json(&m, &platform, &s.backend, &s.adapter, idle_rss), verdicts(&m, &opens, fetched.as_deref()))
+            })
             .unwrap();
+        let mut json = json;
+        json["contract"] = serde_json::json!(v.iter().map(|x| serde_json::json!({
+            "id": x.id, "value": x.value, "budget": x.budget, "status": format!("{:?}", x.status).to_uppercase(),
+        })).collect::<Vec<_>>());
         let text = serde_json::to_string_pretty(&json).unwrap();
         println!("{text}");
         if let Err(e) = std::fs::write(&out, &text) {
             eprintln!("bench: cannot write {}: {e}", out.display());
         }
+        this.update(cx, |s, _| {
+            let m = s.metrics.borrow();
+            let pan = m.frames.iter().filter(|f| f.phase == 2).count();
+            if pan < 150 {
+                eprintln!("bench: only {pan} frames in the 5 s pan: the window was probably covered or hidden, so timings are not the app's");
+            }
+            print_offenders(&m);
+        })
+        .ok();
+        print_verdicts(&v);
+        let code = exit_code(&v);
         cx.update(|_, app| app.quit()).ok();
+        std::process::exit(code);
     })
     .detach();
+}
+
+/// Phase of the replica pane-open measurement (its frames count toward the frame rule).
+const OPEN_PHASE: u8 = 13;
+
+/// Split a pane 10 times with the real key path; for each, count the frames that began
+/// after the key until the new pane's close tool was laid out (it is drawn).
+async fn pane_opens(this: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Vec<u32> {
+    use crate::panes::PaneId;
+    use std::collections::HashSet;
+    let mut out = vec![];
+    this.update(cx, |s, cx| {
+        s.reset_panes();
+        s.set_view(ViewKind::Panes);
+        s.panes.focus_machine(0, Instant::now());
+        cx.notify();
+    })
+    .ok();
+    sleep(cx, Duration::from_millis(600)).await;
+    for _ in 0..10 {
+        let before: HashSet<PaneId> = this.update(cx, |s, _| s.panes.panes.keys().copied().collect()).unwrap_or_default();
+        let t0 = Instant::now();
+        key(cx, &format!("{MOD}-d"), None);
+        let new = this.update(cx, |s, _| s.panes.panes.keys().copied().find(|k| !before.contains(k))).ok().flatten();
+        let Some(id) = new else {
+            let why = this.update(cx, |s, _| format!("view {:?}, {} panes, {} visible, focus {:?}", s.view, s.panes.panes.len(), s.panes.visible().len(), s.panes.focus)).unwrap_or_default();
+            eprintln!("bench: {MOD}-d opened no pane ({why})");
+            break;
+        };
+        let mut frames = None;
+        for _ in 0..500 {
+            let seen = this
+                .update(cx, |s, _| s.hits.borrow().contains_key(&format!("c-{id}")).then(|| s.metrics.borrow().frames_started_since(t0)))
+                .ok()
+                .flatten();
+            if let Some(n) = seen {
+                frames = Some(n.max(1) as u32);
+                break;
+            }
+            sleep(cx, Duration::from_millis(1)).await;
+        }
+        // Not drawn within 500 ms counts as a large number of frames, so it fails.
+        out.push(frames.unwrap_or(99));
+        sleep(cx, Duration::from_millis(450)).await;
+        key(cx, &format!("{MOD}-w"), None);
+        sleep(cx, Duration::from_millis(600)).await;
+    }
+    out
+}
+
+/// Connect to turingd, then 5 times: drop all chart data, open a Chart beside a cthulhu
+/// pane, and time it to the end of the first frame drawn after all its runs' data arrived.
+/// None when turingd does not answer within 15 s.
+#[cfg(not(target_family = "wasm"))]
+async fn live_chart_opens(this: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) -> Option<Vec<f64>> {
+    use crate::live::client::{Live, Status};
+    use crate::panes::{Dir, Kind};
+    let live = this
+        .update(cx, |s, cx| {
+            let live = Live::start(cx);
+            cx.observe(&live, |_, _, cx| cx.notify()).detach();
+            s.live = Some(live.clone());
+            s.reset_panes();
+            s.set_view(ViewKind::Panes);
+            s.panes.focus_machine(0, Instant::now());
+            cx.notify();
+            live
+        })
+        .ok()?;
+    let t_conn = Instant::now();
+    loop {
+        let ready = cx.update(|_, app| live.read(app).status == Status::Live && !live.read(app).model.runs.is_empty()).ok()?;
+        if ready {
+            break;
+        }
+        if t_conn.elapsed() > Duration::from_secs(15) {
+            eprintln!("bench: no turingd within 15 s");
+            return None;
+        }
+        sleep(cx, Duration::from_millis(50)).await;
+    }
+    sleep(cx, Duration::from_millis(500)).await;
+    let mut out = vec![];
+    for _ in 0..5 {
+        cx.update(|_, app| live.update(app, |l, _| l.forget_series())).ok()?;
+        let t0 = Instant::now();
+        let id = this
+            .update(cx, |s, cx| {
+                let vis = s.panes.visible();
+                let at = *vis.iter().find(|p| s.panes.panes[*p].machine == 0)?;
+                let id = s.panes.split(at, Dir::Row, Kind::Chart, Instant::now());
+                cx.notify();
+                id
+            })
+            .ok()
+            .flatten();
+        let Some(id) = id else {
+            eprintln!("bench: no cthulhu pane to split");
+            return None;
+        };
+        let mut t_data = None;
+        let t_limit = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < t_limit {
+            let done = this
+                .update(cx, |s, cx| {
+                    let pick = s.live_pick(id, cx)?;
+                    let m = &live.read(cx).model;
+                    let need = crate::live::view::chart_runs(m, &pick);
+                    Some(!need.is_empty() && need.iter().all(|r| m.series.contains_key(r)))
+                })
+                .ok()
+                .flatten()
+                .unwrap_or(false);
+            if done {
+                t_data = Some(Instant::now());
+                break;
+            }
+            sleep(cx, Duration::from_millis(1)).await;
+        }
+        let Some(td) = t_data else {
+            let why = this
+                .update(cx, |s, cx| {
+                    let pick = s.live_pick(id, cx);
+                    let m = &live.read(cx).model;
+                    let need = pick.as_ref().map(|p| crate::live::view::chart_runs(m, p)).unwrap_or_default();
+                    let have = need.iter().filter(|r| m.series.contains_key(r)).count();
+                    format!("pick {pick:?}, {have} of {} runs loaded, visible {}", need.len(), s.panes.visible().contains(&id))
+                })
+                .unwrap_or_default();
+            eprintln!("bench: chart data did not arrive in 10 s ({why})");
+            out.push(f64::INFINITY);
+            continue;
+        };
+        let mut end = None;
+        for _ in 0..200 {
+            end = this.update(cx, |s, _| s.metrics.borrow().first_frame_end_since(td)).ok().flatten();
+            if end.is_some() {
+                break;
+            }
+            sleep(cx, Duration::from_millis(1)).await;
+        }
+        out.push(end.map(|e| metrics::ms(e - t0)).unwrap_or(f64::INFINITY));
+        this.update(cx, |s, cx| s.close(id, cx)).ok();
+        sleep(cx, Duration::from_millis(700)).await;
+    }
+    Some(out)
 }
 
 #[cfg(target_os = "macos")]
@@ -174,6 +358,8 @@ pub const VIEW_AGENTS: &str = "alt-2";
 #[derive(Clone, Copy, Debug)]
 pub enum Step {
     Key(&'static str),
+    /// a key with the app's command modifier (`MOD`), e.g. `Mod("shift-d")`
+    Mod(&'static str),
     /// click a pane tool ("btop" / "health") on a Health or btop pane
     Tool(&'static str),
     Wait(u64),
@@ -190,27 +376,27 @@ pub fn anim_steps() -> Vec<Step> {
         ResetPanes,
         Wait(400),
         Phase(metrics::ANIM_PHASE),
-        Key("ctrl-d"),
+        Mod("d"),
         Wait(400),
-        Key("ctrl-shift-d"),
+        Mod("shift-d"),
         Wait(400),
-        Key("ctrl-left"),
+        Mod("left"),
         Wait(250),
-        Key("ctrl-up"),
+        Mod("up"),
         Wait(250),
-        Key("ctrl-right"),
+        Mod("right"),
         Wait(250),
-        Key("ctrl-down"),
+        Mod("down"),
         Wait(250),
-        Key("ctrl-shift-enter"),
+        Mod("shift-enter"),
         Wait(400),
         Key("escape"),
         Wait(400),
-        Key("ctrl-w"),
+        Mod("w"),
         Wait(450),
-        Key("ctrl-w"),
+        Mod("w"),
         Wait(450),
-        Key("ctrl-shift-t"),
+        Mod("shift-t"),
         Wait(400),
         Tool("btop"),
         Wait(500),
@@ -229,15 +415,15 @@ pub fn anim_steps() -> Vec<Step> {
         Wait(450),
         Tool("card-mc"),
         Wait(1300),
-        Key("ctrl-shift-]"),
+        Mod("shift-]"),
         Wait(400),
-        Key("ctrl-shift-]"),
+        Mod("shift-]"),
         Wait(400),
-        Key("ctrl-shift-["),
+        Mod("shift-["),
         Wait(400),
-        Key("ctrl-y"),
+        Mod("y"),
         Wait(300),
-        Key("ctrl-y"),
+        Mod("y"),
         Wait(300),
         Key("escape"),
         Wait(900),
@@ -263,6 +449,7 @@ pub async fn run_steps(this: &WeakEntity<Shell>, cx: &mut AsyncWindowContext, st
     for st in steps {
         match *st {
             Step::Key(k) => key(cx, k, None),
+            Step::Mod(k) => key(cx, &format!("{MOD}-{k}"), None),
             Step::Wait(ms) => sleep(cx, Duration::from_millis(ms)).await,
             Step::Phase(p) => set_phase(this, cx, p),
             Step::ResetPanes => {
@@ -331,4 +518,214 @@ pub fn start_pan_only(window: &mut Window, cx: &mut Context<Shell>) {
         .ok();
     })
     .detach();
+}
+
+// ---- contract rules (spec/contract.toml, budgets from DESIGN.md §13 / H2 0.2 / C11) ----
+
+/// Input to the first changed frame, p99 (PERF-UI-input-to-frame).
+pub const INPUT_P99_MS: f64 = 8.0;
+/// Frame time p99, and no frame over the cap (PERF-UI-frame-p99).
+pub const FRAME_P99_MS: f64 = 8.0;
+pub const FRAME_MAX_MS: f64 = 32.0;
+/// A pane opens within 1 frame from the data the app holds, and within 100 ms when its
+/// data is fetched from turingd (PERF-UI-pane-open).
+pub const OPEN_FRAMES: u32 = 1;
+pub const OPEN_FETCHED_MS: f64 = 100.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    Pass,
+    Fail,
+    /// Not measured (no input, no turingd). Never counts as a pass.
+    Skip,
+}
+
+#[derive(Debug)]
+pub struct Verdict {
+    pub id: &'static str,
+    pub value: String,
+    pub budget: String,
+    pub status: Status,
+}
+
+fn judge(ok: bool) -> Status {
+    if ok { Status::Pass } else { Status::Fail }
+}
+
+/// Judge the three PERF-UI rules. `opens`: frames each replica pane open took to draw.
+/// `fetched`: ms from opening a live Chart to the first frame with all its data, or None
+/// when turingd could not be reached.
+pub fn verdicts(m: &metrics::Metrics, opens: &[u32], fetched: Option<&[f64]>) -> Vec<Verdict> {
+    let r = |x: f64| (x * 100.0).round() / 100.0;
+    let mut inp: Vec<f64> = m.inputs.iter().filter(|(_, p)| *p >= 1).map(|(d, _)| metrics::ms(*d)).collect();
+    let mut fr: Vec<f64> = m.frames.iter().filter(|f| f.phase >= 1).map(|f| metrics::ms(f.end - f.start)).collect();
+    let mut out = vec![];
+
+    out.push(if inp.is_empty() {
+        Verdict { id: "PERF-UI-input-to-frame", value: "no inputs".into(), budget: format!("p99 <= {INPUT_P99_MS} ms"), status: Status::Skip }
+    } else {
+        let (p50, p99) = (metrics::pct(&mut inp, 50.0), metrics::pct(&mut inp, 99.0));
+        Verdict {
+            id: "PERF-UI-input-to-frame",
+            value: format!("p99 {} ms (p50 {}, n {})", r(p99), r(p50), inp.len()),
+            budget: format!("p99 <= {INPUT_P99_MS} ms"),
+            status: judge(p99 <= INPUT_P99_MS),
+        }
+    });
+
+    out.push(if fr.is_empty() {
+        Verdict { id: "PERF-UI-frame-p99", value: "no frames".into(), budget: String::new(), status: Status::Skip }
+    } else {
+        let (p99, max) = (metrics::pct(&mut fr, 99.0), fr.iter().cloned().fold(0.0, f64::max));
+        let over = fr.iter().filter(|&&x| x > FRAME_MAX_MS).count();
+        Verdict {
+            id: "PERF-UI-frame-p99",
+            value: format!("p99 {} ms, max {} ms, {over} over {FRAME_MAX_MS} ms (n {})", r(p99), r(max), fr.len()),
+            budget: format!("p99 <= {FRAME_P99_MS} ms, none over {FRAME_MAX_MS} ms"),
+            status: judge(p99 <= FRAME_P99_MS && max <= FRAME_MAX_MS),
+        }
+    });
+
+    let budget = format!("<= {OPEN_FRAMES} frame from the replica, <= {OPEN_FETCHED_MS} ms fetched");
+    let worst = opens.iter().copied().max();
+    let mut fetched_v: Vec<f64> = fetched.map(<[f64]>::to_vec).unwrap_or_default();
+    let fetched_max = fetched_v.iter().cloned().fold(f64::NAN, f64::max);
+    let replica = match worst {
+        Some(w) => format!("replica worst {w} frame(s) (n {})", opens.len()),
+        None => "replica not measured".into(),
+    };
+    let fetch = match fetched {
+        Some(_) if !fetched_v.is_empty() => format!("fetched max {} ms, p50 {} ms (n {})", r(fetched_max), r(metrics::pct(&mut fetched_v, 50.0)), fetched_v.len()),
+        _ => "fetched not measured (no turingd)".into(),
+    };
+    let status = match (worst, fetched.filter(|f| !f.is_empty())) {
+        (Some(w), _) if w > OPEN_FRAMES => Status::Fail,
+        (_, Some(_)) if fetched_max > OPEN_FETCHED_MS => Status::Fail,
+        (Some(_), Some(_)) => Status::Pass,
+        _ => Status::Skip,
+    };
+    out.push(Verdict { id: "PERF-UI-pane-open", value: format!("{replica}; {fetch}"), budget, status });
+    out
+}
+
+/// 0 = all pass, 1 = any FAIL, 3 = nothing failed but something was not measured.
+pub fn exit_code(v: &[Verdict]) -> i32 {
+    if v.iter().any(|x| x.status == Status::Fail) {
+        1
+    } else if v.iter().any(|x| x.status == Status::Skip) {
+        3
+    } else {
+        0
+    }
+}
+
+/// Where the time went: frames over the cap and inputs over budget, by bench phase
+/// (1 idle, 2 pan, 3 agents, 4 palette, 10 animations, 13 pane open).
+pub fn print_offenders(m: &metrics::Metrics) {
+    use std::collections::BTreeMap;
+    let mut slow_frames: BTreeMap<u8, Vec<f64>> = BTreeMap::new();
+    for f in m.frames.iter().filter(|f| f.phase >= 1) {
+        let d = metrics::ms(f.end - f.start);
+        if d > FRAME_P99_MS {
+            slow_frames.entry(f.phase).or_default().push(d);
+        }
+    }
+    let mut slow_inputs: BTreeMap<u8, Vec<f64>> = BTreeMap::new();
+    for (d, p) in m.inputs.iter().filter(|(_, p)| *p >= 1) {
+        let d = metrics::ms(*d);
+        if d > INPUT_P99_MS {
+            slow_inputs.entry(*p).or_default().push(d);
+        }
+    }
+    let show = |v: &Vec<f64>| {
+        let mut v = v.clone();
+        v.sort_by(|a, b| b.partial_cmp(a).unwrap());
+        v.iter().take(5).map(|x| format!("{x:.1}")).collect::<Vec<_>>().join(", ")
+    };
+    for (p, v) in &slow_frames {
+        eprintln!("bench: phase {p}: {} frames over {FRAME_P99_MS} ms, worst {}", v.len(), show(v));
+    }
+    for (p, v) in &slow_inputs {
+        eprintln!("bench: phase {p}: {} inputs over {INPUT_P99_MS} ms, worst {}", v.len(), show(v));
+    }
+}
+
+pub fn print_verdicts(v: &[Verdict]) {
+    for x in v {
+        let s = match x.status {
+            Status::Pass => "PASS",
+            Status::Fail => "FAIL",
+            Status::Skip => "SKIP",
+        };
+        println!("{s}  {}  {}  budget {}", x.id, x.value, x.budget);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::metrics::{Frame, Metrics};
+
+    /// `n` frames of `ms` each, in phase 1, back to back.
+    fn metrics(frame_ms: &[f64], input_ms: &[f64]) -> Metrics {
+        let t0 = Instant::now();
+        let mut m = Metrics::default();
+        let mut t = t0;
+        for &f in frame_ms {
+            let end = t + Duration::from_secs_f64(f / 1000.0);
+            m.frames.push(Frame { start: t, end, phase: 1, anim: false });
+            t = end;
+        }
+        m.inputs = input_ms.iter().map(|&x| (Duration::from_secs_f64(x / 1000.0), 1)).collect();
+        m
+    }
+
+    fn status(v: &[Verdict], id: &str) -> Status {
+        v.iter().find(|x| x.id == id).unwrap().status
+    }
+
+    #[test]
+    fn a_fast_run_passes_every_rule() {
+        let m = metrics(&[4.0; 200], &[3.0; 50]);
+        let v = verdicts(&m, &[1; 10], Some(&[60.0, 70.0, 80.0, 90.0, 95.0]));
+        assert_eq!(v.iter().map(|x| x.id).collect::<Vec<_>>(), ["PERF-UI-input-to-frame", "PERF-UI-frame-p99", "PERF-UI-pane-open"]);
+        assert!(v.iter().all(|x| x.status == Status::Pass), "{v:?}");
+        assert_eq!(exit_code(&v), 0);
+    }
+
+    #[test]
+    fn one_frame_over_32_ms_fails_even_with_a_low_p99() {
+        let mut f = vec![4.0; 999];
+        f.push(40.0);
+        let v = verdicts(&metrics(&f, &[3.0; 50]), &[1; 10], Some(&[50.0]));
+        assert_eq!(status(&v, "PERF-UI-frame-p99"), Status::Fail);
+        assert_eq!(exit_code(&v), 1);
+    }
+
+    #[test]
+    fn slow_input_fails_input_to_frame() {
+        let v = verdicts(&metrics(&[4.0; 200], &[12.0; 50]), &[1; 10], Some(&[50.0]));
+        assert_eq!(status(&v, "PERF-UI-input-to-frame"), Status::Fail);
+        assert_eq!(status(&v, "PERF-UI-frame-p99"), Status::Pass);
+    }
+
+    #[test]
+    fn a_pane_that_needs_two_frames_or_a_slow_fetch_fails_pane_open() {
+        let m = metrics(&[4.0; 200], &[3.0; 50]);
+        assert_eq!(status(&verdicts(&m, &[1, 2, 1], Some(&[50.0])), "PERF-UI-pane-open"), Status::Fail);
+        assert_eq!(status(&verdicts(&m, &[1, 1, 1], Some(&[50.0, 140.0])), "PERF-UI-pane-open"), Status::Fail);
+    }
+
+    #[test]
+    fn nothing_measured_is_not_a_pass() {
+        // No turingd: the fetched half of pane-open is not measured.
+        let m = metrics(&[4.0; 200], &[3.0; 50]);
+        let v = verdicts(&m, &[1; 10], None);
+        assert_eq!(status(&v, "PERF-UI-pane-open"), Status::Skip);
+        assert_eq!(exit_code(&v), 3);
+        // No inputs or no pane opens at all: not measured either.
+        let v = verdicts(&metrics(&[4.0; 200], &[]), &[], Some(&[50.0]));
+        assert_eq!(status(&v, "PERF-UI-input-to-frame"), Status::Skip);
+        assert_eq!(status(&v, "PERF-UI-pane-open"), Status::Skip);
+    }
 }

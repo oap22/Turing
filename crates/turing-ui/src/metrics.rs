@@ -92,6 +92,17 @@ impl Metrics {
         }
     }
 
+    /// Frames that began at or after `t`, the one still drawing included.
+    pub fn frames_started_since(&self, t: Instant) -> usize {
+        let ended = self.frames.iter().rev().take_while(|f| f.start >= t).count();
+        ended + usize::from(self.open_start.is_some_and(|s| s >= t))
+    }
+
+    /// End of the first finished frame that began at or after `t`.
+    pub fn first_frame_end_since(&self, t: Instant) -> Option<Instant> {
+        self.frames.iter().find(|f| f.start >= t).map(|f| f.end)
+    }
+
     /// Frame times (ms) of frames that ended in the last `window`.
     pub fn recent(&self, window: Duration) -> Vec<f64> {
         let now = Instant::now();

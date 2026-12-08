@@ -56,6 +56,14 @@ impl Live {
         })
     }
 
+    /// Drop all chart data and the record of what was asked; fetches in flight are ignored.
+    /// The bench uses it to open a Chart cold.
+    pub fn forget_series(&mut self) {
+        self.model.forget_series();
+        self.asked.clear();
+        self.snap_no += 1;
+    }
+
     /// Ask for one run's chart data. Fetched once per snapshot; live `pt` messages keep it
     /// current. Cheap to call on every frame.
     pub fn want_series(&mut self, id: &RunId, cx: &mut Context<Self>) {

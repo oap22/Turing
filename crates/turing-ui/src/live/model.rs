@@ -168,6 +168,12 @@ impl Model {
     }
 
     /// Apply one `/ws` text message.
+    /// Drop all chart data, as if none had been asked for (the bench's cold pane open).
+    pub fn forget_series(&mut self) {
+        self.series.clear();
+        self.pending.clear();
+    }
+
     /// The UI asked for this run's chart data: keep its live points until the data arrives.
     pub fn want(&mut self, id: &RunId) {
         if !self.series.contains_key(id) {
