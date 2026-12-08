@@ -168,6 +168,12 @@ impl Model {
         if head.seq <= self.seq {
             return Applied::Nothing;
         }
+        // turingd numbers every broadcast and sends it to every client, so a jump means a missed
+        // message (a reconnect race, or a full queue). The snapshot puts the model right again.
+        // `log` and `proc` reuse the current seq; they are not used yet and must skip this filter.
+        if self.seq > 0 && head.seq > self.seq + 1 {
+            return Applied::Resync;
+        }
         self.seq = head.seq;
         match head.t.as_str() {
             "sys" => {
@@ -261,6 +267,8 @@ mod tests {
     #[test]
     fn a_live_sys_message_updates_now_and_extends_history() {
         let mut m = Model::from_snapshot(SNAPSHOT).unwrap();
+        // The fixture's WebSocket capture (hello seq 132459) was taken after its snapshot (132248).
+        m.seq = 132459;
         let sys_line = WS.lines().nth(1).unwrap();
         assert_eq!(m.apply(sys_line), Applied::Changed);
         assert_eq!(m.seq, 132460);
@@ -293,10 +301,27 @@ mod tests {
     #[test]
     fn a_replayed_message_changes_nothing() {
         let mut m = Model::from_snapshot(SNAPSHOT).unwrap();
+        // The fixture's WebSocket capture (hello seq 132459) was taken after its snapshot (132248).
+        m.seq = 132459;
         let sys_line = WS.lines().nth(1).unwrap();
         assert_eq!(m.apply(sys_line), Applied::Changed);
         assert_eq!(m.apply(sys_line), Applied::Nothing);
         assert_eq!(m.sys_hist.ts.len(), 31);
+    }
+
+    #[test]
+    fn a_gap_in_seq_means_a_missed_message_so_fetch_the_snapshot() {
+        // Reconnect race (contract-tests session): the client saw 4, then frames 7, 5, 6, 7 arrive.
+        let run = |seq: u64| format!(r#"{{"t":"run","seq":{seq},"id":"B~r{seq}","batch_id":"B","name":"r{seq}","state":"training"}}"#);
+        let mut m = Model::default();
+        m.seq = 4;
+        assert_eq!(m.apply(&run(7)), Applied::Resync);
+        assert_eq!(m.seq, 4);
+        assert!(m.runs.is_empty());
+        assert_eq!(m.apply(&run(5)), Applied::Changed);
+        assert_eq!(m.apply(&run(6)), Applied::Changed);
+        assert_eq!(m.apply(&run(7)), Applied::Changed);
+        assert_eq!(m.runs.len(), 3);
     }
 
     #[test]

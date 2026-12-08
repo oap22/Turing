@@ -23,9 +23,13 @@ pub fn run(app: gpui::Application) {
                             }
                         }
                         let m = &l.model;
-                        let seq = *seq0.get_or_insert(m.seq);
+                        // Count live messages from the first snapshot on, not from before it arrived.
+                        if l.status == Status::Live && m.seq > 0 && seq0.is_none() {
+                            seq0 = Some(m.seq);
+                        }
+                        let seq = seq0.unwrap_or(u64::MAX - 10);
                         let loaded = m.series.values().next();
-                        if l.status == Status::Live && loaded.is_some() && m.seq >= seq + 2 {
+                        if l.status == Status::Live && loaded.is_some() && m.seq >= seq + 5 {
                             let s = loaded.unwrap();
                             println!("live-check: OK in {:.1} s", t0.elapsed().as_secs_f64());
                             println!("  batches {} · runs {} · seq {} (+{} live)", m.batches.len(), m.runs.len(), m.seq, m.seq - seq);

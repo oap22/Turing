@@ -99,6 +99,87 @@ fn runs_row(r: &Run) -> RunsRow {
     RunsRow { id: r.id.clone(), name: r.name.clone(), state, score: r.eval_score, progress, detail: parts.join(" · ") }
 }
 
+/// One variant on the Chart (ADR 0013 decision 3): the mean over its seeds, and a band from
+/// the lowest to the highest seed, per step bucket. NaN where no seed has a value.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VariantLine {
+    pub variant: String,
+    /// The picked run's variant: drawn highlighted.
+    pub picked: bool,
+    /// The step at the end of each bucket.
+    pub xs: Vec<f64>,
+    pub mean: Vec<f64>,
+    pub lo: Vec<f64>,
+    pub hi: Vec<f64>,
+    /// Seeds with data for this metric.
+    pub seeds: usize,
+}
+
+/// The runs the Chart needs for `pick`: every current run in its batch.
+pub fn chart_runs(m: &Model, pick: &RunId) -> Vec<RunId> {
+    let Some(p) = m.run(pick) else { return vec![] };
+    let mut v: Vec<RunId> = m.runs.iter().filter(|r| r.batch_id == p.batch_id && !r.is_past_attempt).map(|r| r.id.clone()).collect();
+    v.sort();
+    v
+}
+
+/// Every variant of the picked run's batch, from the series loaded so far, in `buckets` step buckets.
+pub fn chart_variants(m: &Model, pick: &RunId, key: &str, buckets: usize) -> Vec<VariantLine> {
+    let Some(picked) = m.run(pick) else { return vec![] };
+    let buckets = buckets.max(1);
+    // (variant, values of the metric per bucket for one seed)
+    let loaded: Vec<(&str, Vec<(f64, f64)>)> = chart_runs(m, pick)
+        .iter()
+        .filter_map(|id| {
+            let r = m.run(id)?;
+            let s = m.series.get(id)?;
+            let col = s.get(key)?;
+            let pts: Vec<(f64, f64)> = s.steps.iter().zip(col).filter(|(_, v)| v.is_finite()).map(|(&x, &v)| (x, v)).collect();
+            (!pts.is_empty()).then_some((r.variant.as_str(), pts))
+        })
+        .collect();
+    let max = loaded.iter().flat_map(|(_, p)| p.iter().map(|&(x, _)| x)).fold(0.0f64, f64::max);
+    if loaded.is_empty() || max <= 0.0 {
+        return vec![];
+    }
+    let w = max / buckets as f64;
+    let bucket = |x: f64| if x <= 0.0 { 0 } else { ((x / w).ceil() as usize).saturating_sub(1).min(buckets - 1) };
+    let mut by_variant: std::collections::BTreeMap<&str, Vec<Vec<f64>>> = Default::default();
+    for (variant, pts) in &loaded {
+        let (mut sum, mut n) = (vec![0.0; buckets], vec![0usize; buckets]);
+        for &(x, v) in pts {
+            let b = bucket(x);
+            sum[b] += v;
+            n[b] += 1;
+        }
+        let seed: Vec<f64> = sum.iter().zip(&n).map(|(s, &k)| if k > 0 { s / k as f64 } else { f64::NAN }).collect();
+        by_variant.entry(variant).or_default().push(seed);
+    }
+    by_variant
+        .into_iter()
+        .map(|(variant, seeds)| {
+            let (mut mean, mut lo, mut hi) = (vec![f64::NAN; buckets], vec![f64::NAN; buckets], vec![f64::NAN; buckets]);
+            for b in 0..buckets {
+                let vals: Vec<f64> = seeds.iter().map(|s| s[b]).filter(|v| v.is_finite()).collect();
+                if !vals.is_empty() {
+                    mean[b] = vals.iter().sum::<f64>() / vals.len() as f64;
+                    lo[b] = vals.iter().copied().fold(f64::INFINITY, f64::min);
+                    hi[b] = vals.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                }
+            }
+            VariantLine {
+                picked: variant == picked.variant,
+                variant: variant.to_string(),
+                xs: (1..=buckets).map(|i| i as f64 * w).collect(),
+                mean,
+                lo,
+                hi,
+                seeds: seeds.len(),
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,7 +205,7 @@ mod tests {
     #[test]
     fn a_running_run_shows_progress_and_puts_its_batch_first() {
         let mut m = Model::from_snapshot(SNAPSHOT).unwrap();
-        let msg = r#"{"t":"run","seq":999999999,"id":"gh395_mem_practice~carry_s13","batch_id":"gh395_mem_practice","name":"carry_s13","variant":"carry","seed":13,"state":"training","step":205000,"total_steps":410000,"eval_score":1.5,"fps_now":61.7,"eta_secs":1920.0,"started_at":1796600000.0}"#;
+        let msg = r#"{"t":"run","seq":132249,"id":"gh395_mem_practice~carry_s13","batch_id":"gh395_mem_practice","name":"carry_s13","variant":"carry","seed":13,"state":"training","step":205000,"total_steps":410000,"eval_score":1.5,"fps_now":61.7,"eta_secs":1920.0,"started_at":1796600000.0}"#;
         m.apply(msg);
         let g = runs_groups(&m);
         assert_eq!(g[0].title, "gh395_mem_practice");
@@ -148,4 +229,56 @@ mod tests {
             assert_eq!(RunState::of(s), RunState::Other, "{s}");
         }
     }
+
+    fn run(id: &str, batch: &str, variant: &str, seed: i64) -> crate::live::model::Run {
+        crate::live::model::Run {
+            id: RunId(id.into()),
+            batch_id: BatchId(batch.into()),
+            name: id.into(),
+            variant: variant.into(),
+            seed: Some(seed),
+            state: "done-clean".into(),
+            ..Default::default()
+        }
+    }
+    fn series(points: &[(f64, Option<f64>)]) -> crate::live::series_bin::RunSeries {
+        let mut s = crate::live::series_bin::RunSeries::default();
+        for &(step, v) in points {
+            // a training line (no eval) then the eval line at the same step, like turingd
+            s.put(step, 0.0, &[("train/loss".into(), Some(0.5))]);
+            s.put(step, 0.0, &[("episode/eval_score".into(), v)]);
+        }
+        s
+    }
+
+    #[test]
+    fn the_chart_shows_every_variant_of_the_picked_runs_batch() {
+        let mut m = Model::default();
+        m.runs = vec![run("B~a1", "B", "a", 1), run("B~a2", "B", "a", 2), run("B~b1", "B", "b", 1), run("C~a1", "C", "a", 1)];
+        assert_eq!(chart_runs(&m, &RunId("B~a2".into())), vec![RunId("B~a1".into()), RunId("B~a2".into()), RunId("B~b1".into())]);
+
+        m.series.insert(RunId("B~a1".into()), series(&[(0.0, None), (100.0, Some(1.0)), (200.0, Some(3.0))]));
+        m.series.insert(RunId("B~a2".into()), series(&[(0.0, None), (100.0, Some(3.0)), (200.0, Some(5.0))]));
+        m.series.insert(RunId("B~b1".into()), series(&[(0.0, None), (100.0, Some(10.0)), (200.0, Some(20.0))]));
+
+        let v = chart_variants(&m, &RunId("B~a2".into()), "episode/eval_score", 2);
+        assert_eq!(v.len(), 2);
+        assert_eq!((v[0].variant.as_str(), v[0].picked, v[0].seeds), ("a", true, 2));
+        assert_eq!(v[0].xs, vec![100.0, 200.0]);
+        assert_eq!(v[0].mean, vec![2.0, 4.0]);
+        assert_eq!(v[0].lo, vec![1.0, 3.0]);
+        assert_eq!(v[0].hi, vec![3.0, 5.0]);
+        assert_eq!((v[1].variant.as_str(), v[1].picked, v[1].seeds), ("b", false, 1));
+        assert_eq!(v[1].mean, vec![10.0, 20.0]);
+    }
+
+    #[test]
+    fn a_variant_whose_data_has_not_arrived_is_left_out() {
+        let mut m = Model::default();
+        m.runs = vec![run("B~a1", "B", "a", 1), run("B~b1", "B", "b", 1)];
+        m.series.insert(RunId("B~a1".into()), series(&[(100.0, Some(1.0))]));
+        let v = chart_variants(&m, &RunId("B~a1".into()), "episode/eval_score", 4);
+        assert_eq!(v.iter().map(|x| x.variant.as_str()).collect::<Vec<_>>(), ["a"]);
+    }
+
 }
