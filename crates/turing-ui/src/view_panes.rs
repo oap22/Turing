@@ -42,6 +42,9 @@ impl Shell {
     pub(crate) fn render_panes(&self, now: Instant, _animating: &mut bool, cx: &mut Context<Self>) -> impl IntoElement {
         // NAR-02: ≤ 760 px wide, each section is at least 86vw and the row scrolls sideways
         let narrow = self.viewport.0 <= 760.;
+        if !self.panes.sections.iter().any(|s| s.ws.is_none() && s.closing.is_none()) {
+            return self.render_no_panes(cx).into_any_element();
+        }
         let mut row = div().size_full().flex().flex_row().gap(px(10.));
         if narrow {
             row = row.ml(px(-self.sec_sx));
@@ -93,7 +96,39 @@ impl Shell {
             .child(icon(Icon::Plus, 16., c(MUTE)).group_hover("ib", |s| s.text_color(c(FG))))
             .child(rec(&self.hits, "addsec".to_string()));
         let row = row.child(self.tipped(add, "addsec", "Add a machine section", None, cx));
-        div().size_full().overflow_hidden().child(row)
+        div().size_full().overflow_hidden().child(row).into_any_element()
+    }
+
+    /// ADR 0013 decision 1: nothing opens by default. One button and its key.
+    fn render_no_panes(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let btn = div()
+            .id("openpane")
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .px(px(14.))
+            .py(px(8.))
+            .rounded(px(10.))
+            .border_1()
+            .border_color(c(LINE))
+            .bg(c(PANE))
+            .text_color(c(FG))
+            .text_size(px(13.))
+            .cursor_pointer()
+            .hover(|s| s.bg(ca(FG, 0.06)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|s, _, _, cx| {
+                    s.input();
+                    s.open_palette(crate::palette::Picker::NewPane(crate::panes::Dir::Row), "");
+                    cx.notify();
+                }),
+            )
+            .child(icon(Icon::Plus, 14., c(FG)))
+            .child("Open a pane")
+            .child(div().font_family(MONO).text_color(c(MUTE)).child(crate::palette::keys("⌘N")))
+            .child(rec(&self.hits, "openpane".to_string()));
+        div().size_full().flex().items_center().justify_center().child(btn)
     }
 
     fn render_section(&self, i: usize, now: Instant, cx: &mut Context<Self>) -> AnyElement {

@@ -116,6 +116,10 @@ impl Shell {
     /// Is `kind` allowed in the place of `pane` (PANES.md §3)? Err carries the reason.
     pub fn kind_allowed(&self, kind: Kind, pane: PaneId) -> Result<(), String> {
         let Some(sec) = self.panes.section_of(pane) else {
+            // No panes open (ADR 0013): the pane opens a new section, so any kind fits.
+            if self.ql != Some(pane) && self.panes.visible().is_empty() {
+                return Ok(());
+            }
             // quick look: run panes only
             return if is_run_kind(kind) { Ok(()) } else { Err("Quick look shows run panes only".into()) };
         };

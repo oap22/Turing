@@ -229,7 +229,10 @@ fn run_app(app: gpui::Application, series: Arc<chart::Series>, a: &Args) {
                     settings::enable_persistence();
                     settings::Settings::load()
                 };
-                let s = shell::Shell::new(series.clone(), m, st, window, cx);
+                let mut s = shell::Shell::new(series.clone(), m, st, window, cx);
+                if bench.is_none() {
+                    s.start_saved(cx);
+                }
                 if let Some(out) = bench.clone() {
                     bench::start(out, platform.clone(), window, cx);
                 }

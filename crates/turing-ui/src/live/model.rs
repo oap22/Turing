@@ -219,6 +219,10 @@ impl Model {
                 }
                 let Ok(pt) = serde_json::from_str::<Pt>(msg) else { return Applied::Nothing };
                 let Some(s) = self.series.get_mut(&pt.id) else { return Applied::Nothing };
+                // Steps only grow. A step at or before the last one is already in the data.
+                if s.steps.last().is_some_and(|&l| pt.step <= l) {
+                    return Applied::Nothing;
+                }
                 let values: Vec<(String, Option<f64>)> = pt.v.into_iter().map(|(k, v)| (k, v.as_f64())).collect();
                 s.push(pt.step, pt.wall, &values);
                 Applied::Changed
@@ -323,5 +327,20 @@ mod tests {
 
         let other = r#"{"t":"pt","seq":132250,"id":"gh433_framediff_fp16~framediff_s1","step":5,"wall":1.0,"v":{"x":1.0}}"#;
         assert_eq!(m.apply(other), Applied::Nothing);
+    }
+
+    #[test]
+    fn a_point_the_chart_data_already_has_is_not_added_twice() {
+        // series.bin can be fetched after the snapshot, so a resumed `pt` may repeat its last step.
+        let mut m = Model::from_snapshot(SNAPSHOT).unwrap();
+        let id = RunId("gh395_mem_practice~bundle_s10".into());
+        let bin = include_bytes!("../../fixtures/series-bundle_s10.bin");
+        m.series.insert(id.clone(), RunSeries::decode(bin).unwrap());
+        let last = *m.series[&id].steps.last().unwrap();
+
+        let pt = format!(r#"{{"t":"pt","seq":132249,"id":"gh395_mem_practice~bundle_s10","step":{last},"wall":1.0,"v":{{"x":1.0}}}}"#);
+        assert_eq!(m.apply(&pt), Applied::Nothing);
+        assert_eq!(m.series[&id].steps.len(), 191);
+        assert!(m.series[&id].get("x").is_none());
     }
 }

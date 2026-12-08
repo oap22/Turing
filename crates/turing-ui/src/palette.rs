@@ -738,6 +738,14 @@ impl Shell {
     /// The mockup's `newPanePicker` pick: split the focused pane (or the chosen machine's section).
     fn new_pane_on(&mut self, d: Dir, k: usize, m: Option<usize>) {
         let now = Instant::now();
+        if self.panes.visible().is_empty() {
+            // Nothing open yet (ADR 0013): the first pane makes its machine's section.
+            self.leave_session_quiet_if();
+            self.set_view(ViewKind::Panes);
+            let agent = (PKINDS[k].0 == "claude").then(|| data::agent_idx(&self.settings.agent));
+            self.open_first(pkind(k), m.unwrap_or(0), agent, now);
+            return;
+        }
         let mut target = self.panes.focus;
         if !self.panes.visible().contains(&target) {
             self.leave_session_quiet_if();
@@ -767,7 +775,11 @@ impl Shell {
             self.set_view(ViewKind::Panes);
             f = self.panes.visible().first().copied().unwrap_or(f);
         }
-        self.panes.split_with(f, Dir::Row, Kind::Term, None, Some(a), now);
+        if self.panes.visible().is_empty() {
+            self.open_first(Kind::Term, 0, Some(a), now);
+        } else {
+            self.panes.split_with(f, Dir::Row, Kind::Term, None, Some(a), now);
+        }
         let ag = AGENTS[a];
         self.notice_api(Some(Icon::Sparkle), format!("{} opened beside your pane", ag.1), Some(format!("agent.open --cli {}", ag.0)), None, cx);
     }

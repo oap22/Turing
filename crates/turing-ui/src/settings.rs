@@ -123,6 +123,16 @@ impl Settings {
         self.extra.insert(k.into(), Value::String(v.into()));
     }
 
+    /// The panes open when the app was last closed (ADR 0013 decision 1). A broken value counts as none.
+    pub fn layout(&self) -> Option<crate::panes::Layout> {
+        self.extra.get("layout").and_then(|v| serde_json::from_value(v.clone()).ok())
+    }
+    pub fn set_layout(&mut self, l: &crate::panes::Layout) {
+        if let Ok(v) = serde_json::to_value(l) {
+            self.extra.insert("layout".into(), v);
+        }
+    }
+
     pub fn load() -> Self {
         read_raw().and_then(|s| serde_json::from_str::<Value>(&s).ok()).map(|v| Self::from_json(&v)).unwrap_or_default()
     }
@@ -216,5 +226,27 @@ pub fn web_sys_dark() -> Option<bool> {
     #[cfg(not(target_family = "wasm"))]
     {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::panes::{Kind, Layout, SectionLayout, Tree};
+
+    #[test]
+    fn the_last_layout_survives_a_save_and_load() {
+        let l = Layout { sections: vec![SectionLayout { machine: "cthulhu".into(), grow: 1.0, tree: Tree::Pane(Kind::Runs) }] };
+        let mut s = Settings::default();
+        assert_eq!(s.layout(), None);
+        s.set_layout(&l);
+        let back = Settings::from_json(&serde_json::from_str(&s.to_json().to_string()).unwrap());
+        assert_eq!(back.layout(), Some(l));
+    }
+
+    #[test]
+    fn a_broken_saved_layout_is_ignored() {
+        let back = Settings::from_json(&serde_json::json!({"layout": {"sections": 3}}));
+        assert_eq!(back.layout(), None);
     }
 }

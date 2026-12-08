@@ -17,7 +17,8 @@ use web_time::Instant;
 
 pub type PaneId = u32;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Kind {
     Health,
     Runs,
@@ -30,7 +31,8 @@ pub enum Kind {
     Batch,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Dir {
     Row,
     Col,
@@ -197,13 +199,39 @@ pub const WTABS: [(&str, crate::theme::Icon); 3] = [("Overview", crate::theme::I
 
 const DV: f32 = 8.0;
 
+/// A saved Panes view (ADR 0013: restore what was open last time).
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Layout {
+    pub sections: Vec<SectionLayout>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SectionLayout {
+    pub machine: String,
+    pub grow: f32,
+    pub tree: Tree,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Tree {
+    Pane(Kind),
+    Split { dir: Dir, a: Box<Tree>, a_grow: f32, b: Box<Tree>, b_grow: f32 },
+}
+
 enum Spec {
     P(Kind),
     S(Dir, Box<Spec>, f32, Box<Spec>, f32),
 }
 
 impl Panes {
+    /// The prototype's start layout (three machine sections). Used by the bench and the
+    /// screenshot harness, which need fixed panes. The app itself starts `empty()`.
     pub fn new() -> Self {
+        Self::build_start(true)
+    }
+
+    fn build_start(machine_sections: bool) -> Self {
         let now = Instant::now();
         let mut p = Self {
             sections: vec![],
@@ -225,9 +253,11 @@ impl Panes {
         let s2 = |d, a, ga, b, gb| S(d, Box::new(a), ga, Box::new(b), gb);
         // v2.1: cthulhu is column [Health, row [Runs, Chart]] so the chart is there from the start.
         // The mockup: cthulhu column [Health 1, Runs 1.25] at grow 1.15. v2.1 (coordinator) adds a Chart beside Runs.
-        p.add_section(0, s2(Dir::Col, P(Kind::Health), 1.0, s2(Dir::Row, P(Kind::Runs), 1.0, P(Kind::Chart), 1.0), 1.25), 1.15);
-        p.add_section(1, col(Kind::Health, 1.0, Kind::Btop, 1.0), 1.0);
-        p.add_section(2, P(Kind::Term), 0.9);
+        if machine_sections {
+            p.add_section(0, s2(Dir::Col, P(Kind::Health), 1.0, s2(Dir::Row, P(Kind::Runs), 1.0, P(Kind::Chart), 1.0), 1.25), 1.15);
+            p.add_section(1, col(Kind::Health, 1.0, Kind::Btop, 1.0), 1.0);
+            p.add_section(2, P(Kind::Term), 0.9);
+        }
         // the session's workspace tabs (WTABS specs), machine cthulhu
         let ws = [
             s2(Dir::Col, P(Kind::State), 0.42, s2(Dir::Row, P(Kind::Chart), 1.7, P(Kind::Runs), 1.0), 1.0),
@@ -239,11 +269,97 @@ impl Panes {
             p.sections[i].ws = Some(t);
             p.saved[t + 1] = p.first_pane(i).unwrap_or(0);
         }
-        p.focus = p.first_pane(0).unwrap_or(0);
+        p.focus = if machine_sections { p.first_pane(0).unwrap_or(0) } else { 0 };
         if let Some(f) = p.panes.get_mut(&p.focus) {
             f.focus.set(1.0);
         }
         p
+    }
+
+    /// ADR 0013: no Panes-view panes until the user opens one. The session view's
+    /// workspace tabs are still built, since they only show when a run is opened.
+    pub fn empty() -> Self {
+        Self::build_start(false)
+    }
+
+    /// Open a pane by choice: into the machine's section if the Panes view has one,
+    /// else in a new section for that machine. The new pane gets focus.
+    pub fn open(&mut self, kind: Kind, machine: usize, now: Instant) -> Option<PaneId> {
+        let sec = self.sections.iter().position(|s| s.ws.is_none() && s.closing.is_none() && s.machine == machine);
+        match sec {
+            Some(i) => {
+                let target = self.section_of(self.focus).filter(|&f| f == i).map(|_| self.focus).or_else(|| self.first_pane(i))?;
+                self.split(target, Dir::Row, kind, now)
+            }
+            None => {
+                // New machine sections go before the session's workspace sections.
+                let at = self.sections.iter().position(|s| s.ws.is_some()).unwrap_or(self.sections.len());
+                let i = self.add_section(machine, Spec::P(kind), 1.0);
+                let sec = self.sections.remove(i);
+                self.sections.insert(at, sec);
+                let id = self.first_pane(at)?;
+                self.set_focus(id, now);
+                Some(id)
+            }
+        }
+    }
+
+    /// The Panes view's sections, by machine name and pane kind, for saving.
+    pub fn layout(&self) -> Layout {
+        fn tree(p: &Panes, n: &Node) -> Option<Tree> {
+            match &n.t {
+                NodeT::Leaf(id) => p.panes.get(id).filter(|x| x.closing.is_none()).map(|x| Tree::Pane(x.kind)),
+                NodeT::Split { dir, kids, .. } => {
+                    let (a, b) = (tree(p, &kids[0]), tree(p, &kids[1]));
+                    match (a, b) {
+                        (Some(a), Some(b)) => Some(Tree::Split { dir: *dir, a: Box::new(a), a_grow: kids[0].grow.target(), b: Box::new(b), b_grow: kids[1].grow.target() }),
+                        (a, b) => a.or(b),
+                    }
+                }
+            }
+        }
+        let sections = self
+            .sections
+            .iter()
+            .filter(|s| s.ws.is_none() && s.closing.is_none())
+            .filter_map(|s| Some(SectionLayout { machine: crate::data::mname(s.machine).to_string(), grow: s.grow, tree: tree(self, &s.root)? }))
+            .collect();
+        Layout { sections }
+    }
+
+    /// Replace the Panes view's sections with a saved layout. Sections for machines
+    /// that no longer exist are skipped.
+    pub fn restore(&mut self, l: &Layout) {
+        fn spec(t: &Tree) -> Spec {
+            match t {
+                Tree::Pane(k) => Spec::P(*k),
+                Tree::Split { dir, a, a_grow, b, b_grow } => Spec::S(*dir, Box::new(spec(a)), *a_grow, Box::new(spec(b)), *b_grow),
+            }
+        }
+        let mut gone = vec![];
+        self.sections.retain(|s| {
+            if s.ws.is_none() {
+                Panes::leaves(&s.root, &mut gone);
+                false
+            } else {
+                true
+            }
+        });
+        for id in gone {
+            self.panes.remove(&id);
+        }
+        let mut at = 0;
+        for sl in &l.sections {
+            let Some(m) = (0..16).find(|&m| crate::data::mname(m) == sl.machine) else { continue };
+            let i = self.add_section(m, spec(&sl.tree), sl.grow);
+            let sec = self.sections.remove(i);
+            self.sections.insert(at, sec);
+            at += 1;
+        }
+        self.focus = self.first_pane(0).filter(|_| at > 0).unwrap_or(0);
+        if let Some(f) = self.panes.get_mut(&self.focus) {
+            f.focus.set(1.0);
+        }
     }
 
     fn id(&mut self) -> u32 {
@@ -830,5 +946,72 @@ pub fn title(kind: Kind, sel: (usize, usize)) -> String {
         Kind::Term => "Terminal".into(),
         Kind::State => "State".into(),
         Kind::Batch => "Batch b03".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Panes the user can see in the Panes view (not the session's workspace tabs).
+    fn panes_view_kinds(p: &Panes) -> Vec<(usize, Kind)> {
+        let mut out = vec![];
+        for s in p.sections.iter().filter(|s| s.ws.is_none() && s.closing.is_none()) {
+            let mut v = vec![];
+            Panes::leaves(&s.root, &mut v);
+            out.extend(v.iter().map(|id| (p.panes[id].machine, p.panes[id].kind)));
+        }
+        out
+    }
+
+    #[test]
+    fn the_app_starts_with_no_panes_open() {
+        let p = Panes::empty();
+        assert!(panes_view_kinds(&p).is_empty());
+    }
+
+    #[test]
+    fn opening_a_pane_creates_its_machine_section_then_splits_inside_it() {
+        let now = Instant::now();
+        let mut p = Panes::empty();
+        let runs = p.open(Kind::Runs, 0, now).unwrap();
+        assert_eq!(panes_view_kinds(&p), vec![(0, Kind::Runs)]);
+        assert_eq!(p.focus, runs);
+
+        let chart = p.open(Kind::Chart, 0, now).unwrap();
+        assert_eq!(panes_view_kinds(&p), vec![(0, Kind::Runs), (0, Kind::Chart)]);
+        assert_eq!(p.focus, chart);
+        assert_eq!(p.sections.iter().filter(|s| s.ws.is_none()).count(), 1);
+
+        p.open(Kind::Term, 2, now).unwrap();
+        assert_eq!(p.sections.iter().filter(|s| s.ws.is_none()).count(), 2);
+    }
+
+    #[test]
+    fn a_saved_layout_comes_back_the_same() {
+        let now = Instant::now();
+        let mut p = Panes::empty();
+        p.open(Kind::Runs, 0, now);
+        p.open(Kind::Chart, 0, now);
+        p.open(Kind::Health, 1, now);
+        let saved = p.layout();
+        assert_eq!(saved.sections.len(), 2);
+        assert_eq!(saved.sections[0].machine, "cthulhu");
+        assert!(matches!(&saved.sections[0].tree, Tree::Split { dir: Dir::Row, a, b, .. }
+            if **a == Tree::Pane(Kind::Runs) && **b == Tree::Pane(Kind::Chart)));
+
+        let json = serde_json::to_string(&saved).unwrap();
+        let mut q = Panes::empty();
+        q.restore(&serde_json::from_str(&json).unwrap());
+        assert_eq!(panes_view_kinds(&q), vec![(0, Kind::Runs), (0, Kind::Chart), (1, Kind::Health)]);
+        assert_eq!(q.layout(), saved);
+    }
+
+    #[test]
+    fn a_layout_for_an_unknown_machine_is_skipped() {
+        let l = Layout { sections: vec![SectionLayout { machine: "gone-box".into(), grow: 1.0, tree: Tree::Pane(Kind::Health) }] };
+        let mut p = Panes::empty();
+        p.restore(&l);
+        assert!(panes_view_kinds(&p).is_empty());
     }
 }

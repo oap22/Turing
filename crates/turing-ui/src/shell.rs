@@ -167,6 +167,8 @@ pub struct Shell {
     pub runs_scroll: gpui::ScrollHandle,
     pub state_pop: Option<PaneId>,
     pub chart_seeds: bool,
+    /// The real app keeps the pane layout in settings (ADR 0013 decision 1); shots and benches don't.
+    pub keep_layout: bool,
 }
 
 impl Shell {
@@ -208,6 +210,7 @@ impl Shell {
                             n.remove(0);
                         }
                         s.rss = metrics::rss_mb();
+                        s.save_layout();
                         cx.notify();
                     })
                     .is_ok();
@@ -332,6 +335,7 @@ impl Shell {
             runs_scroll: gpui::ScrollHandle::new(),
             state_pop: None,
             chart_seeds: false,
+            keep_layout: false,
         };
         data::set_mnames(&s.machines);
         s.apply_all(false, window);
@@ -384,6 +388,10 @@ impl Shell {
         self.split_pane(f, dir, kind)
     }
     pub fn split_pane(&mut self, f: PaneId, dir: Dir, kind: Kind) -> Option<String> {
+        if self.panes.visible().is_empty() {
+            self.open_first(kind, 0, None, Instant::now());
+            return None;
+        }
         match self.kind_allowed(kind, f) {
             Ok(()) => {
                 self.panes.split(f, dir, kind, Instant::now());
@@ -442,6 +450,37 @@ impl Shell {
             ViewKind::Agents => false,
         }
     }
+    /// The real app's start: no panes, then the ones open when it was last closed (ADR 0013).
+    pub fn start_saved(&mut self, cx: &mut Context<Self>) {
+        self.keep_layout = true;
+        self.panes = Panes::empty();
+        if let Some(l) = self.settings.layout() {
+            self.panes.restore(&l);
+        }
+        cx.on_app_quit(|s, _| {
+            s.save_layout();
+            async {}
+        })
+        .detach();
+    }
+    /// Open a pane when none is open. `agent` boots an agent CLI in a Terminal.
+    pub fn open_first(&mut self, kind: Kind, machine: usize, agent: Option<usize>, now: Instant) {
+        let Some(id) = self.panes.open(kind, machine, now) else { return };
+        if let (Some(a), Some(p)) = (agent, self.panes.panes.get_mut(&id)) {
+            p.term = crate::panes::Term::agent_boot(machine, a);
+        }
+    }
+    /// Write the layout to settings when it changed. Called each second and at quit.
+    pub fn save_layout(&mut self) {
+        if !self.keep_layout {
+            return;
+        }
+        let l = self.panes.layout();
+        if self.settings.layout().as_ref() != Some(&l) {
+            self.settings.set_layout(&l);
+            self.settings.save();
+        }
+    }
     pub fn reset_panes(&mut self) {
         if self.view == ViewKind::Session {
             self.view = ViewKind::Agents;
@@ -454,7 +493,8 @@ impl Shell {
         }
         self.ql = None;
         self.ql_open = false;
-        self.panes = Panes::new();
+        // The real app resets to the empty start; shots and benches to the full prototype layout.
+        self.panes = if self.keep_layout { Panes::empty() } else { Panes::new() };
         self.cache.borrow_mut().clear();
         self.chart.hover = None;
         self.chart.drag = None;
