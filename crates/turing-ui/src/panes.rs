@@ -168,7 +168,8 @@ pub struct UndoClose {
     pub machine: usize,
     pub term: Term,
     pub dir: Dir,
-    pub near: PaneId,
+    /// The pane it split from on undo; None when it was alone in its section.
+    pub near: Option<PaneId>,
     pub at: Instant,
 }
 
@@ -604,22 +605,26 @@ impl Panes {
     pub fn close(&mut self, pane: PaneId, now: Instant) -> Result<Kind, &'static str> {
         let sec = self.section_of(pane).ok_or("No pane")?;
         // If the sibling is itself still closing, finish that first.
-        let sib_closing = {
-            let parent = Self::find_parent(&mut self.sections[sec].root, pane).ok_or("This is the last pane here")?;
+        let sib_closing = Self::find_parent(&mut self.sections[sec].root, pane).and_then(|parent| {
             let NodeT::Split { kids, .. } = &parent.t else { unreachable!() };
             match kids.iter().find(|k| !matches!(k.t, NodeT::Leaf(p) if p == pane)).map(|k| &k.t) {
                 Some(NodeT::Leaf(s)) if self.panes.get(s).is_some_and(|p| p.closing.is_some()) => Some(*s),
                 _ => None,
             }
-        };
+        });
         if let Some(s) = sib_closing {
             self.finalize_close(s);
-            if Self::find_parent(&mut self.sections[sec].root, pane).is_none() {
-                return Err("This is the last pane here");
-            }
         }
         if self.zoom.as_ref().is_some_and(|z| z.pane == pane) {
             self.unzoom_now();
+        }
+        // The only pane in its section: the section closes with it (ADR 0013: an empty board is normal).
+        if Self::find_parent(&mut self.sections[sec].root, pane).is_none() {
+            let p = self.panes.get(&pane).ok_or("No pane")?;
+            let kind = p.kind;
+            self.undo.push(UndoClose { kind, machine: p.machine, term: p.term.clone(), dir: Dir::Row, near: None, at: now });
+            self.close_section(sec, now)?;
+            return Ok(kind);
         }
         let parent = Self::find_parent(&mut self.sections[sec].root, pane).unwrap();
         let NodeT::Split { dir, kids, dv } = &mut parent.t else { unreachable!() };
@@ -638,7 +643,7 @@ impl Panes {
         p.scale.to(0.97, now, T_CLOSE, Ease::Spring);
         p.closing = Some(now + crate::motion::dur(T_CLOSE + Duration::from_millis(20)));
         let kind = p.kind;
-        self.undo.push(UndoClose { kind, machine: p.machine, term: p.term.clone(), dir, near: near[0], at: now });
+        self.undo.push(UndoClose { kind, machine: p.machine, term: p.term.clone(), dir, near: Some(near[0]), at: now });
         if self.focus == pane {
             let f = near[0];
             self.focus = 0;
@@ -666,9 +671,17 @@ impl Panes {
         if now.saturating_duration_since(u.at) > Duration::from_secs(60) {
             return false;
         }
-        let near_ok = self.panes.get(&u.near).is_some_and(|p| p.closing.is_none()) && self.visible().contains(&u.near);
-        let target = if near_ok { u.near } else { self.focus };
-        if let Some(np) = self.split(target, u.dir, u.kind, now) {
+        let live = |p: &Self, id: PaneId| p.panes.get(&id).is_some_and(|x| x.closing.is_none()) && p.visible().contains(&id);
+        let target = match u.near {
+            Some(n) if live(self, n) => Some(n),
+            Some(_) if live(self, self.focus) => Some(self.focus),
+            _ => None,
+        };
+        let np = match target {
+            Some(t) => self.split(t, u.dir, u.kind, now),
+            None => self.open(u.kind, u.machine, now),
+        };
+        if let Some(np) = np {
             let p = self.panes.get_mut(&np).unwrap();
             p.machine = u.machine;
             p.term = u.term;
@@ -1050,6 +1063,31 @@ mod tests {
         p.tick(now + Duration::from_secs(4));
         assert!(panes_view_kinds(&p).is_empty());
         assert!(p.layout().sections.is_empty());
+    }
+
+    #[test]
+    fn closing_panes_one_by_one_empties_the_board_and_undo_brings_the_last_back() {
+        let now = Instant::now();
+        let mut p = Panes::empty();
+        let runs = p.open(Kind::Runs, 0, now).unwrap();
+        let chart = p.open(Kind::Chart, 0, now).unwrap();
+        let health = p.open(Kind::Health, 1, now).unwrap();
+
+        assert_eq!(p.close(chart, now), Ok(Kind::Chart));
+        p.tick(now + Duration::from_secs(1));
+        assert_eq!(panes_view_kinds(&p), vec![(0, Kind::Runs), (1, Kind::Health)]);
+
+        // Each is now the only pane in its section.
+        assert_eq!(p.close(runs, now), Ok(Kind::Runs));
+        p.tick(now + Duration::from_secs(2));
+        assert_eq!(panes_view_kinds(&p), vec![(1, Kind::Health)]);
+        assert_eq!(p.close(health, now), Ok(Kind::Health));
+        p.tick(now + Duration::from_secs(3));
+        assert!(panes_view_kinds(&p).is_empty());
+        assert!(p.layout().sections.is_empty());
+
+        assert!(p.undo_close(now + Duration::from_secs(4)));
+        assert_eq!(panes_view_kinds(&p), vec![(1, Kind::Health)]);
     }
 
     #[test]
