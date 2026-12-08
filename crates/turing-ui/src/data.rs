@@ -15,6 +15,10 @@ thread_local! {
 pub fn mname(m: usize) -> &'static str {
     MNAMES.with(|v| v.borrow().get(m).copied().unwrap_or("?"))
 }
+/// The machine with this name, if the app knows it.
+pub fn machine_index(name: &str) -> Option<usize> {
+    MNAMES.with(|v| v.borrow().iter().position(|n| *n == name))
+}
 pub fn set_mnames(ms: &[Machine]) {
     MNAMES.with(|v| *v.borrow_mut() = ms.iter().map(|m| m.name).collect());
 }

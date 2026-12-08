@@ -42,7 +42,8 @@ impl Shell {
     pub(crate) fn render_panes(&self, now: Instant, _animating: &mut bool, cx: &mut Context<Self>) -> impl IntoElement {
         // NAR-02: ≤ 760 px wide, each section is at least 86vw and the row scrolls sideways
         let narrow = self.viewport.0 <= 760.;
-        if !self.panes.sections.iter().any(|s| s.ws.is_none() && s.closing.is_none()) {
+        // Same test as the open-a-pane routing, so the button shows exactly when it is needed.
+        if self.panes.visible().is_empty() {
             return self.render_no_panes(cx).into_any_element();
         }
         let mut row = div().size_full().flex().flex_row().gap(px(10.));
@@ -208,7 +209,7 @@ impl Shell {
                         .child(rec(&self.hits, key))
                 };
                 let a = self.tipped(act(format!("sadd-{sid}"), Icon::Plus, cx), &format!("sadd-{sid}"), "Add pane", Some(crate::palette::keys("⌘D")), cx);
-                let b = self.tipped(act(format!("sclose-{sid}"), Icon::X, cx), &format!("sclose-{sid}"), "Close section", None, cx);
+                let b = self.tipped(act(format!("sclose-{sid}"), Icon::X, cx), &format!("sclose-{sid}"), format!("Close all panes on {}", crate::data::mname(s.machine)), None, cx);
                 div().flex().gap(px(2.)).opacity(0.).group_hover(SharedString::from(format!("sec{sid}")), |s| s.opacity(1.)).child(a).child(b)
             });
         let area = self.render_area(i, now, cx);

@@ -65,6 +65,38 @@ impl RunSeries {
         }
     }
 
+    /// Add a live point. The same step as the last point merges into it (turingd sends one
+    /// `pt` per metrics line, and two lines can share a step). A lower step cuts the series
+    /// back to before that step first (SPEC.md §7.2: a resumed run's steps go back; newest wins).
+    pub fn put(&mut self, step: f64, time: f64, values: &[(String, Option<f64>)]) {
+        if let Some(&last) = self.steps.last() {
+            if step == last {
+                let n = self.steps.len();
+                for (key, v) in values {
+                    let Some(v) = v else { continue };
+                    match self.metrics.iter_mut().find(|(k, _)| k == key) {
+                        Some((_, col)) => col[n - 1] = *v,
+                        None => {
+                            let mut col = vec![f64::NAN; n];
+                            col[n - 1] = *v;
+                            self.metrics.push((key.clone(), col));
+                        }
+                    }
+                }
+                return;
+            }
+            if step < last {
+                let keep = self.steps.partition_point(|&s| s < step);
+                self.steps.truncate(keep);
+                self.times.truncate(keep);
+                for (_, col) in &mut self.metrics {
+                    col.truncate(keep);
+                }
+            }
+        }
+        self.push(step, time, values);
+    }
+
     pub fn get(&self, key: &str) -> Option<&[f64]> {
         self.metrics.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_slice())
     }

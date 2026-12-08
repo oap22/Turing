@@ -389,7 +389,8 @@ impl Shell {
     }
     pub fn split_pane(&mut self, f: PaneId, dir: Dir, kind: Kind) -> Option<String> {
         if self.panes.visible().is_empty() {
-            self.open_first(kind, 0, None, Instant::now());
+            let m = self.panes.default_machine();
+            self.open_first(kind, m, None, Instant::now());
             return None;
         }
         match self.kind_allowed(kind, f) {
@@ -457,11 +458,9 @@ impl Shell {
         if let Some(l) = self.settings.layout() {
             self.panes.restore(&l);
         }
-        cx.on_app_quit(|s, _| {
-            s.save_layout();
-            async {}
-        })
-        .detach();
+        // Save when the Shell goes away (window closed, app quit). on_app_quit runs too late:
+        // closing the window releases the Shell first.
+        cx.on_release(|s, _| s.save_layout()).detach();
     }
     /// Open a pane when none is open. `agent` boots an agent CLI in a Terminal.
     pub fn open_first(&mut self, kind: Kind, machine: usize, agent: Option<usize>, now: Instant) {

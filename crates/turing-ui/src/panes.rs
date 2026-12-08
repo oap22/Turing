@@ -192,6 +192,10 @@ pub struct Panes {
     saved: [PaneId; 4],
     /// the focus ring must jump (no glide) on its next frame (PAN-09)
     pub ring_jump: bool,
+    /// ADR 0013: panes open only by choice (the real app). False for the prototype layout.
+    pub by_choice: bool,
+    /// Saved sections for machines the app does not know now; saved again unchanged.
+    kept: Vec<SectionLayout>,
 }
 
 /// The session's workspace tabs (the mockup's `WTABS`): name, icon.
@@ -247,6 +251,8 @@ impl Panes {
             scope: None,
             saved: [0; 4],
             ring_jump: true,
+            by_choice: !machine_sections,
+            kept: vec![],
         };
         use Spec::*;
         let col = |a, ga, b, gb| S(Dir::Col, Box::new(P(a)), ga, Box::new(P(b)), gb);
@@ -323,12 +329,13 @@ impl Panes {
             .iter()
             .filter(|s| s.ws.is_none() && s.closing.is_none())
             .filter_map(|s| Some(SectionLayout { machine: crate::data::mname(s.machine).to_string(), grow: s.grow, tree: tree(self, &s.root)? }))
+            .chain(self.kept.iter().cloned())
             .collect();
         Layout { sections }
     }
 
     /// Replace the Panes view's sections with a saved layout. Sections for machines
-    /// that no longer exist are skipped.
+    /// the app does not know are not shown, but `layout()` keeps them.
     pub fn restore(&mut self, l: &Layout) {
         fn spec(t: &Tree) -> Spec {
             match t {
@@ -349,8 +356,12 @@ impl Panes {
             self.panes.remove(&id);
         }
         let mut at = 0;
+        self.kept.clear();
         for sl in &l.sections {
-            let Some(m) = (0..16).find(|&m| crate::data::mname(m) == sl.machine) else { continue };
+            let Some(m) = crate::data::machine_index(&sl.machine) else {
+                self.kept.push(sl.clone());
+                continue;
+            };
             let i = self.add_section(m, spec(&sl.tree), sl.grow);
             let sec = self.sections.remove(i);
             self.sections.insert(at, sec);
@@ -702,10 +713,15 @@ impl Panes {
     }
 
     /// The mockup's `focusMachine()`.
+    /// Where a new pane goes when nothing says: the machine the bar shows, else the first.
+    pub fn default_machine(&self) -> usize {
+        self.mfocus.saturating_sub(1)
+    }
     pub fn focus_machine(&mut self, k: usize, now: Instant) {
         self.mfocus = k;
         self.thumb.to(k as f32, now, T_FAST, Ease::Spring);
-        if k > 0 && !self.sections.iter().any(|s| s.ws.is_none() && s.machine == k - 1) {
+        // The prototype fills an empty machine with Health + btop; by choice, it stays empty.
+        if k > 0 && !self.by_choice && !self.sections.iter().any(|s| s.ws.is_none() && s.machine == k - 1) {
             let i = self.add_section(k - 1, Spec::S(Dir::Col, Box::new(Spec::P(Kind::Health)), 1.0, Box::new(Spec::P(Kind::Btop)), 1.0), 1.0);
             self.sections[i].hide.set(1.0);
         }
@@ -747,13 +763,10 @@ impl Panes {
         self.busy(now + crate::motion::dur(T_SPLIT + Duration::from_millis(20)));
         i
     }
-    /// The mockup's section close (SEC-05): shrink to flex 0 and fade, then remove; focus the first pane.
+    /// Close a machine's section and all its panes (SEC-05): shrink to flex 0 and fade, then remove;
+    /// focus the first pane left. The last section may close too: ADR 0013 makes the empty view normal.
     pub fn close_section(&mut self, sec: usize, now: Instant) -> Result<(), &'static str> {
-        let live = (0..self.sections.len()).filter(|&i| self.sections[i].ws.is_none() && self.sections[i].closing.is_none()).count();
-        if live <= 1 {
-            return Err("Keep at least one section");
-        }
-        let s = &mut self.sections[sec];
+        let s = self.sections.get_mut(sec).ok_or("No such section")?;
         s.hide.to(1.0, now, T_SPLIT, Ease::Spring);
         s.closing = Some(now + crate::motion::dur(T_SPLIT + Duration::from_millis(20)));
         let mut v = vec![];
@@ -1005,6 +1018,64 @@ mod tests {
         q.restore(&serde_json::from_str(&json).unwrap());
         assert_eq!(panes_view_kinds(&q), vec![(0, Kind::Runs), (0, Kind::Chart), (1, Kind::Health)]);
         assert_eq!(q.layout(), saved);
+    }
+
+    #[test]
+    fn closing_a_machine_section_closes_all_its_panes_even_the_last_one() {
+        let now = Instant::now();
+        let mut p = Panes::empty();
+        p.open(Kind::Runs, 0, now);
+        p.open(Kind::Chart, 0, now);
+        p.open(Kind::Health, 1, now);
+        let cthulhu = p.sections.iter().position(|s| s.ws.is_none() && s.machine == 0).unwrap();
+        assert!(p.close_section(cthulhu, now).is_ok());
+        p.tick(now + Duration::from_secs(2));
+        assert_eq!(panes_view_kinds(&p), vec![(1, Kind::Health)]);
+
+        let last = p.sections.iter().position(|s| s.ws.is_none()).unwrap();
+        assert!(p.close_section(last, now).is_ok());
+        p.tick(now + Duration::from_secs(4));
+        assert!(panes_view_kinds(&p).is_empty());
+        assert!(p.layout().sections.is_empty());
+    }
+
+    #[test]
+    fn nested_splits_and_their_sizes_come_back_the_same() {
+        let tree = Tree::Split {
+            dir: Dir::Col,
+            a: Box::new(Tree::Pane(Kind::Health)),
+            a_grow: 0.42,
+            b: Box::new(Tree::Split { dir: Dir::Row, a: Box::new(Tree::Pane(Kind::Chart)), a_grow: 1.7, b: Box::new(Tree::Pane(Kind::Runs)), b_grow: 1.0 }),
+            b_grow: 1.0,
+        };
+        let l = Layout { sections: vec![SectionLayout { machine: "rosie".into(), grow: 1.25, tree }] };
+        let mut p = Panes::empty();
+        p.restore(&l);
+        assert_eq!(panes_view_kinds(&p), vec![(1, Kind::Health), (1, Kind::Chart), (1, Kind::Runs)]);
+        assert_eq!(p.layout(), l);
+    }
+
+    #[test]
+    fn a_section_for_an_unknown_machine_is_kept_in_the_saved_layout() {
+        let gone = SectionLayout { machine: "gone-box".into(), grow: 1.0, tree: Tree::Pane(Kind::Health) };
+        let l = Layout { sections: vec![gone.clone()] };
+        let mut p = Panes::empty();
+        p.restore(&l);
+        p.open(Kind::Runs, 0, Instant::now());
+        let saved = p.layout();
+        assert_eq!(saved.sections.len(), 2);
+        assert_eq!(saved.sections[1], gone);
+    }
+
+    #[test]
+    fn picking_a_machine_with_no_panes_opens_nothing_and_new_panes_go_there() {
+        let now = Instant::now();
+        let mut p = Panes::empty();
+        p.focus_machine(2, now); // the bar's 2 = machine 1 (rosie)
+        assert!(panes_view_kinds(&p).is_empty());
+        assert_eq!(p.default_machine(), 1);
+        p.focus_machine(0, now);
+        assert_eq!(p.default_machine(), 0);
     }
 
     #[test]

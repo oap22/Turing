@@ -241,6 +241,13 @@ impl Shell {
             ("bench.pan", "Run Chart Pan Benchmark".into(), Icon::Zap, String::new(), Act::PanBench, String::new()),
             ("bench.anim", "Run Animation Benchmark".into(), Icon::Zap, String::new(), Act::AnimBench, String::new()),
         ];
+        // One "close all" per machine with panes open (Owen, 8 Dec 2026).
+        for (i, sec) in self.panes.sections.iter().enumerate() {
+            if sec.ws.is_none() && sec.closing.is_none() {
+                let name = data::mname(sec.machine);
+                v.push(("section.close", format!("Close All Panes on {name}"), Icon::X, String::new(), Act::CloseSection(i), String::new()));
+            }
+        }
         for c in self.board.cards.iter().filter(|c| c.col != crate::board::Col::Settled) {
             v.push(("~", c.q.to_string(), Icon::Bot, String::new(), Act::Open(c.id), format!("agent · {}", c.loop_name)));
         }
@@ -743,7 +750,8 @@ impl Shell {
             self.leave_session_quiet_if();
             self.set_view(ViewKind::Panes);
             let agent = (PKINDS[k].0 == "claude").then(|| data::agent_idx(&self.settings.agent));
-            self.open_first(pkind(k), m.unwrap_or(0), agent, now);
+            let m = m.unwrap_or(self.panes.default_machine());
+            self.open_first(pkind(k), m, agent, now);
             return;
         }
         let mut target = self.panes.focus;
@@ -776,7 +784,8 @@ impl Shell {
             f = self.panes.visible().first().copied().unwrap_or(f);
         }
         if self.panes.visible().is_empty() {
-            self.open_first(Kind::Term, 0, Some(a), now);
+            let m = self.panes.default_machine();
+            self.open_first(Kind::Term, m, Some(a), now);
         } else {
             self.panes.split_with(f, Dir::Row, Kind::Term, None, Some(a), now);
         }

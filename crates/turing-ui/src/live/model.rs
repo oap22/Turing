@@ -219,12 +219,8 @@ impl Model {
                 }
                 let Ok(pt) = serde_json::from_str::<Pt>(msg) else { return Applied::Nothing };
                 let Some(s) = self.series.get_mut(&pt.id) else { return Applied::Nothing };
-                // Steps only grow. A step at or before the last one is already in the data.
-                if s.steps.last().is_some_and(|&l| pt.step <= l) {
-                    return Applied::Nothing;
-                }
                 let values: Vec<(String, Option<f64>)> = pt.v.into_iter().map(|(k, v)| (k, v.as_f64())).collect();
-                s.push(pt.step, pt.wall, &values);
+                s.put(pt.step, pt.wall, &values);
                 Applied::Changed
             }
             _ => Applied::Nothing,
@@ -329,18 +325,43 @@ mod tests {
         assert_eq!(m.apply(other), Applied::Nothing);
     }
 
-    #[test]
-    fn a_point_the_chart_data_already_has_is_not_added_twice() {
-        // series.bin can be fetched after the snapshot, so a resumed `pt` may repeat its last step.
-        let mut m = Model::from_snapshot(SNAPSHOT).unwrap();
+    fn loaded(m: &mut Model) -> RunId {
         let id = RunId("gh395_mem_practice~bundle_s10".into());
         let bin = include_bytes!("../../fixtures/series-bundle_s10.bin");
         m.series.insert(id.clone(), RunSeries::decode(bin).unwrap());
-        let last = *m.series[&id].steps.last().unwrap();
+        id
+    }
 
-        let pt = format!(r#"{{"t":"pt","seq":132249,"id":"gh395_mem_practice~bundle_s10","step":{last},"wall":1.0,"v":{{"x":1.0}}}}"#);
-        assert_eq!(m.apply(&pt), Applied::Nothing);
+    #[test]
+    fn a_point_at_the_last_step_merges_into_it() {
+        // turingd sends one `pt` per metrics line; a train line and an episode line can share a step.
+        let mut m = Model::from_snapshot(SNAPSHOT).unwrap();
+        let id = loaded(&mut m);
+        let last = *m.series[&id].steps.last().unwrap();
+        let pt = format!(r#"{{"t":"pt","seq":132249,"id":"{}","step":{last},"wall":1.0,"v":{{"episode/eval_score":7.5}}}}"#, id.0);
+        assert_eq!(m.apply(&pt), Applied::Changed);
+        let s = &m.series[&id];
+        assert_eq!(s.steps.len(), 191);
+        assert_eq!(*s.get("episode/eval_score").unwrap().last().unwrap(), 7.5);
+        // a replay of the same point changes nothing more
+        let again = pt.replace("132249", "132250");
+        m.apply(&again);
         assert_eq!(m.series[&id].steps.len(), 191);
-        assert!(m.series[&id].get("x").is_none());
+    }
+
+    #[test]
+    fn a_point_with_a_lower_step_replaces_the_tail_newest_wins() {
+        // SPEC.md §7.2: a resumed logdir's steps go backwards once; newest wins.
+        let mut m = Model::from_snapshot(SNAPSHOT).unwrap();
+        let id = loaded(&mut m);
+        let steps = m.series[&id].steps.clone();
+        let back = steps[100];
+        let pt = format!(r#"{{"t":"pt","seq":132249,"id":"{}","step":{back},"wall":1.0,"v":{{"episode/eval_score":1.25}}}}"#, id.0);
+        assert_eq!(m.apply(&pt), Applied::Changed);
+        let s = &m.series[&id];
+        assert_eq!(s.steps.len(), 101);
+        assert_eq!(*s.steps.last().unwrap(), back);
+        assert_eq!(*s.get("episode/eval_score").unwrap().last().unwrap(), 1.25);
+        assert!(s.metrics.iter().all(|(_, v)| v.len() == 101));
     }
 }

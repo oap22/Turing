@@ -117,7 +117,7 @@ impl Shell {
     pub fn kind_allowed(&self, kind: Kind, pane: PaneId) -> Result<(), String> {
         let Some(sec) = self.panes.section_of(pane) else {
             // No panes open (ADR 0013): the pane opens a new section, so any kind fits.
-            if self.ql != Some(pane) && self.panes.visible().is_empty() {
+            if self.panes.visible().is_empty() {
                 return Ok(());
             }
             // quick look: run panes only
