@@ -174,6 +174,10 @@ pub struct Shell {
     pub live: Option<gpui::Entity<crate::live::client::Live>>,
     /// The run picked in each Runs pane, by real ID (audit must-fix: one selection per Runs pane).
     pub run_pick: HashMap<PaneId, crate::live::model::RunId>,
+    /// Runs whose chart data was asked for (once per app run).
+    pub series_asked: RefCell<std::collections::HashSet<crate::live::model::RunId>>,
+    /// The live Chart under the mouse: (pane, step bucket).
+    pub live_hover: Option<(PaneId, usize)>,
 }
 
 impl Shell {
@@ -344,6 +348,8 @@ impl Shell {
             #[cfg(not(target_family = "wasm"))]
             live: None,
             run_pick: HashMap::new(),
+            series_asked: Default::default(),
+            live_hover: None,
         };
         data::set_mnames(&s.machines);
         s.apply_all(false, window);

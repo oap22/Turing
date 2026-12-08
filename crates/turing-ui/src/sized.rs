@@ -159,6 +159,10 @@ impl Shell {
         if !is_run_kind(kind) {
             return None;
         }
+        // Live: the Chart names its run in its own header ("eval score · <run>").
+        if self.is_live() && kind == Kind::Chart {
+            return Some("Chart".into());
+        }
         let src = self.run_src(id);
         let base = match (kind, src.run(self.panes.sel)) {
             (Kind::Chart, Some(r)) => format!("{}-s{}", ARMS[r.0.max(1)], r.1 + 1),
@@ -992,6 +996,10 @@ impl Shell {
     /// The body of a pane at one class.
     pub fn render_kind_at(&self, id: PaneId, focused: bool, sz: Sz, w: f32, h: f32, cx: &mut Context<Self>) -> AnyElement {
         let p = &self.panes.panes[&id];
+        #[cfg(not(target_family = "wasm"))]
+        if p.kind == Kind::Chart && self.is_live() {
+            return self.render_chart_live(id, p.machine, cx);
+        }
         let src = self.run_src(id);
         if is_run_kind(p.kind) && matches!(src, RunSrc::NoRuns(_) | RunSrc::Pick(_)) {
             return self.empty_state(id, src, cx);
