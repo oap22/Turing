@@ -1061,7 +1061,9 @@ impl Render for Shell {
         if animating {
             window.request_animation_frame();
         }
-        root
+        // Paint done: deferred at the top priority, so it paints after everything else (metrics.rs).
+        let m = self.metrics.clone();
+        root.child(gpui::deferred(gpui::canvas(|_, _, _| {}, move |_, _, _, _| m.borrow_mut().paint_done(Instant::now()))).with_priority(usize::MAX))
     }
 }
 

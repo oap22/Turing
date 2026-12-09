@@ -391,6 +391,8 @@ Keep `SPEC.md` §3. Add:
 | Replica catch-up after an hour offline | ≤ 300 ms |
 | Daemon RSS, 500 runs indexed | ≤ 80 MB |
 
+The native frame and input budgets judge the app's own work (Owen, 2026-12-08). A frame runs from the root `render()` until paint is done. Input to frame runs from the input until paint is done for the frame that draws it. After paint, GPUI waits for a free display buffer; at the display's refresh rate that wait fills the rest of the frame, so the bench reports it (display wait, input to present) and does not judge it. Jank is counted as dropped frames: a moving frame that misses a refresh.
+
 ## 14. Risks
 
 | Risk | Plan |

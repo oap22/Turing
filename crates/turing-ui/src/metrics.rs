@@ -7,6 +7,11 @@
 //!   presents synchronously inside one platform frame callback, so the task
 //!   can only run after `present()` has returned. It is an upper bound on the
 //!   present-return time (adds the event-loop hop, normally a few µs).
+//! - paint done: a canvas deferred to paint last calls `paint_done`. The app's
+//!   own work for a frame is start to paint done. After it, GPUI encodes the
+//!   scene and waits in `nextDrawable` for a free display buffer; at the display's
+//!   refresh rate that wait fills the frame, so it is reported, not judged
+//!   (Owen, 2026-12-08: the 8 ms budgets judge the app's own work).
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -18,16 +23,32 @@ use web_time::Instant;
 pub struct Frame {
     pub start: Instant,
     pub end: Instant,
+    /// paint finished: the end of the app's own work (`end` if no paint was seen)
+    pub work_end: Instant,
     pub phase: u8,
     /// something was animating in this frame
     pub anim: bool,
 }
 
+impl Frame {
+    /// The app's own work: render, layout and paint.
+    pub fn work(&self) -> Duration {
+        self.work_end.saturating_duration_since(self.start)
+    }
+    /// Encode, then the wait for a display buffer, until present returned.
+    pub fn wait(&self) -> Duration {
+        self.end.saturating_duration_since(self.work_end)
+    }
+}
+
 #[derive(Default)]
 pub struct Metrics {
     pub frames: Vec<Frame>,
-    /// (latency, phase)
+    /// (input -> paint done of the frame that drew it, phase)
     pub inputs: Vec<(Duration, u8)>,
+    /// (input -> present returned for that frame, phase): reported, not judged
+    pub inputs_shown: Vec<(Duration, u8)>,
+    open_paint: Option<Instant>,
     pending_inputs: Vec<Instant>,
     in_flight: Vec<Instant>,
     pub phase: u8,
@@ -72,15 +93,24 @@ impl Metrics {
         true
     }
 
+    /// Paint of the open frame finished (the last call in a frame wins).
+    pub fn paint_done(&mut self, now: Instant) {
+        if self.open_start.is_some() {
+            self.open_paint = Some(now);
+        }
+    }
+
     pub fn frame_end(&mut self, now: Instant) {
         let Some(start) = self.open_start.take() else { return };
-        self.frames.push(Frame { start, end: now, phase: self.phase, anim: self.open_anim });
+        let work_end = self.open_paint.take().unwrap_or(now);
+        self.frames.push(Frame { start, end: now, work_end, phase: self.phase, anim: self.open_anim });
         for t in self.motion_in_flight.drain(..) {
             self.motion.push((now.saturating_duration_since(t), self.phase));
         }
         for t in self.in_flight.drain(..) {
-            let d = now.saturating_duration_since(t);
+            let d = work_end.saturating_duration_since(t);
             self.inputs.push((d, self.phase));
+            self.inputs_shown.push((now.saturating_duration_since(t), self.phase));
             self.last_input_latency = Some(d);
         }
         // Keep memory bounded when running interactively for hours.
@@ -89,6 +119,9 @@ impl Metrics {
         }
         if self.inputs.len() > 200_000 {
             self.inputs.drain(..100_000);
+        }
+        if self.inputs_shown.len() > 200_000 {
+            self.inputs_shown.drain(..100_000);
         }
     }
 
@@ -107,7 +140,7 @@ impl Metrics {
     pub fn recent(&self, window: Duration) -> Vec<f64> {
         let now = Instant::now();
         let cut = now.checked_sub(window).unwrap_or(now);
-        self.frames.iter().rev().take_while(|f| f.end >= cut).map(|f| ms(f.end - f.start)).collect()
+        self.frames.iter().rev().take_while(|f| f.end >= cut).map(|f| ms(f.work())).collect()
     }
 
     pub fn input_p50(&self) -> Option<f64> {
@@ -218,8 +251,12 @@ fn win_rss_mb() -> f64 {
 }
 
 pub fn bench_json(m: &Metrics, platform: &str, backend: &str, adapter: &str, idle_rss: f64) -> serde_json::Value {
-    let mut pan: Vec<f64> = m.frames.iter().filter(|f| f.phase == 2).map(|f| ms(f.end - f.start)).collect();
-    let mut all: Vec<f64> = m.frames.iter().filter(|f| f.phase >= 1).map(|f| ms(f.end - f.start)).collect();
+    let mut pan: Vec<f64> = m.frames.iter().filter(|f| f.phase == 2).map(|f| ms(f.work())).collect();
+    let mut all: Vec<f64> = m.frames.iter().filter(|f| f.phase >= 1).map(|f| ms(f.work())).collect();
+    let mut present: Vec<f64> = m.frames.iter().filter(|f| f.phase >= 1).map(|f| ms(f.end - f.start)).collect();
+    let mut wait: Vec<f64> = m.frames.iter().filter(|f| f.phase >= 1).map(|f| ms(f.wait())).collect();
+    let mut shown: Vec<f64> = m.inputs_shown.iter().filter(|(_, p)| *p >= 1).map(|(d, _)| ms(*d)).collect();
+    let drop = dropped(m);
     let pan_frames: Vec<&Frame> = m.frames.iter().filter(|f| f.phase == 2).collect();
     let mut iv: Vec<f64> = pan_frames.windows(2).map(|w| ms(w[1].end - w[0].end)).collect();
     let mut inp: Vec<f64> = m.inputs.iter().filter(|(_, p)| *p >= 1).map(|(d, _)| ms(*d)).collect();
@@ -229,12 +266,17 @@ pub fn bench_json(m: &Metrics, platform: &str, backend: &str, adapter: &str, idl
         "platform": platform,
         "backend": backend,
         "adapter": adapter,
+        "frame_ms_note": "frame_ms is the app's work (render start to paint done); present_ms adds encode and the display-buffer wait",
         "frame_ms": {
             "pan_p50": r(pct(&mut pan, 50.0)), "pan_p99": r(pct(&mut pan, 99.0)),
             "all_p50": r(pct(&mut all, 50.0)), "all_p99": r(pct(&mut all, 99.0)),
         },
+        "present_ms": {"all_p50": r(pct(&mut present, 50.0)), "all_p99": r(pct(&mut present, 99.0))},
+        "display_wait_ms": {"p50": r(pct(&mut wait, 50.0)), "p99": r(pct(&mut wait, 99.0))},
+        "dropped": {"frames": drop.0, "of_moving": drop.1, "refresh_ms_est": r(drop.2)},
         "interval_ms": {"pan_p50": r(pct(&mut iv, 50.0)), "pan_p99": r(pct(&mut iv, 99.0))},
         "input_to_frame_ms": {"p50": r(pct(&mut inp, 50.0)), "p99": r(pct(&mut inp, 99.0)), "n": inp.len()},
+        "input_to_present_ms": {"p50": r(pct(&mut shown, 50.0)), "p99": r(pct(&mut shown, 99.0))},
         "idle_rss_mb": r(idle_rss),
         "frames": all.len(),
         "pan_frames": pan_frames.len(),
@@ -287,13 +329,28 @@ pub fn loc() -> usize {
     .sum()
 }
 
+/// Dropped frames while something moves (a pan in phase 2, or an animation): an interval between
+/// two moving frames over 1.5x the refresh period. GPUI does not expose the refresh rate, so the
+/// period is the 10th percentile of those intervals, clamped to 4..34 ms.
+/// Returns (dropped, moving intervals, refresh period ms).
+pub fn dropped(m: &Metrics) -> (usize, usize, f64) {
+    let moving = |f: &Frame| f.phase >= 1 && (f.anim || f.phase == 2);
+    let mut iv: Vec<f64> = m.frames.windows(2).filter(|w| moving(&w[0]) && moving(&w[1])).map(|w| ms(w[1].end - w[0].end)).collect();
+    if iv.is_empty() {
+        return (0, 0, 0.0);
+    }
+    let n = iv.len();
+    let refresh = pct(&mut iv, 10.0).clamp(4.0, 34.0);
+    (iv.iter().filter(|&&x| x > 1.5 * refresh).count(), n, refresh)
+}
+
 /// The `anim` block: frames drawn while something animated during the animation script.
 /// Dropped = interval between consecutive animating frames > 1.5x the refresh period.
 /// GPUI does not expose the display's refresh rate, so the period is estimated as the
 /// 10th percentile of those intervals (clamped to 4..34 ms) and reported.
 pub fn anim_json(m: &Metrics, phase: u8) -> serde_json::Value {
     let fr: Vec<&Frame> = m.frames.iter().filter(|f| f.phase == phase && f.anim).collect();
-    let mut ft: Vec<f64> = fr.iter().map(|f| ms(f.end - f.start)).collect();
+    let mut ft: Vec<f64> = fr.iter().map(|f| ms(f.work())).collect();
     // intervals only between frames that are both animating and adjacent in the frame list
     let all: Vec<&Frame> = m.frames.iter().filter(|f| f.phase == phase).collect();
     let mut iv: Vec<f64> = all.windows(2).filter(|w| w[0].anim && w[1].anim).map(|w| ms(w[1].end - w[0].end)).collect();

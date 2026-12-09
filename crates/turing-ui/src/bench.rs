@@ -589,7 +589,7 @@ pub fn start_pan_only(window: &mut Window, cx: &mut Context<Shell>) {
         pan_phase(&this, cx).await;
         this.update(cx, |s, cx| {
             let m = s.metrics.borrow();
-            let mut v: Vec<f64> = m.frames[n0..].iter().map(|f| metrics::ms(f.end - f.start)).collect();
+            let mut v: Vec<f64> = m.frames[n0..].iter().map(|f| metrics::ms(f.work())).collect();
             let n = v.len();
             let p50 = metrics::pct(&mut v, 50.0);
             let p99 = metrics::pct(&mut v, 99.0);
@@ -645,7 +645,11 @@ pub fn verdicts(m: &metrics::Metrics, opens: &[u32], fetched: Option<&[f64]>) ->
 pub fn verdicts_n(m: &metrics::Metrics, opens: &[u32], expected: usize, fetched: Option<&[f64]>) -> Vec<Verdict> {
     let r = |x: f64| (x * 100.0).round() / 100.0;
     let mut inp: Vec<f64> = m.inputs.iter().filter(|(_, p)| *p >= 1).map(|(d, _)| metrics::ms(*d)).collect();
-    let mut fr: Vec<f64> = m.frames.iter().filter(|f| f.phase >= 1).map(|f| metrics::ms(f.end - f.start)).collect();
+    // Judged on the app's own work (Owen, 2026-12-08); the wait for a display buffer is reported.
+    let mut fr: Vec<f64> = m.frames.iter().filter(|f| f.phase >= 1).map(|f| metrics::ms(f.work())).collect();
+    let mut wait: Vec<f64> = m.frames.iter().filter(|f| f.phase >= 1).map(|f| metrics::ms(f.wait())).collect();
+    let mut shown: Vec<f64> = m.inputs_shown.iter().filter(|(_, p)| *p >= 1).map(|(d, _)| metrics::ms(*d)).collect();
+    let (dropped, moving, _) = metrics::dropped(m);
     let mut out = vec![];
 
     out.push(if inp.is_empty() {
@@ -654,7 +658,7 @@ pub fn verdicts_n(m: &metrics::Metrics, opens: &[u32], expected: usize, fetched:
         let (p50, p99) = (metrics::pct(&mut inp, 50.0), metrics::pct(&mut inp, 99.0));
         Verdict {
             id: "PERF-UI-input-to-frame",
-            value: format!("p99 {} ms (p50 {}, n {})", r(p99), r(p50), inp.len()),
+            value: format!("p99 {} ms (p50 {}, n {}); to present p50 {} ms", r(p99), r(p50), inp.len(), r(metrics::pct(&mut shown, 50.0))),
             budget: format!("p99 <= {INPUT_P99_MS} ms"),
             status: judge(p99 <= INPUT_P99_MS),
         }
@@ -667,7 +671,13 @@ pub fn verdicts_n(m: &metrics::Metrics, opens: &[u32], expected: usize, fetched:
         let over = fr.iter().filter(|&&x| x > FRAME_MAX_MS).count();
         Verdict {
             id: "PERF-UI-frame-p99",
-            value: format!("p99 {} ms, max {} ms, {over} over {FRAME_MAX_MS} ms (n {})", r(p99), r(max), fr.len()),
+            value: format!(
+                "work p99 {} ms, max {} ms, {over} over {FRAME_MAX_MS} ms (n {}); display wait p50 {} ms; dropped {dropped} of {moving} moving",
+                r(p99),
+                r(max),
+                fr.len(),
+                r(metrics::pct(&mut wait, 50.0))
+            ),
             budget: format!("p99 <= {FRAME_P99_MS} ms, none over {FRAME_MAX_MS} ms"),
             status: judge(p99 <= FRAME_P99_MS && max <= FRAME_MAX_MS),
         }
@@ -714,7 +724,7 @@ pub fn print_offenders(m: &metrics::Metrics) {
     use std::collections::BTreeMap;
     let mut slow_frames: BTreeMap<u8, Vec<f64>> = BTreeMap::new();
     for f in m.frames.iter().filter(|f| f.phase >= 1) {
-        let d = metrics::ms(f.end - f.start);
+        let d = metrics::ms(f.work());
         if d > FRAME_P99_MS {
             slow_frames.entry(f.phase).or_default().push(d);
         }
@@ -762,7 +772,7 @@ mod tests {
         let mut t = t0;
         for &f in frame_ms {
             let end = t + Duration::from_secs_f64(f / 1000.0);
-            m.frames.push(Frame { start: t, end, phase: 1, anim: false });
+            m.frames.push(Frame { start: t, end, work_end: end, phase: 1, anim: false });
             t = end;
         }
         m.inputs = input_ms.iter().map(|&x| (Duration::from_secs_f64(x / 1000.0), 1)).collect();
@@ -780,6 +790,27 @@ mod tests {
         assert_eq!(v.iter().map(|x| x.id).collect::<Vec<_>>(), ["PERF-UI-input-to-frame", "PERF-UI-frame-p99", "PERF-UI-pane-open"]);
         assert!(v.iter().all(|x| x.status == Status::Pass), "{v:?}");
         assert_eq!(exit_code(&v), 0);
+    }
+
+    #[test]
+    fn frame_and_input_rules_judge_the_apps_work_not_the_wait_for_the_display() {
+        // 3 ms of work, then 13 ms waiting for a display buffer, each frame.
+        let mut m = Metrics::default();
+        m.phase = 1;
+        let t0 = Instant::now();
+        let at = |x: f64| t0 + Duration::from_secs_f64(x / 1000.0);
+        for i in 0..200 {
+            let s = 17.0 * i as f64;
+            m.input(at(s));
+            m.frame_begin(at(s));
+            m.paint_done(at(s + 3.0));
+            m.frame_end(at(s + 16.0));
+        }
+        let v = verdicts(&m, &[1; 10], Some(&[50.0]));
+        assert_eq!(status(&v, "PERF-UI-frame-p99"), Status::Pass, "{v:?}");
+        assert_eq!(status(&v, "PERF-UI-input-to-frame"), Status::Pass, "{v:?}");
+        let frame = v.iter().find(|x| x.id == "PERF-UI-frame-p99").unwrap();
+        assert!(frame.value.contains("display wait p50 13 ms"), "{}", frame.value);
     }
 
     #[test]
