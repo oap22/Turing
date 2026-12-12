@@ -319,7 +319,7 @@ pub fn bench_headless(series: Arc<Series>, out: PathBuf, w: f32, h: f32, scale: 
     std::fs::write(&out, s).ok();
 }
 
-/// Shots and the headless bench: dark Kanagawa Dragon, onboarding done, nothing saved.
+/// Shots and the headless bench: dark Turing Graphite, onboarding done, nothing saved.
 pub fn shot_settings() -> crate::settings::Settings {
     crate::settings::Settings { onboarded: true, appearance: "dark".into(), ..Default::default() }
 }
@@ -408,6 +408,16 @@ fn v3_scene(s: &mut Shell, v: &str, old: Instant, window: &mut gpui::Window, cx:
         }
     }
     let v = words[0];
+    #[cfg(target_os="macos")]
+    if matches!(v,"launcher"|"devices"|"onb-2") {
+        let live=crate::live::client::Live::preview(cx);
+        s.panes=crate::panes::Panes::empty();
+        s.live=Some(live.clone());
+        if v=="devices" {
+            s.devices.hosts=Some(crate::live::hosts::Hosts::preview(live,cx));
+            s.devices.open=true;
+        }
+    }
     if let Some(n) = v.strip_prefix("onb-") {
         let n = n.parse::<usize>().unwrap_or(0).min(crate::onboarding::CTA.len() - 1);
         s.start_onboarding();

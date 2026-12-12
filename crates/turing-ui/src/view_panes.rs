@@ -44,6 +44,8 @@ impl Shell {
         let narrow = self.viewport.0 <= 760.;
         // Same test as the open-a-pane routing, so the button shows exactly when it is needed.
         if self.panes.visible().is_empty() {
+            #[cfg(target_os = "macos")]
+            if self.is_live() { return self.launcher(cx); }
             return self.render_no_panes(cx).into_any_element();
         }
         let mut row = div().size_full().flex().flex_row().gap(px(10.));
@@ -228,7 +230,7 @@ impl Shell {
             .mr(px(-10. * hide))
             .opacity(1.0 - hide)
             .overflow_hidden()
-            .child(head)
+            .when(!self.is_live(), |d| d.child(head))
             .child(area)
             .into_any_element()
     }

@@ -8,7 +8,7 @@ use gpui::{AnyElement, BoxShadow, Context, FontWeight, MouseButton, ScrollHandle
 use std::time::Duration;
 use web_time::Instant;
 
-pub const CTA: [&str; 3] = ["Choose appearance", "Continue", "Open workspace"];
+pub const CTA: [&str; 3] = ["Choose appearance", "Check connection", "Open workspace"];
 
 pub struct Onb {
     pub step: usize,
@@ -64,7 +64,7 @@ impl Shell {
         match self.onb.as_ref().map(|o| o.step).unwrap_or(0) {
             0 => 4,
             1 => 5,
-            _ => 6,
+            _ => 7,
         }
     }
 
@@ -149,7 +149,8 @@ impl Shell {
         let measured = self.hits.borrow().get("ocard").map(|b| f32::from(b.size.height));
         let dark = palette_dark();
         let o = self.onb.as_mut()?;
-        *animating = true; // floating icon, staggers: onboarding always moves
+        *animating |= o.busy || o.gone_at.is_some() || o.h.active(now)
+            || now.saturating_duration_since(o.enter_at) < Duration::from_millis(900);
         if let Some(h) = measured {
             if o.h.target() < 0.0 {
                 o.h.set(h);
@@ -186,25 +187,25 @@ impl Shell {
         let mut items: Vec<AnyElement> = vec![];
         match step {
             0 => {
-                let t = now.saturating_duration_since(o.shown_at).as_secs_f32();
-                let fy = if crate::motion::reduced() { 0.0 } else { -4.0 * (0.5 - 0.5 * (t / 6.0 * std::f32::consts::TAU).cos()) };
-                let kind = if self.settings.icon_style == "dynamic" { if dark { "dark" } else { "light" } } else { self.settings.icon_style.as_str() };
-                items.push(
-                    div()
-                        .relative()
-                        .top(px(fy))
-                        .size(px(120.))
-                        .rounded(px(27.))
-                        .shadow(vec![BoxShadow { color: gpui::hsla(0., 0., 0., 0.35), offset: point(px(0.), px(18.)), blur_radius: px(30.), spread_radius: px(-8.), inset: false }])
-                        .child(img(crate::appicon::app_icon(kind, 240)).size(px(120.)))
-                        .into_any_element(),
-                );
-                items.push(h1("Turing"));
-                items.push(lead("Follow training runs, compare curves and work in a terminal, side by side."));
+                items.push(div().flex().items_center().gap(px(14.))
+                    .child(img(crate::appicon::app_icon(if dark {"dark"} else {"light"}, 112)).size(px(56.)))
+                    .child(div().text_size(px(32.)).font_weight(FontWeight::SEMIBOLD).child("Turing")).into_any_element());
+                items.push(div().mt(px(24.)).mb(px(22.)).text_size(px(16.)).child("Start on this Mac or connect to a machine over Tailscale.").into_any_element());
+                let mut guide = div().w(px(420f32.min(self.viewport.0-64.))).flex().flex_col();
+                for (ic,title,description) in [
+                    (Icon::Term,"Terminal","Open a local shell or SSH into a device"),
+                    (Icon::Chart,"Runs and chart","Compare training curves side by side"),
+                    (Icon::Pulse,"Health","Watch memory and GPU activity"),
+                ] {
+                    guide = guide.child(div().h(px(44.)).flex().items_center().gap(px(10.)).border_t_1().border_color(c(LINE))
+                        .child(icon(ic,16.,c(FOCUS))).child(div().w(px(112.)).font_weight(FontWeight::MEDIUM).child(title))
+                        .child(div().flex_1().text_size(px(12.5)).text_color(c(MUTE)).child(description)));
+                }
+                items.push(guide.into_any_element());
             }
             1 => {
                 items.push(h1("Appearance"));
-                items.push(lead("Pick a theme or follow your system. You can change this in Settings."));
+                items.push(lead("Preview your terminal colors. You can change them later in Settings."));
                 items.push(self.onb_seg(cx).into_any_element());
                 let cur = if dark { self.settings.dark_theme.clone() } else { self.settings.light_theme.clone() };
                 let mut row = div().flex().gap(px(12.)).px(px(16.)).pt(px(14.)).pb(px(8.));
@@ -215,16 +216,18 @@ impl Shell {
                 items.push(div().w(px(760f32.min(vw * 0.94))).child(div().id("otscroll").w_full().overflow_x_scroll().track_scroll(&o.themes).child(row)).into_any_element());
             }
             _ => {
-                items.push(h1("Your workspace"));
+                items.push(h1("Your connection"));
+                #[cfg(target_os = "macos")]
+                let state = if self.is_live() {format!("{}   ·   {state}", self.dashboard_name(cx))} else {state};
                 items.push(div().flex().items_center().gap(px(8.)).mb(px(16.))
                     .child(div().size(px(7.)).rounded(px(4.)).bg(c(color)))
                     .child(state).into_any_element());
                 items.push(lead(if color == BAD {
-                    "Check that turingd is running and your Mac can reach it. You can still open a Terminal and start a local shell."
+                    "Open Devices to choose a Tailscale machine. SSH works independently of the Turing server."
                 } else {
-                    "Open Runs to pick an experiment, then add a Chart beside it. Turing restores your panes when you return."
+                    "Choose a batch to open its runs and chart. For a remote shell, open Devices and enter your SSH username."
                 }));
-                for (label, key) in [("Open a pane", "⌘N"), ("Find a command", "⌘K")] {
+                for (label, key) in [("Tailscale devices", "⌘D"), ("Open a pane", "⌘N"), ("Find a command", "⌘K")] {
                     items.push(div().w(px(270.)).flex().items_center().py(px(7.)).border_b_1().border_color(c(LINE))
                         .child(label).child(div().flex_1()).child(div().font_family(MONO).text_color(c(MUTE))
                             .child(crate::palette::keys(key))).into_any_element());
@@ -262,11 +265,11 @@ impl Shell {
                 .items_center()
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, cx.listener(|s, _, _, cx| s.onb_go(1, cx)))
-                .child(CTA[step]),
+                .hover(|s|s.opacity(0.86)).child(CTA[step]).child(div().ml(px(12.)).opacity(0.6).child("↵")),
         );
         items.push(cta.into_any_element());
         let items: Vec<AnyElement> = items.into_iter().enumerate().map(|(i, el)| item(i, el)).collect();
-        // progress dots
+        // Named steps
         let dp = progress(o.dots_at, now, T_IN);
         let de = ease(dp);
         let dots = (0..CTA.len()).map(|i| {
@@ -280,7 +283,9 @@ impl Shell {
                 }
             }(step);
             let (w0, op0) = if i == o.prev_step { (20., 0.7) } else if i < o.prev_step { (6., 0.45) } else { (6., 0.2) };
-            div().h(px(6.)).w(px(w0 + (w - w0) * de)).rounded(px(3.)).bg(c(FG)).opacity(op0 + (op - op0) * dp)
+            div().flex().items_center().gap(px(7.)).text_size(px(12.)).text_color(c(if i==step { FG } else { MUTE }))
+                .child(div().h(px(4.)).w(px(w0 + (w - w0) * de)).rounded(px(2.)).bg(c(if i<=step { FOCUS } else { FG })).opacity(op0 + (op - op0) * dp))
+                .when(self.viewport.0 > 560., |d|d.child(["Workspace","Appearance","Connection"][i]))
         });
         let h = o.h.get(now);
         Some(
@@ -296,7 +301,7 @@ impl Shell {
                 .px(px(16.))
                 .py(px(24.))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(div().absolute().top(px(22.)).left_0().right_0().flex().justify_center().child(div().flex().gap(px(6.)).children(dots)))
+                .child(div().absolute().top(px(22.)).left_0().right_0().flex().justify_center().child(div().flex().gap(px(20.)).children(dots)))
                 .child(
                     div()
                         .id("skipall")

@@ -86,6 +86,8 @@ pub struct DvDrag {
 pub struct Shell {
     #[cfg(target_os = "macos")]
     pub terminal: Option<crate::terminal::Session>,
+    #[cfg(target_os = "macos")]
+    pub devices: crate::devices::Picker,
     pub focus: FocusHandle,
     pub view: ViewKind,
     /// 0 = Panes shown, 1 = Agents shown: opacity (linear) and slide (spring)
@@ -213,6 +215,11 @@ impl Shell {
                 let ok = this
                     .update(cx, |s, cx| {
                         if s.is_live() {
+                            #[cfg(target_os = "macos")]
+                            {
+                                if s.terminal.as_mut().is_some_and(|t| t.reap()) { cx.notify(); }
+                                for t in s.devices.parked.values_mut() { t.reap(); }
+                            }
                             s.save_layout();
                             return;
                         }
@@ -353,6 +360,8 @@ impl Shell {
             live: None,
             #[cfg(target_os = "macos")]
             terminal: None,
+            #[cfg(target_os = "macos")]
+            devices: Default::default(),
             run_pick: HashMap::new(),
             live_hover: None,
         };
@@ -741,6 +750,11 @@ impl Shell {
         }
         self.input();
         self.tip = None;
+        #[cfg(target_os = "macos")]
+        if self.devices.open || (md && key == "d" && self.is_live() && self.onb.is_none() && self.sheet.is_none()) {
+            self.device_key(k, cx);
+            return;
+        }
         if self.onb.is_some() {
             self.onb_key(&key, window, cx);
             return;
@@ -1085,6 +1099,10 @@ impl Render for Shell {
             .children(self.render_tip(now, &mut animating))
             .children(self.render_overlay());
 
+        #[cfg(target_os = "macos")]
+        if self.devices.open {
+            root = root.child(self.device_picker(cx));
+        }
         animating |= self.sz_anim.take();
         self.metrics.borrow_mut().frame_anim(animating);
         if animating {
@@ -1113,6 +1131,8 @@ impl Shell {
 
     fn render_topbar(&self, now: Instant, cx: &mut Context<Self>) -> impl IntoElement {
         let (status, color) = self.connection_label(cx);
+        #[cfg(target_os = "macos")]
+        let status = if self.viewport.0 > 760. { format!("{}   ·   {status}", self.dashboard_name(cx)) } else { self.dashboard_name(cx) };
         let st = self.seg_t.get(now);
         let hits = self.hits.borrow();
         let (a, b) = (hits.get("seg-panes").copied(), hits.get("seg-agents").copied());
@@ -1176,11 +1196,22 @@ impl Shell {
             .gap(px(10.))
             .pl(px(14.))
             .pr(px(12.))
-            .when(self.is_live(), |bar| bar
+            .when(self.is_live(), |bar| bar.bg(c(SIDE)).border_b_1().border_color(c(LINE))
+                .child(gpui::img(crate::appicon::app_icon("dark", 48)).size(px(23.)))
                 .child(div().font_weight(FontWeight::SEMIBOLD).child("Turing"))
-                .child(div().h(px(14.)).w(px(1.)).bg(c(LINE)))
-                .child(div().size(px(7.)).rounded(px(4.)).bg(c(color)))
-                .child(div().text_size(px(12.)).text_color(c(MUTE)).child(status)))
+                .when(!self.panes.visible().is_empty(), |bar| bar
+                    .child(div().h(px(14.)).w(px(1.)).bg(c(LINE)))
+                    .child(div().size(px(7.)).rounded(px(4.)).bg(c(color)))
+                    .child(div().max_w(px(self.viewport.0 * 0.28)).whitespace_nowrap().overflow_hidden().text_ellipsis().text_size(px(12.)).text_color(c(MUTE)).child(status))))
+            .map(|bar| {
+                #[cfg(target_os = "macos")]
+                if self.is_live() {
+                    return bar.child(div().id("devices").rounded(px(5.)).px(px(9.)).py(px(5.))
+                        .bg(ca(FG, 0.06)).hover(|s| s.bg(ca(FG, 0.12))).cursor_pointer()
+                        .flex().items_center().gap(px(7.)).child(icon(Icon::Server,14., c(FG))).child("Devices").when(self.viewport.0 > 640., |b| b.child(div().text_size(px(11.)).text_color(c(MUTE)).child("⌘D"))).on_mouse_down(MouseButton::Left, cx.listener(|s, _, _, cx| s.show_devices(cx))));
+                }
+                bar
+            })
             .when(!self.is_live(), |bar| bar
             .child(
                 div()
@@ -1209,6 +1240,10 @@ impl Shell {
                     .child(div().text_color(c(FG)).font_weight(FontWeight::MEDIUM).child(name))
             })
             .child(div().flex_1())
+            .when(self.is_live(), |bar| bar.child(div().id("add-pane-bar").flex().items_center().gap(px(6.)).rounded(px(5.))
+                .h(px(28.)).px(px(8.)).cursor_pointer().hover(|s|s.bg(ca(FG,0.07)))
+                .child(icon(Icon::Plus,15.,c(FG))).when(self.viewport.0 > 850.,|d|d.child("New pane"))
+                .on_mouse_down(MouseButton::Left,cx.listener(|s,_,_,cx|{s.open_palette(Picker::NewPane(Dir::Row),"");cx.notify();}))))
             .children({
                 // RCN-01: the "Reconnecting…" pill fades in with the ghost state
                 let g = self.ghost_k(now);

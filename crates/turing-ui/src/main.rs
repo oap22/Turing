@@ -24,6 +24,8 @@ mod settings;
 mod settings_view;
 #[cfg(target_os = "macos")]
 mod terminal;
+#[cfg(target_os = "macos")]
+mod devices;
 mod theme;
 mod view_board;
 mod view_chart;

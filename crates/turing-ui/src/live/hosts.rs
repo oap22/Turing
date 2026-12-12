@@ -33,6 +33,7 @@ pub struct Counts {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Probe {
+    Checking,
     /// Tailscale says the device is offline; it was not asked.
     Offline,
     /// Online, but no Turing server answered on :7878. The text says why.
@@ -117,11 +118,29 @@ impl Hosts {
     pub fn start(cx: &mut App) -> Entity<Self> {
         gpui_tokio::init(cx);
         let http: Arc<dyn HttpClient> = Arc::new(reqwest_client::ReqwestClient::user_agent("turing-ui").expect("HTTP client"));
+        Self::with_http(http, cx)
+    }
+
+    pub fn with_http(http: Arc<dyn HttpClient>, cx: &mut App) -> Entity<Self> {
         cx.new(|cx: &mut Context<Self>| {
             let mut hosts = Self { hosts: vec![], cli_error: None, scanning: false, live: BTreeMap::new(), http };
             hosts.refresh(cx);
             hosts
         })
+    }
+
+    #[cfg(all(feature="shot",target_os="macos"))]
+    pub fn preview(live: Entity<Live>,cx:&mut App)->Entity<Self>{
+        let devices=tailnet::parse(include_bytes!("../../fixtures/tailscale-status.json")).unwrap();
+        let http=live.read(cx).http.clone();
+        let runs=live.read(cx).model.runs.len();
+        let hosts=devices.into_iter().map(|device|{
+            let probe=if !device.online {Probe::Offline} else if device.name()=="cthulhu-wsl" {
+                Probe::Server(Counts{seq:0,batches:2,runs,running:0})
+            } else {Probe::NoServer(String::new())};
+            Host{device,probe}
+        }).collect();
+        cx.new(|_|Self{hosts,http,live:BTreeMap::new(),scanning:false,cli_error:None})
     }
 
     /// The live connection to a device's server, by `Device::name`.
@@ -138,23 +157,36 @@ impl Hosts {
         let http = self.http.clone();
         cx.spawn(async move |this, cx| {
             let found = cx.background_executor().spawn(async { tailnet::devices() }).await;
-            let probes = futures::future::join_all(found.devices.iter().map(|d| probe(&*http, d))).await;
-            let hosts: Vec<Host> = found.devices.into_iter().zip(probes).map(|(device, probe)| Host { device, probe }).collect();
-            this.update(cx, |h, cx| {
-                let plan = reconcile(h.live.keys().map(String::as_str), &hosts);
-                for name in plan.stop {
-                    h.live.remove(&name);
-                }
-                for (name, base) in plan.start {
-                    let live = Live::start_at(base, h.http.clone(), cx);
-                    h.live.insert(name, live);
-                }
-                h.hosts = hosts;
+            // Show SSH destinations immediately, even if a dashboard times out.
+            use futures::{stream::FuturesUnordered, StreamExt};
+            if this.update(cx, |h, cx| {
+                h.hosts = found.devices.iter().cloned().map(|device| Host {
+                    probe: if device.online { Probe::Checking } else { Probe::Offline },
+                    device,
+                }).collect();
                 h.cli_error = found.cli_error;
+                cx.notify();
+            }).is_err() { return; }
+            let mut pending = found.devices.into_iter().enumerate().map(|(i, d)| {
+                let http = http.clone();
+                async move { (i, probe(&*http, &d).await) }
+            }).collect::<FuturesUnordered<_>>();
+            while let Some((i, result)) = pending.next().await {
+                if this.update(cx, |h, cx| {
+                    h.hosts[i].probe = result;
+                    let plan = reconcile(h.live.keys().map(String::as_str), &h.hosts);
+                    for name in plan.stop { h.live.remove(&name); }
+                    for (name, base) in plan.start {
+                        h.live.insert(name, Live::start_at(base, h.http.clone(), cx));
+                    }
+                    cx.notify();
+                }).is_err() { return; }
+            }
+            this.update(cx, |h, cx| {
+                if h.hosts.is_empty() { h.live.clear(); }
                 h.scanning = false;
                 cx.notify();
-            })
-            .ok();
+            }).ok();
         })
         .detach();
     }
@@ -191,6 +223,7 @@ pub fn check(app: gpui::Application) {
                         let me = if d.is_self { "self" } else { "" };
                         let online = if d.online { "online" } else { "offline" };
                         let server = match &x.probe {
+                            Probe::Checking => "checking".into(),
                             Probe::Offline => "-".to_string(),
                             Probe::NoServer(why) => format!("no server ({})", short(why)),
                             Probe::Server(c) => {

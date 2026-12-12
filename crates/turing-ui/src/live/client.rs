@@ -37,8 +37,8 @@ pub enum Status {
 pub struct Live {
     pub model: Model,
     pub status: Status,
-    base: String,
-    http: Arc<dyn HttpClient>,
+    pub(crate) base: String,
+    pub(crate) http: Arc<dyn HttpClient>,
     /// Runs whose series is loaded or on its way.
     asked: HashSet<RunId>,
     /// Counts snapshots, so chart data fetched for an older one is dropped.
@@ -68,7 +68,21 @@ impl Live {
     pub fn start_at(base: String, http: Arc<dyn HttpClient>, cx: &mut App) -> Entity<Self> {
         cx.new(|cx: &mut Context<Self>| {
             cx.spawn(async move |this, cx| run(this, cx).await).detach();
-            Self { model: Model::default(), status: Status::Connecting, base, http, asked: HashSet::new(), snap_no: 0, queue: VecDeque::new(), in_flight: 0, retried: HashSet::new() }
+            Self::empty(base,http)
+        })
+    }
+
+    fn empty(base: String, http: Arc<dyn HttpClient>) -> Self {
+        Self { model: Model::default(), status: Status::Connecting, base, http, asked: HashSet::new(), snap_no: 0, queue: VecDeque::new(), in_flight: 0, retried: HashSet::new() }
+    }
+
+    #[cfg(all(feature="shot",target_os="macos"))]
+    pub fn preview(cx: &mut App) -> Entity<Self> {
+        cx.new(|_| {
+            let mut live=Self::empty(DEFAULT_URL.into(),Arc::new(reqwest_client::ReqwestClient::user_agent("preview").unwrap()));
+            live.model=Model::from_snapshot(include_bytes!("../../fixtures/snapshot.json")).unwrap();
+            live.status=Status::Live;
+            live
         })
     }
 

@@ -166,7 +166,10 @@ impl Shell {
     pub(crate) fn render_runs_live(&self, id: PaneId, machine: usize, cx: &mut Context<Self>) -> AnyElement {
         use crate::live::view::{RunState, runs_groups};
         let note = |t: String| div().absolute().size_full().flex().items_center().justify_center().text_color(c(MUTE)).child(t).into_any_element();
+        #[cfg(not(target_os = "macos"))]
         let name = data::mname(machine);
+        #[cfg(target_os = "macos")]
+        let name = self.dashboard_name(cx);
         #[cfg(target_family = "wasm")]
         return note(format!("No Turing server on {name}"));
         #[cfg(not(target_family = "wasm"))]
@@ -210,7 +213,7 @@ impl Shell {
                         .pb(px(4.))
                         .text_size(px(11.))
                         .text_color(c(MUTE))
-                        .child(g.title.to_uppercase()),
+                        .font_weight(gpui::FontWeight::MEDIUM).child(g.title),
                 );
                 for r in g.rows {
                     let col = match r.state {
@@ -225,7 +228,7 @@ impl Shell {
                     let row = div()
                         .id(SharedString::from(format!("lr-{id}-{}", r.id.0)))
                         .flex_none()
-                        .h(px(28.))
+                        .h(px(31.))
                         .px(px(8.))
                         .rounded(px(7.))
                         .flex()

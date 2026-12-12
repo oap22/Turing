@@ -902,6 +902,33 @@ pub fn workspace_check(window: &mut Window, cx: &mut Context<Shell>) {
             restored.restore(&s.panes.layout());
             assert_eq!(restored.layout(), s.panes.layout());
         }).unwrap();
+        #[cfg(target_os = "macos")]
+        {
+            key(cx, &format!("{MOD}-d"), None);
+            sleep(cx, Duration::from_millis(300)).await;
+            this.update(cx, |s, _| assert!(s.devices.open)).unwrap();
+            if let Ok(name) = std::env::var("TURING_CHECK_DASHBOARD") {
+                for _ in 0..100 {
+                    if this.update(cx, |s, cx| !s.devices.hosts.as_ref().unwrap().read(cx).scanning).unwrap() {break}
+                    sleep(cx, Duration::from_millis(100)).await;
+                }
+                this.update(cx, |s,cx|{
+                    let i=s.devices.hosts.as_ref().unwrap().read(cx).hosts.iter().position(|h|h.device.name()==name).unwrap();
+                    s.connect_device(i,false,cx);
+                    assert!(!s.devices.open);
+                    assert_eq!(s.panes.panes[&s.panes.focus].kind, Kind::Runs);
+                }).unwrap();
+                sleep(cx, Duration::from_secs(2)).await;
+                this.update(cx, |s,cx|{
+                    let live=s.live.as_ref().unwrap().read(cx);
+                    assert_eq!(live.status,crate::live::client::Status::Live);
+                    println!("dashboard check: {} real runs",live.model.runs.len());
+                }).unwrap();
+            } else {
+                key(cx, "escape", None);
+                this.update(cx, |s, _| assert!(!s.devices.open)).unwrap();
+            }
+        }
         println!("workspace-check: onboarding, pane search, splits, command palette, close and restore passed");
         std::process::exit(0);
     }).detach();

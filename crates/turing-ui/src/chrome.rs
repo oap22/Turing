@@ -26,6 +26,7 @@ impl Default for Ring {
 impl Shell {
     /// [left, top, right, bottom] insets of the views area below the top bar (MBR-03).
     pub fn view_insets(&mut self, now: Instant, animating: &mut bool) -> [f32; 4] {
+        if self.is_live() && self.settings.mbar == "off" { return [6., 6., 6., 6.]; }
         let t = match self.settings.mbar.as_str() {
             "right" => [10., 0., 88., 10.],
             "top" => [10., 52., 10., 10.],

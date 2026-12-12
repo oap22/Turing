@@ -30,13 +30,13 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             appearance: "system".into(),
-            dark_theme: "Kanagawa Dragon".into(),
-            light_theme: "Kanagawa Lotus".into(),
+            dark_theme: "Turing Graphite".into(),
+            light_theme: "Turing Mist".into(),
             material: "classic".into(),
             motion: "natural".into(),
             slow: false,
             focus: "glide".into(),
-            inactive: 0.5,
+            inactive: 0.7,
             icon: "aurora".into(),
             icon_style: "dynamic".into(),
             tcursor: "smooth".into(),

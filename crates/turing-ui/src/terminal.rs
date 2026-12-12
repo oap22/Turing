@@ -10,6 +10,7 @@ use turing_term::{
 };
 
 pub struct Session {
+    pub target: String,
     net: Net,
     screen: vt::Replica,
     size: Arc<Mutex<(u16, u16)>>,
@@ -20,10 +21,23 @@ pub struct Session {
 
 impl Session {
     pub fn start(cx: &mut Context<Shell>) -> Self {
+        Self::for_target(String::new(), cx)
+    }
+
+    fn dir(target: &str) -> std::path::PathBuf {
+        let dir = proto::default_state_dir();
+        if target.is_empty() {
+            dir
+        } else {
+            dir.join("ssh").join(target)
+        }
+    }
+
+    pub fn for_target(target: String, cx: &mut Context<Shell>) -> Self {
         let (tx, mut rx) = mpsc::channel(1);
         let size = Arc::new(Mutex::new((80, 24)));
         let net = Net::start(
-            proto::default_state_dir(),
+            Self::dir(&target),
             0,
             size.clone(),
             Arc::new(Mutex::new(None)),
@@ -31,11 +45,17 @@ impl Session {
                 let _ = tx.clone().try_send(());
             }),
         );
+        let key = target.clone();
         cx.spawn(async move |this, cx| {
             while rx.next().await.is_some() {
                 if this
                     .update(cx, |shell, cx| {
-                        if let Some(t) = &mut shell.terminal {
+                        if let Some(t) = shell
+                            .terminal
+                            .as_mut()
+                            .filter(|t| t.target == key)
+                            .or_else(|| shell.devices.parked.get_mut(&key))
+                        {
                             t.drain();
                             cx.notify();
                         }
@@ -48,6 +68,7 @@ impl Session {
         })
         .detach();
         Self {
+            target,
             net,
             screen: Default::default(),
             size,
@@ -63,14 +84,20 @@ impl Session {
         for frame in frames {
             match frame {
                 Incoming::Frame(k, p) => self.screen.receive(k, &p),
-                Incoming::Disconnected => self.screen = Default::default(),
+                Incoming::Disconnected => {
+                    self.screen = Default::default();
+                    self.error = None;
+                }
                 Incoming::Connected => self.error = None,
             }
         }
         self.screen.refresh();
     }
 
-    fn launch(&mut self) -> std::io::Result<()> {
+    pub fn launch(&mut self) -> std::io::Result<()> {
+        if self.screen.ready() {
+            return Ok(());
+        }
         if let Some(child) = &mut self.child {
             if child.try_wait()?.is_none() {
                 return Ok(());
@@ -78,6 +105,16 @@ impl Session {
         }
         let bin = std::env::current_exe()?.with_file_name("turing-ptyd");
         let mut cmd = std::process::Command::new(bin);
+        if !self.target.is_empty() {
+            cmd.arg("--state-dir")
+                .arg(Self::dir(&self.target))
+                .arg("--cmd")
+                .arg(format!(
+                    "/usr/bin/ssh -o ConnectTimeout=12 -- {}",
+                    self.target
+                ));
+            self.error = Some("Opening SSH…".into());
+        }
         if let Some(home) = std::env::var_os("HOME") {
             cmd.current_dir(home);
         }
@@ -85,11 +122,31 @@ impl Session {
         Ok(())
     }
 
-    pub fn title(&self) -> &'static str {
+    // A remote command may exit before the first connection to the PTY.
+    pub fn reap(&mut self) -> bool {
+        if self
+            .child
+            .as_mut()
+            .is_some_and(|c| matches!(c.try_wait(), Ok(Some(_))))
+        {
+            self.child = None;
+            if !self.target.is_empty() && !self.screen.ready() {
+                self.error =
+                    Some("SSH ended · check the username and access in Devices (⌘D)".into());
+            }
+            return true;
+        }
+        false
+    }
+
+    pub fn title(&self) -> String {
+        if !self.target.is_empty() {
+            return format!("SSH · {}", self.target);
+        }
         if self.child.is_some() && self.screen.ready() {
-            "This Mac · shared shell"
+            "This Mac · shared shell".into()
         } else {
-            "Terminal · shared session"
+            "Terminal · shared session".into()
         }
     }
 
@@ -111,6 +168,18 @@ impl Session {
             .flex()
             .flex_col();
         if !self.screen.ready() {
+            if !self.target.is_empty() {
+                return root
+                    .items_center()
+                    .justify_center()
+                    .text_color(c(MUTE))
+                    .child(
+                        self.error
+                            .clone()
+                            .unwrap_or_else(|| "SSH ended · open Devices (⌘D) to reconnect".into()),
+                    )
+                    .into_any_element();
+            }
             let configured = proto::default_state_dir().join("turingd.token").exists()
                 || std::env::var_os("TURING_STATE_DIR").is_some();
             return root

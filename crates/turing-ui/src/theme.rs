@@ -106,11 +106,19 @@ pub struct Theme {
     pub ansi: [u32; 16],
 }
 pub fn themes() -> impl Iterator<Item = Theme> {
-    gen_data::THEMES.iter().map(|t| Theme { name: t.0, dark: t.2, bg: t.3, fg: t.4, cursor: t.5, ansi: t.7 })
+    let turing = [
+        Theme { name: "Turing Graphite", dark: true, bg: 0x1b2026, fg: 0xe2e8ed, cursor: 0x75daca,
+            ansi: [0x161a20,0xf28787,0x74d7b4,0xe6bd7c,0x8db8ea,0xc0a6ee,0x71cad8,0xc8d1da,
+                   0x7a8794,0xff9d98,0x94e2c7,0xffd590,0x96c6ff,0xd8baff,0x8ce2e5,0xf1f4f7] },
+        Theme { name: "Turing Mist", dark: false, bg: 0xffffff, fg: 0x202932, cursor: 0x00776c,
+            ansi: [0x202932,0xb53e4e,0x11735e,0x966018,0x3563a5,0x7c52a0,0x176d86,0xc6cdd4,
+                   0x697581,0xbf4a53,0x157f67,0x9b6314,0x315fa5,0x8252ac,0x267889,0xf7f9fa] },
+    ];
+    turing.into_iter().chain(gen_data::THEMES.iter().map(|t| Theme { name: t.0, dark: t.2, bg: t.3, fg: t.4, cursor: t.5, ansi: t.7 }))
 }
-/// By name; unknown names fall back to `THEMES[1]` (Kanagawa Dragon), as in the mockup.
+/// Keep the original fallback for unknown saved themes.
 pub fn theme(name: &str) -> Theme {
-    themes().find(|t| t.name == name).unwrap_or_else(|| themes().nth(1).unwrap())
+    themes().find(|t| t.name == name).unwrap_or_else(|| themes().find(|t| t.name == "Kanagawa Dragon").unwrap())
 }
 
 /// The mockup's `derive()`.
@@ -123,6 +131,11 @@ pub fn derive(th: &Theme) -> Palette {
     v[1] = mix_rgb(bg, 0, if d { 0.3 } else { 0.045 });
     v[2] = pane;
     v[3] = mix_rgb(pane, fg, if d { 0.1 } else { 0.13 });
+    if th.name == "Turing Mist" {
+        v[0] = 0xf6f8fa;
+        v[1] = 0xffffff;
+        v[3] = 0xdce2e7;
+    }
     v[4] = fg;
     v[5] = ensure(mix_rgb(fg, bg, 0.42), pane, fg, 4.5);
     v[6] = ensure(th.cursor, pane, fg, 3.0);
