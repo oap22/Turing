@@ -252,8 +252,12 @@ pub fn bench_headless(series: Arc<Series>, out: PathBuf, w: f32, h: f32, scale: 
             let mut ev: Vec<PlatformInput> = vec![];
             let mut wait = 0u64;
             match st {
-                Step::Key(k) => {
-                    let ks = gpui::Keystroke::parse(k).expect("keystroke");
+                Step::Key(k) | Step::Mod(k) => {
+                    let mut ks = gpui::Keystroke::parse(k).expect("keystroke");
+                    if matches!(st, Step::Mod(_)) {
+                        ks.modifiers.platform = cfg!(target_os = "macos");
+                        ks.modifiers.control = !ks.modifiers.platform;
+                    }
                     ev.push(PlatformInput::KeyDown(gpui::KeyDownEvent { keystroke: ks, is_held: false, prefer_character_input: false }));
                 }
                 Step::Tool(t) => {
@@ -405,7 +409,7 @@ fn v3_scene(s: &mut Shell, v: &str, old: Instant, window: &mut gpui::Window, cx:
     }
     let v = words[0];
     if let Some(n) = v.strip_prefix("onb-") {
-        let n: usize = n.parse().unwrap_or(0);
+        let n = n.parse::<usize>().unwrap_or(0).min(crate::onboarding::CTA.len() - 1);
         s.start_onboarding();
         if let Some(o) = &mut s.onb {
             o.step = n;
@@ -413,13 +417,6 @@ fn v3_scene(s: &mut Shell, v: &str, old: Instant, window: &mut gpui::Window, cx:
             o.enter_at = old;
             o.dots_at = old;
             o.shown_at = old;
-            if n == 2 {
-                o.perm = [2, 2, 1];
-                o.checks = [Some(old), Some(old), None];
-            }
-            if n == 3 {
-                o.install = Some(old);
-            }
         }
     }
     if let Some(page) = v.strip_prefix("settings-") {

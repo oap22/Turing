@@ -41,7 +41,7 @@ impl Default for Settings {
             icon_style: "dynamic".into(),
             tcursor: "smooth".into(),
             onboarded: false,
-            mbar: "left".into(),
+            mbar: "off".into(),
             agent: "claude".into(),
             extended: true,
             extra: Default::default(),

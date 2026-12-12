@@ -112,10 +112,10 @@ impl Palette {
 pub const PKINDS: [(&str, &str, Icon, &str); 8] = [
     ("health", "Health", Icon::Gauge, "GPU, memory, temperature and power at a glance"),
     ("btop", "btop", Icon::Term, "Runs btop on the machine in a terminal"),
-    ("term", "Terminal", Icon::Term, "A shell on the machine"),
+    ("term", "Terminal", Icon::Term, "Attach to the shared turing-ptyd session"),
     ("claude", "Agent", Icon::Sparkle, "Claude Code, Codex, pi, opencode or Antigravity, pointed at the loop"),
     ("runs", "Runs", Icon::List, "Runs on the machine, with progress"),
-    ("chart", "Chart", Icon::Chart, "The linked run against control"),
+    ("chart", "Chart", Icon::Chart, "Compare variants in the selected batch"),
     ("batch", "Batch", Icon::Grid, "Each arm against control, one dot per seed"),
     ("state", "State", Icon::Pulse, "What is happening, in one sentence"),
 ];
@@ -188,7 +188,7 @@ pub fn agent_key() -> String {
 impl Shell {
     /// The root registry (ACTS): (api, title, icon, keys, act, sub).
     pub fn acts(&self) -> Vec<(&'static str, String, Icon, String, Act, String)> {
-        let chart = crate::panes::title(Kind::Chart, self.panes.sel);
+        let chart = if self.is_live() { "Chart".into() } else { crate::panes::title(Kind::Chart, self.panes.sel) };
         let mut v: Vec<(&'static str, String, Icon, String, Act, String)> = vec![
             ("pane.new", "New Pane…".into(), Icon::Plus, keys("⌘N"), Act::Picker(Picker::NewPane(Dir::Row)), String::new()),
             ("pane.new.down", "New Pane Below…".into(), Icon::Rows, keys("⇧⌘N"), Act::Picker(Picker::NewPane(Dir::Col)), String::new()),
@@ -254,6 +254,13 @@ impl Shell {
         for (i, m) in self.machines.iter().enumerate() {
             v.push(("@", m.name.to_string(), m.icon, String::new(), Act::FocusSection(i), format!("machine · {}", m.sub)));
         }
+        if self.is_live() {
+            v.retain(|a| !matches!(a.0, "~" | "@" | "machine.add" | "machine.icon" | "machine.focus" |
+                "client.config.open" | "loop.delete" | "term.btop" | "pane.open.batch" | "pane.open.state" |
+                "client.view.agents" | "client.quick_look" | "client.reconnect_demo" | "board.reset" |
+                "panes.reset" | "bench.pan" | "bench.anim" | "section.add" | "client.default_agent" |
+                "agent.open" | "agent.open.pick" | "client.terminal_cursor" | "chart.reset"));
+        }
         v
     }
 
@@ -280,13 +287,13 @@ impl Shell {
                     })
                     .map(|a| {
                         let sc = if qq.is_empty() { 1 } else { fuzzy(&qq, &a.1) };
-                        let (sub, mono) = if a.5.is_empty() { (a.0.to_string(), true) } else { (a.5.clone(), false) };
+                        let (sub, mono) = if self.is_live() { (String::new(), false) } else if a.5.is_empty() { (a.0.to_string(), true) } else { (a.5.clone(), false) };
                         (sc, it(a.2, a.1, sub, mono, a.3, a.4))
                     })
                     .filter(|x| x.0 >= 0)
                     .collect();
                 scored.sort_by(|a, b| b.0.cmp(&a.0));
-                (None, "Search actions, ~agents, @machines, settings".into(), scored.into_iter().take(50).map(|x| x.1).collect())
+                (None, if self.is_live() { "Search commands and settings" } else { "Search actions, ~agents, @machines, settings" }.into(), scored.into_iter().take(50).map(|x| x.1).collect())
             }
             Picker::NewPane(d) => (
                 Some(format!("New pane {}…", if *d == Dir::Row { "to the right" } else { "below" })),
@@ -294,9 +301,9 @@ impl Shell {
                 PKINDS
                     .iter()
                     .enumerate()
-                    .filter(|(_, k)| ok(k.1))
+                    .filter(|(_, k)| ok(k.1) && (!self.is_live() || matches!(k.0, "runs" | "chart" | "health" | "term")))
                     .map(|(i, k)| {
-                        let mut x = it(k.2, k.1, k.3, false, format!("pane.open.{}", k.0), Act::NewPaneKind(*d, i));
+                        let mut x = it(k.2, k.1, k.3, false, if self.is_live() { String::new() } else { format!("pane.open.{}", k.0) }, Act::NewPaneKind(*d, i));
                         if let Err(why) = self.kind_allowed(pkind(i), self.panes.focus) {
                             x.sub = why;
                             x.dis = true;
@@ -594,6 +601,10 @@ impl Shell {
 
     /// Run an action (palette pick, key, menu, button).
     pub fn exec(&mut self, a: Act, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_live() && matches!(a, Act::Agents | Act::QuickLook | Act::OpenAgent(_) | Act::Reconnect |
+            Act::ResetPanes | Act::ResetBoard | Act::Picker(Picker::AddMachine) | Act::Btop) {
+            return;
+        }
         if !matches!(a, Act::Overlay | Act::ResetBoard | Act::PanBench | Act::AnimBench | Act::Picker(_)) {
             self.motion();
         }
@@ -608,7 +619,9 @@ impl Shell {
             Act::NewPane(d) => self.open_palette(Picker::NewPane(d), ""),
             Act::NewPaneKind(d, k) => {
                 let kind = PKINDS[k].0;
-                if self.view != ViewKind::Panes || matches!(kind, "batch" | "state" | "chart") {
+                if self.is_live() && self.machines.len() == 1 {
+                    self.new_pane_on(d, k, Some(0));
+                } else if self.view != ViewKind::Panes || matches!(kind, "batch" | "state" | "chart") {
                     self.new_pane_on(d, k, None);
                 } else {
                     self.open_palette(Picker::NewPaneMachine(d, k), "");

@@ -22,6 +22,8 @@ mod sized;
 mod gen_data;
 mod settings;
 mod settings_view;
+#[cfg(target_os = "macos")]
+mod terminal;
 mod theme;
 mod view_board;
 mod view_chart;
@@ -178,9 +180,11 @@ fn main() {
         return;
     }
 
-    let t = web_time::Instant::now();
-    let series = Arc::new(chart::Series::generate());
-    eprintln!("generated {} points (3 arms x 5 seeds, prefix sums) in {:.0} ms", chart::POINTS, t.elapsed().as_secs_f64() * 1000.0);
+    let series = if a.bench.is_some() || a.bench_headless.is_some() || a.screenshot.is_some() {
+        Arc::new(chart::Series::generate())
+    } else {
+        Arc::new(chart::Series::default())
+    };
 
     #[cfg(feature = "shot")]
     if let Some(out) = a.bench_headless.clone() {
@@ -216,9 +220,9 @@ fn run_app(app: gpui::Application, series: Arc<chart::Series>, a: &Args) {
         let bounds = Bounds::centered(None, size(px(w), px(h)), cx);
         let opts = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(gpui::TitlebarOptions { title: Some("Turing · GPUI prototype".into()), ..Default::default() }),
+            titlebar: Some(gpui::TitlebarOptions { title: Some("Turing".into()), ..Default::default() }),
             focus: true,
-            app_id: Some("turing-gpui".into()),
+            app_id: Some("com.oap22.turing".into()),
             // Don't halve the frame rate when the window is not focused (bench runs unattended).
             inactive_frame_interval: None,
             ..Default::default()
@@ -228,7 +232,13 @@ fn run_app(app: gpui::Application, series: Arc<chart::Series>, a: &Args) {
             let m = metrics.clone();
             cx.new(|cx| {
                 // the real app loads and saves settings; the bench starts from fixed ones
-                let st = if bench.is_some() {
+                #[cfg(feature = "shot")]
+                let check = std::env::args().any(|v| v == "--workspace-check");
+                #[cfg(not(feature = "shot"))]
+                let check = false;
+                let st = if check {
+                    settings::Settings::default()
+                } else if bench.is_some() {
                     settings::Settings { onboarded: true, appearance: "dark".into(), ..Default::default() }
                 } else {
                     settings::enable_persistence();
@@ -238,6 +248,8 @@ fn run_app(app: gpui::Application, series: Arc<chart::Series>, a: &Args) {
                 if bench.is_none() {
                     s.start_saved(cx);
                 }
+                #[cfg(feature = "shot")]
+                if check { bench::workspace_check(window, cx); }
                 if let Some(out) = bench.clone() {
                     bench::start(out, platform.clone(), window, cx);
                 }

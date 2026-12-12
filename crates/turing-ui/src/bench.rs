@@ -858,3 +858,51 @@ mod tests {
         assert_eq!(status(&v, "PERF-UI-pane-open"), Status::Skip);
     }
 }
+
+/// Exercise the native window without reading or saving the operator's layout.
+#[cfg(feature = "shot")]
+pub fn workspace_check(window: &mut Window, cx: &mut Context<Shell>) {
+    use crate::panes::Kind;
+    cx.spawn_in(window, async move |this, cx| {
+        for step in 0..crate::onboarding::CTA.len() {
+            sleep(cx, Duration::from_millis(800)).await;
+            this.update(cx, |s, _| assert_eq!(s.onb.as_ref().map(|o| o.step), Some(step))).unwrap();
+            key(cx, "enter", None);
+        }
+        sleep(cx, Duration::from_millis(1000)).await;
+        this.update(cx, |s, _| {
+            assert!(s.settings.onboarded && s.onb.is_none());
+            assert!(s.panes.visible().is_empty());
+        }).unwrap();
+        for (query, kind) in [("runs", Kind::Runs), ("chart", Kind::Chart), ("health", Kind::Health)] {
+            key(cx, &format!("{MOD}-n"), None);
+            for ch in query.chars() {
+                key(cx, &ch.to_string(), Some(&ch.to_string()));
+            }
+            key(cx, "enter", None);
+            sleep(cx, Duration::from_millis(500)).await;
+            this.update(cx, |s, _| {
+                assert_eq!(s.panes.panes[&s.panes.focus].kind, kind);
+                assert!(s.panes.visible().contains(&s.panes.focus));
+            }).unwrap();
+        }
+        key(cx, &format!("{MOD}-k"), None);
+        sleep(cx, Duration::from_millis(350)).await;
+        this.update(cx, |s, _| {
+            assert!(s.palette.is_some());
+            assert!(!s.acts().iter().any(|a| matches!(a.0, "client.reconnect_demo" | "client.view.agents" | "~")));
+        }).unwrap();
+        key(cx, "escape", None);
+        key(cx, &format!("{MOD}-w"), None);
+        sleep(cx, Duration::from_millis(600)).await;
+        this.update(cx, |s, _| {
+            assert!(s.palette.is_none());
+            assert_eq!(s.panes.visible().len(), 2);
+            let mut restored = crate::panes::Panes::empty();
+            restored.restore(&s.panes.layout());
+            assert_eq!(restored.layout(), s.panes.layout());
+        }).unwrap();
+        println!("workspace-check: onboarding, pane search, splits, command palette, close and restore passed");
+        std::process::exit(0);
+    }).detach();
+}

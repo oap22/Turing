@@ -314,9 +314,10 @@ impl Shell {
                     MenuKind::MbarAdd => Act::Machine(i + 1),
                     MenuKind::PickRun(_) => unreachable!(),
                 };
-                (m.icon, m.name.to_string(), m.sub.to_string(), true, act)
+                (m.icon, m.name.to_string(), if self.is_live() { String::new() } else { m.sub.to_string() }, !self.is_live(), act)
             })
             .collect();
+        if self.is_live() { return v; }
         v.push((Icon::Plus, "Add machine…".into(), "SSH or Tailscale, with launch permission".into(), false, Act::Picker(Picker::AddMachine)));
         if let MenuKind::Section(sec) = kind {
             if let Some(s) = self.panes.sections.get(sec) {

@@ -96,7 +96,7 @@ impl Shell {
             )
             .child(icon(Icon::Plus, 16., c(MUTE)).group_hover("ib", |s| s.text_color(c(FG))))
             .child(rec(&self.hits, "addsec".to_string()));
-        let row = row.child(self.tipped(add, "addsec", "Add a machine section", None, cx));
+        let row = row.when(!self.is_live(), |d| d.child(self.tipped(add, "addsec", "Add a machine section", None, cx)));
         div().size_full().overflow_hidden().child(row).into_any_element()
     }
 
@@ -129,10 +129,14 @@ impl Shell {
             .child("Open a pane")
             .child(div().font_family(MONO).text_color(c(MUTE)).child(crate::palette::keys("⌘N")))
             .child(rec(&self.hits, "openpane".to_string()));
-        div().size_full().flex().items_center().justify_center().child(btn)
+        div().size_full().flex().flex_col().gap(px(18.)).items_center().justify_center()
+            .child(gpui::img(crate::appicon::app_icon("dark", 104)).size(px(52.)))
+            .child(btn)
+            .child(div().text_size(px(12.)).text_color(c(MUTE)).child("Runs, charts, health or terminal"))
     }
 
     fn render_section(&self, i: usize, now: Instant, cx: &mut Context<Self>) -> AnyElement {
+        let (_, status) = self.connection_label(cx);
         let s = &self.panes.sections[i];
         let m = &self.machines[s.machine];
         let hide = s.hide.get(now).clamp(0.0, 1.0);
@@ -169,12 +173,12 @@ impl Shell {
                     )
                     .child(icon(m.icon, 16., c(FG)))
                     .child(m.name)
-                    .child(div().size(px(13.)).rounded(px(7.)).bg(ca(OK, 0.18)).flex().items_center().justify_center().child(div().size(px(7.)).rounded(px(4.)).bg(c(OK))))
+                    .child(div().size(px(13.)).rounded(px(7.)).bg(ca(status, 0.18)).flex().items_center().justify_center().child(div().size(px(7.)).rounded(px(4.)).bg(c(status))))
                     .child(icon(Icon::Chev, 12., c(MUTE)))
                     .child(rec(&self.bounds, BKey::Chip(sid)))
                     .child(rec(&self.hits, format!("chip-{sid}"))),
             )
-            .child(div().font_family(MONO).text_size(px(12.)).text_color(c(MUTE)).font_features(tnum()).child(m.head()))
+            .child(div().font_family(MONO).text_size(px(12.)).text_color(c(MUTE)).font_features(tnum()).child(if self.is_live() { String::new() } else { m.head() }))
             .child(div().flex_1())
             .child({
                 // SEC-04: + and × on section hover (opacity 90 ms)
@@ -377,6 +381,11 @@ impl Shell {
         let dim = lerp(self.settings.inactive, 1.0, f);
         let gname = SharedString::from(format!("pane{id}"));
         let title = self.run_title(id, p.kind).unwrap_or_else(|| crate::panes::pane_title(p, self.panes.sel));
+        #[cfg(target_os = "macos")]
+        let title = match (&self.terminal, p.kind) {
+            (Some(session), Kind::Term) => session.title().into(),
+            _ => title,
+        };
         let kind_icon = match p.kind {
             Kind::Health => Icon::Gauge,
             Kind::Btop | Kind::Term => Icon::Term,
@@ -434,7 +443,7 @@ impl Shell {
         // absolute, so hidden tools never take the title's width (a tiny pane keeps its title)
         let mut tools = div().absolute().right(px(6.)).top(px(5.)).pl(px(6.)).rounded(px(7.)).bg(mix(BG, PANE, 0.7 + 0.3 * f)).flex().gap(px(1.)).opacity(0.).group_hover(gname.clone(), |s| s.opacity(1.));
         match p.kind {
-            Kind::Health => tools = tools.child(tool("btop", Icon::Term, cx)),
+            Kind::Health if !self.is_live() => tools = tools.child(tool("btop", Icon::Term, cx)),
             Kind::Btop => tools = tools.child(tool("health", Icon::Gauge, cx)),
             _ => {}
         }
@@ -478,7 +487,7 @@ impl Shell {
             .my(px(my))
             .top(px(10. * (1.0 - st)))
             .opacity(op)
-            .rounded(px(12.))
+            .rounded(px(7.))
             .bg(glass_a(mix(BG, PANE, 0.7 + 0.3 * f), 0.68))
             .border_1()
             .border_color(c(LINE))

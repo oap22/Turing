@@ -1,16 +1,14 @@
-//! First-run onboarding (the mockup's `#onb`, `STEPS`, `go`, `enter`, `checkSeq`,
-//! `startOnb`, `finishOnb`): five steps, progress dots, staggered enter and exit,
-//! a height morph between steps, machine checks with spinners, the agent-skill install.
+//! First launch: appearance, live connection and workspace shortcuts.
 
-use crate::motion::{Anim, Ease, T_FAST, T_IN, T_MORPH, T_ONB, T_OUT, T_STAG, dur, ease, progress};
+use crate::motion::{Anim, Ease, T_IN, T_MORPH, T_ONB, T_OUT, T_STAG, dur, ease, progress};
 use crate::shell::Shell;
 use crate::theme::*;
-use crate::widgets::{check_draw, rec, spinner};
+use crate::widgets::rec;
 use gpui::{AnyElement, BoxShadow, Context, FontWeight, MouseButton, ScrollHandle, SharedString, Window, div, img, point, prelude::*, px};
 use std::time::Duration;
 use web_time::Instant;
 
-pub const CTA: [&str; 5] = ["Get started", "Continue", "Continue", "Continue", "Open Turing"];
+pub const CTA: [&str; 3] = ["Choose appearance", "Continue", "Open workspace"];
 
 pub struct Onb {
     pub step: usize,
@@ -25,18 +23,10 @@ pub struct Onb {
     pub prev_step: usize,
     /// shell height morph
     pub h: Anim,
-    /// machine permissions on step 3 (0 off, 1 ask, 2 allowed) and when their checks started
-    pub perm: [usize; 3],
-    pub checks: [Option<Instant>; 3],
-    pub install: Option<Instant>,
     pub themes: ScrollHandle,
     pub center: bool,
     pub busy: bool,
     pub shown_at: Instant,
-}
-
-fn check_iv() -> Duration {
-    Duration::from_millis(220).max(dur(T_IN).mul_f32(0.8))
 }
 
 impl Shell {
@@ -54,9 +44,6 @@ impl Shell {
             dots_at: now,
             prev_step: 0,
             h: Anim::new(-1.0),
-            perm: [1, 0, 0],
-            checks: [None; 3],
-            install: None,
             themes: ScrollHandle::new(),
             center: true,
             busy: false,
@@ -77,9 +64,7 @@ impl Shell {
         match self.onb.as_ref().map(|o| o.step).unwrap_or(0) {
             0 => 4,
             1 => 5,
-            2 => 7,
-            3 => 4,
-            _ => 5,
+            _ => 6,
         }
     }
 
@@ -91,7 +76,7 @@ impl Shell {
             return;
         }
         let n = o.step as isize + d;
-        if n >= 5 {
+        if n >= CTA.len() as isize {
             self.finish_onboarding(cx);
             return;
         }
@@ -113,9 +98,6 @@ impl Shell {
                     o.enter_at = now;
                     o.busy = false;
                     o.center = true;
-                    if o.step == 2 && o.perm[0] > 0 {
-                        o.checks[0] = Some(now + dur(T_IN));
-                    }
                 }
                 cx.notify();
             })
@@ -162,12 +144,12 @@ impl Shell {
 
     pub fn render_onboarding(&mut self, now: Instant, animating: &mut bool, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let _ = window;
-        let n_items = self.onb_items();
+        let (state, color) = self.connection_label(cx);
         // shell height: follow the measured card height (morph 420)
         let measured = self.hits.borrow().get("ocard").map(|b| f32::from(b.size.height));
         let dark = palette_dark();
         let o = self.onb.as_mut()?;
-        *animating = true; // floating icon, spinners, staggers: onboarding always moves
+        *animating = true; // floating icon, staggers: onboarding always moves
         if let Some(h) = measured {
             if o.h.target() < 0.0 {
                 o.h.set(h);
@@ -217,12 +199,12 @@ impl Shell {
                         .child(img(crate::appicon::app_icon(kind, 240)).size(px(120.)))
                         .into_any_element(),
                 );
-                items.push(h1("Welcome to Turing"));
-                items.push(lead("Your research loops, judged fairly, on every machine you own. It asks you only when it matters."));
+                items.push(h1("Turing"));
+                items.push(lead("Follow training runs, compare curves and work in a terminal, side by side."));
             }
             1 => {
-                items.push(h1("Choose a look"));
-                items.push(lead("Every Ghostty theme, by name. Click one to try it."));
+                items.push(h1("Appearance"));
+                items.push(lead("Pick a theme or follow your system. You can change this in Settings."));
                 items.push(self.onb_seg(cx).into_any_element());
                 let cur = if dark { self.settings.dark_theme.clone() } else { self.settings.light_theme.clone() };
                 let mut row = div().flex().gap(px(12.)).px(px(16.)).pt(px(14.)).pb(px(8.));
@@ -232,158 +214,21 @@ impl Shell {
                 let vw = self.viewport.0;
                 items.push(div().w(px(760f32.min(vw * 0.94))).child(div().id("otscroll").w_full().overflow_x_scroll().track_scroll(&o.themes).child(row)).into_any_element());
             }
-            2 => {
-                items.push(h1("Which machines can it use?"));
-                items.push(lead("Turing launches jobs only where you allow it."));
-                let ms = [(Icon::Server, "cthulhu", "This machine · RTX Spark"), (Icon::Cloud, "rosie", "Slurm cluster · over SSH"), (Icon::Laptop, "nyarlathotep", "MacBook · over Tailscale")];
-                for (i, (ic, n, sub)) in ms.into_iter().enumerate() {
-                    let perm = o.perm[i];
-                    let checks = (perm > 0).then(|| self.check_row(&["Connected", "GPU", "Python env"], o.checks[i], now));
-                    let mut seg = div().flex().p(px(2.)).gap(px(2.)).rounded(px(8.)).bg(ca(FG, 0.08));
-                    for (v, l) in ["Off", "Ask", "Allowed"].into_iter().enumerate() {
-                        let on = v == perm;
-                        seg = seg.child(
-                            div()
-                                .id(SharedString::from(format!("operm-{i}-{v}")))
-                                .h(px(24.))
-                                .px(px(10.))
-                                .rounded(px(6.))
-                                .flex()
-                                .items_center()
-                                .text_size(px(12.))
-                                .text_color(if on { c(FG) } else { c(MUTE) })
-                                .when(on, |d| d.bg(c(PANE)).border_1().border_color(c(LINE)))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |s, _, _, cx| {
-                                        if let Some(o) = &mut s.onb {
-                                            let was = o.perm[i];
-                                            o.perm[i] = v;
-                                            if v == 0 {
-                                                o.checks[i] = None;
-                                            } else if was == 0 {
-                                                o.checks[i] = Some(Instant::now());
-                                            }
-                                        }
-                                        cx.notify();
-                                    }),
-                                )
-                                .child(l),
-                        );
-                    }
-                    items.push(
-                        div()
-                            .w(px(520f32.min(self.viewport.0 - 32.)))
-                            .rounded(px(14.))
-                            .border_1()
-                            .border_color(c(LINE))
-                            .bg(ca(FG, 0.04))
-                            .px(px(14.))
-                            .py(px(12.))
-                            .mb(px(10.))
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(12.))
-                                    .child(div().size(px(34.)).rounded(px(9.)).bg(ca(FG, 0.08)).flex().items_center().justify_center().child(icon(ic, 16., c(FG))))
-                                    .child(div().flex_1().flex().flex_col().gap(px(3.)).child(div().font_weight(FontWeight::MEDIUM).child(n)).child(div().text_size(px(12.)).text_color(c(MUTE)).child(sub)))
-                                    .child(seg),
-                            )
-                            .children(checks.map(|c| div().pl(px(46.)).mt(px(6.)).child(c)))
-                            .into_any_element(),
-                    );
-                }
-                items.push(div().mt(px(4.)).flex().items_center().gap(px(8.)).text_color(c(MUTE)).text_size(px(12.5)).child(icon(Icon::Check, 14., c(MUTE))).child("Found 38 runs in ~/research-results").into_any_element());
-            }
-            3 => {
-                items.push(h1("Answer from your phone"));
-                items.push(lead("Scan to pair. Questions arrive with buttons, so one tap approves a batch."));
-                items.push(
-                    div()
-                        .size(px(170.))
-                        .p(px(13.))
-                        .bg(gpui::white())
-                        .rounded(px(18.))
-                        .shadow(vec![BoxShadow { color: gpui::hsla(0., 0., 0., 0.22), offset: point(px(0.), px(14.)), blur_radius: px(34.), spread_radius: px(0.), inset: false }])
-                        .child(img(crate::appicon::qr(288)).size(px(144.)))
-                        .into_any_element(),
-                );
-            }
             _ => {
-                items.push(h1("Let agents drive it"));
-                items.push(lead("Claude Code, Codex, pi, opencode and Antigravity get the Turing skill and tools, so they can run loops and pull data the same way you do."));
-                let names: Vec<&str> = crate::data::AGENTS.iter().map(|a| a.1).collect();
-                let done = o.install.is_some_and(|t| now >= t + check_iv() * names.len() as u32);
-                let label = match (o.install, done) {
-                    (None, _) => "Install",
-                    (Some(_), false) => "Installing…",
-                    _ => "Installed",
-                };
-                let checks = o.install.map(|t| self.check_row(&names, Some(t), now));
-                items.push(
-                    div()
-                        .w(px(440f32.min(self.viewport.0 - 32.)))
-                        .rounded(px(14.))
-                        .border_1()
-                        .border_color(c(LINE))
-                        .bg(ca(FG, 0.04))
-                        .px(px(14.))
-                        .py(px(12.))
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(12.))
-                                .child(div().size(px(34.)).rounded(px(9.)).bg(ca(FG, 0.08)).flex().items_center().justify_center().child(icon(Icon::Bot, 16., c(FG))))
-                                .child(div().flex_1().flex().flex_col().gap(px(3.)).child(div().font_weight(FontWeight::MEDIUM).child("Turing skill")).child(div().text_size(px(12.)).text_color(c(MUTE)).child("For every agent CLI it finds")))
-                                .child(
-                                    div()
-                                        .id("inst")
-                                        .h(px(28.))
-                                        .px(px(12.))
-                                        .rounded(px(8.))
-                                        .border_1()
-                                        .border_color(c(LINE))
-                                        .bg(ca(FG, 0.06))
-                                        .flex()
-                                        .items_center()
-                                        .text_size(px(12.5))
-                                        .when(o.install.is_some(), |d| d.opacity(0.6))
-                                        .when(o.install.is_none(), |d| {
-                                            d.cursor_pointer().hover(|s| s.bg(ca(FG, 0.11))).on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(|s, _, _, cx| {
-                                                    if let Some(o) = &mut s.onb {
-                                                        o.install = Some(Instant::now());
-                                                    }
-                                                    cx.notify();
-                                                }),
-                                            )
-                                        })
-                                        .child(label),
-                                ),
-                        )
-                        .children(checks.map(|c| div().pl(px(46.)).mt(px(6.)).child(c)))
-                        .into_any_element(),
-                );
-                items.push(
-                    div()
-                        .mt(px(18.))
-                        .flex()
-                        .items_center()
-                        .gap(px(5.))
-                        .text_color(c(MUTE))
-                        .text_size(px(13.5))
-                        .child("Press")
-                        .child(div().px(px(5.)).rounded(px(5.)).bg(ca(FG, 0.08)).font_family(MONO).text_size(px(12.)).text_color(c(FG)).child(crate::palette::agent_key()))
-                        .child("anywhere to open your default agent beside your work.")
-                        .into_any_element(),
-                );
+                items.push(h1("Your workspace"));
+                items.push(div().flex().items_center().gap(px(8.)).mb(px(16.))
+                    .child(div().size(px(7.)).rounded(px(4.)).bg(c(color)))
+                    .child(state).into_any_element());
+                items.push(lead(if color == BAD {
+                    "Check that turingd is running and your Mac can reach it. You can still open a Terminal and start a local shell."
+                } else {
+                    "Open Runs to pick an experiment, then add a Chart beside it. Turing restores your panes when you return."
+                }));
+                for (label, key) in [("Open a pane", "⌘N"), ("Find a command", "⌘K")] {
+                    items.push(div().w(px(270.)).flex().items_center().py(px(7.)).border_b_1().border_color(c(LINE))
+                        .child(label).child(div().flex_1()).child(div().font_family(MONO).text_color(c(MUTE))
+                            .child(crate::palette::keys(key))).into_any_element());
+                }
             }
         }
         // CTA row
@@ -408,7 +253,7 @@ impl Shell {
                 .id("onext")
                 .h(px(36.))
                 .px(px(20.))
-                .rounded(px(11.))
+                .rounded(px(7.))
                 .bg(c(FG))
                 .text_color(c(BG))
                 .text_size(px(13.5))
@@ -419,16 +264,12 @@ impl Shell {
                 .on_mouse_down(MouseButton::Left, cx.listener(|s, _, _, cx| s.onb_go(1, cx)))
                 .child(CTA[step]),
         );
-        if step == 3 || step == 4 {
-            cta = cta.child(btn_back("oskip", "Skip", 1, cx));
-        }
         items.push(cta.into_any_element());
-        let _ = n_items;
         let items: Vec<AnyElement> = items.into_iter().enumerate().map(|(i, el)| item(i, el)).collect();
         // progress dots
         let dp = progress(o.dots_at, now, T_IN);
         let de = ease(dp);
-        let dots = (0..5).map(|i| {
+        let dots = (0..CTA.len()).map(|i| {
             let (w, op) = |s: usize| -> (f32, f32) {
                 if i == s {
                     (20., 0.7)
@@ -481,32 +322,6 @@ impl Shell {
                 )
                 .into_any_element(),
         )
-    }
-
-    /// The mockup's `checkSeq`: spinners that turn into drawn ok checks one after another.
-    fn check_row(&self, labels: &[&str], start: Option<Instant>, now: Instant) -> impl IntoElement {
-        let iv = check_iv();
-        let t = now.saturating_duration_since(self.onb.as_ref().map(|o| o.shown_at).unwrap_or(now)).as_secs_f32();
-        let mut row = div().flex().flex_wrap().gap_x(px(14.)).gap_y(px(4.)).text_size(px(12.));
-        for (i, l) in labels.iter().enumerate() {
-            let at = start.map(|s| s + iv * (i as u32 + 1));
-            let ok = at.is_some_and(|a| now >= a);
-            let el = if ok {
-                let p = progress(at.unwrap(), now, T_IN);
-                let cp = progress(at.unwrap(), now, T_FAST);
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(5.))
-                    .text_color(mix(MUTE, OK, cp))
-                    .child(check_draw(ease(p), OK, 12.))
-                    .child(l.to_string())
-            } else {
-                div().flex().items_center().gap(px(5.)).text_color(c(MUTE)).child(spinner(t, MUTE, 10.)).child(l.to_string())
-            };
-            row = row.child(el);
-        }
-        row
     }
 
     fn onb_seg(&self, cx: &mut Context<Self>) -> impl IntoElement {

@@ -55,6 +55,7 @@ impl Shell {
             return None;
         }
         let vert = pos == "left" || pos == "right";
+        let (state, color) = self.connection_label(cx);
         let sel = self.panes.mfocus;
         let mac = cfg!(target_os = "macos");
         let kname = |n: usize| if mac { format!("⌃{n}") } else { format!("Alt+{n}") };
@@ -88,9 +89,9 @@ impl Shell {
                 .children(sub.map(|s| div().font_family(MONO).font_weight(FontWeight::NORMAL).text_size(px(10.5)).text_color(c(MUTE)).font_features(tnum()).child(s)))
                 .when(k > 0, |d| {
                     if vert {
-                        d.child(div().absolute().top(px(8.)).right(px(9.)).size(px(6.)).rounded(px(3.)).bg(c(OK)))
+                        d.child(div().absolute().top(px(8.)).right(px(9.)).size(px(6.)).rounded(px(3.)).bg(c(color)))
                     } else {
-                        d.child(div().size(px(6.)).rounded(px(3.)).bg(c(OK)))
+                        d.child(div().size(px(6.)).rounded(px(3.)).bg(c(color)))
                     }
                 })
                 .child(rec(&self.hits, id.clone()));
@@ -127,7 +128,7 @@ impl Shell {
         bar = bar.child(if vert { div().flex_none().h(px(1.)).mx(px(8.)).my(px(3.)).bg(c(LINE)) } else { div().flex_none().w(px(1.)).h(px(18.)).mx(px(4.)).bg(c(LINE)) });
         for (i, m) in self.machines.iter().enumerate() {
             let tip = format!("{} · {} · {}  {}", m.name, m.sub, m.rtt, kname(i + 2));
-            bar = bar.child(item(i + 1, m.icon, m.name, Some(m.short()), tip, cx));
+            bar = bar.child(item(i + 1, m.icon, m.name, Some(if self.is_live() { state.clone() } else { m.short() }), if self.is_live() { state.clone() } else { tip }, cx));
         }
         let plus = div()
             .id("madd")
@@ -154,10 +155,10 @@ impl Shell {
             .child(icon(Icon::Plus, 18., c(MUTE)).group_hover("ib", |s| s.text_color(c(FG))))
             .child(rec(&self.hits, "madd".to_string()));
         let plus = self.tipped(plus, "madd", "Add a machine", None, cx);
-        Some(bar.child(div().flex_1()).child(plus).into_any_element())
+        Some(bar.child(div().flex_1()).when(!self.is_live(), |d| d.child(plus)).into_any_element())
     }
 
-    /// The focus ring overlay (PAN-07..09): a 1.5 px `focus` stroke, radius 12, following the pane.
+    /// The focus ring overlay (PAN-07..09): a 1.5 px `focus` stroke, radius 7, following the pane.
     pub fn render_ring(&mut self, now: Instant, animating: &mut bool) -> Option<AnyElement> {
         let f = self.panes.focus;
         let zoomed = self.panes.zoom.as_ref().is_some_and(|z| z.pane == f);
@@ -235,7 +236,7 @@ impl Shell {
         let [x, y, w, h] = cur;
         if draw >= 1.0 {
             return Some(
-                div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).rounded(px(12.)).border(px(1.5)).border_color(c(FOCUS)).opacity(op * fade).into_any_element(),
+                div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).rounded(px(7.)).border(px(1.5)).border_color(c(FOCUS)).opacity(op * fade).into_any_element(),
             );
         }
         // Draw: the stroke draws on (dashoffset 100 -> 0) around the rounded rect
@@ -243,7 +244,7 @@ impl Shell {
             canvas(
                 |_, _, _| (),
                 move |_, _, window, _| {
-                    let pts = rrect_path(x + 0.75, y + 0.75, w - 1.5, h - 1.5, 11.25);
+                    let pts = rrect_path(x + 0.75, y + 0.75, w - 1.5, h - 1.5, 6.25);
                     let total: f32 = pts.windows(2).map(|p| ((p[1].0 - p[0].0).powi(2) + (p[1].1 - p[0].1).powi(2)).sqrt()).sum();
                     let mut left = total * draw;
                     let mut pb = stroke_round(1.5);

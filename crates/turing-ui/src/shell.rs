@@ -84,6 +84,8 @@ pub struct DvDrag {
 }
 
 pub struct Shell {
+    #[cfg(target_os = "macos")]
+    pub terminal: Option<crate::terminal::Session>,
     pub focus: FocusHandle,
     pub view: ViewKind,
     /// 0 = Panes shown, 1 = Agents shown: opacity (linear) and slide (spring)
@@ -210,6 +212,10 @@ impl Shell {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let ok = this
                     .update(cx, |s, cx| {
+                        if s.is_live() {
+                            s.save_layout();
+                            return;
+                        }
                         data::drift(&mut s.machines, &mut s.rnd);
                         for n in &mut s.net {
                             let last = *n.last().unwrap();
@@ -232,7 +238,7 @@ impl Shell {
             cx.background_executor().timer(Duration::from_millis(700)).await;
             let ok = this
                 .update(cx, |s, cx| {
-                    if chart::advance4() {
+                    if !s.series.is_empty() && chart::advance4() {
                         s.runs[0] = data::machine_runs(0, &s.series);
                         cx.notify();
                     }
@@ -272,7 +278,7 @@ impl Shell {
         let net = (0..NAMES.len())
             .map(|_| (0..240).map(|i| 4.0 + 3.0 * (i as f32 / 7.0).sin() + rnd.next() * 2.0).collect())
             .collect();
-        let runs = (0..NAMES.len()).map(|m| data::machine_runs(m, &series)).collect();
+        let runs = (0..NAMES.len()).map(|m| if series.is_empty() { vec![] } else { data::machine_runs(m, &series) }).collect();
         // Start as if the app had been open for half a minute, so the sparklines have shape.
         let mut machines = data::machines();
         for _ in 0..data::HIST {
@@ -345,6 +351,8 @@ impl Shell {
             keep_layout: false,
             #[cfg(not(target_family = "wasm"))]
             live: None,
+            #[cfg(target_os = "macos")]
+            terminal: None,
             run_pick: HashMap::new(),
             live_hover: None,
         };
@@ -576,6 +584,7 @@ impl Shell {
     }
 
     pub fn incoming_tick(&mut self, cx: &mut Context<Self>) {
+        if self.is_live() { return; }
         let needs = self.board.cards.iter().filter(|c| c.col == Col::Needs).count();
         if needs >= 4 || self.board.drag.is_some() || self.ex.is_some() || self.board.incoming.is_empty() {
             return;
@@ -725,6 +734,11 @@ impl Shell {
         // Mod = ⌘ on Mac, Ctrl elsewhere. The machine-bar modifier is ⌃ on Mac, Alt elsewhere.
         let md = if mac { m.platform } else { m.control };
         let mmod = if mac { m.control && !m.platform && !m.alt } else { m.alt && !m.control && !m.platform };
+        if mac && md && key == "q" {
+            self.save_layout();
+            cx.quit();
+            return;
+        }
         self.input();
         self.tip = None;
         if self.onb.is_some() {
@@ -743,6 +757,17 @@ impl Shell {
         if key == "escape" && self.sheet.is_some() {
             self.close_settings();
             cx.notify();
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        if self.is_live() && self.sheet.is_none() && self.menu.is_none() &&
+            self.panes.panes.get(&self.panes.focus).is_some_and(|p| p.kind == Kind::Term && p.closing.is_none()) &&
+            (!md || key == "v") && !(mmod && key.parse::<usize>().is_ok()) {
+            if let Some(t) = &mut self.terminal {
+                if md {
+                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) { t.send(text.as_bytes()); }
+                } else { t.send(&crate::terminal::encode(k)); }
+            }
             return;
         }
         let digit = key.parse::<usize>().ok().filter(|d| (1..=9).contains(d));
@@ -784,7 +809,7 @@ impl Shell {
             match (m.shift, key.as_str()) {
                 (false, "k") => Some(Act::Picker(Picker::Root)),
                 (false, "p") => {
-                    self.open_palette(Picker::Root, "~");
+                    self.open_palette(Picker::Root, if self.is_live() { "" } else { "~" });
                     None
                 }
                 (true, "p") => Some(Act::Picker(Picker::Root)),
@@ -866,7 +891,7 @@ impl Shell {
             return;
         }
         // typing into a focused terminal
-        if term_focused && !m.control && !m.platform && !m.alt {
+        if term_focused && !self.is_live() && !m.control && !m.platform && !m.alt {
             if let Some(to) = self.panes.term_key(f, &key, k.key_char.as_deref()) {
                 self.panes.morph(f, to, Instant::now());
             }
@@ -885,6 +910,10 @@ pub fn trunc(s: &str, n: usize) -> String {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now = Instant::now();
+        #[cfg(target_os = "macos")]
+        if self.is_live() && self.terminal.is_none() && self.panes.panes.values().any(|p| p.kind == Kind::Term) {
+            self.terminal = Some(crate::terminal::Session::start(cx));
+        }
         // Frame timing: start here, end in a task that runs after present().
         if self.metrics.borrow_mut().frame_begin(now) {
             let m = self.metrics.clone();
@@ -1068,7 +1097,22 @@ impl Render for Shell {
 }
 
 impl Shell {
+    pub(crate) fn connection_label(&self, cx: &gpui::App) -> (String, u32) {
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(live) = &self.live {
+            use crate::live::client::Status;
+            let server = live.read(cx);
+            return match &server.status {
+                Status::Connecting => ("Connecting to turingd…".into(), WAIT),
+                Status::Live => (format!("Live · {} runs", server.model.runs.len()), OK),
+                Status::Offline(_) => ("Offline · retrying turingd".into(), BAD),
+            };
+        }
+        ("Demo data".into(), MUTE)
+    }
+
     fn render_topbar(&self, now: Instant, cx: &mut Context<Self>) -> impl IntoElement {
+        let (status, color) = self.connection_label(cx);
         let st = self.seg_t.get(now);
         let hits = self.hits.borrow();
         let (a, b) = (hits.get("seg-panes").copied(), hits.get("seg-agents").copied());
@@ -1132,6 +1176,12 @@ impl Shell {
             .gap(px(10.))
             .pl(px(14.))
             .pr(px(12.))
+            .when(self.is_live(), |bar| bar
+                .child(div().font_weight(FontWeight::SEMIBOLD).child("Turing"))
+                .child(div().h(px(14.)).w(px(1.)).bg(c(LINE)))
+                .child(div().size(px(7.)).rounded(px(4.)).bg(c(color)))
+                .child(div().text_size(px(12.)).text_color(c(MUTE)).child(status)))
+            .when(!self.is_live(), |bar| bar
             .child(
                 div()
                     .relative()
@@ -1143,7 +1193,7 @@ impl Shell {
                     .children(thumb)
                     .child(seg("seg-panes", "Panes", self.view == ViewKind::Panes, None, ViewKind::Panes, cx))
                     .child(seg("seg-agents", "Agents", self.view != ViewKind::Panes, Some(self.board.needs_count()), ViewKind::Agents, cx)),
-            )
+            ))
             .child({
                 // breadcrumb: "› mem-carry" while a run is open (NAR-04: hidden when narrow)
                 let k = if self.viewport.0 <= 760. { 0.0 } else { self.crumb.get(now) };
@@ -1194,6 +1244,7 @@ impl Shell {
                         s.open_palette(Picker::Root, "");
                         cx.notify();
                     }))
+                    .when(self.viewport.0 > 600., |d| d.child("Commands"))
                     .child(icon(Icon::Search, 14., c(MUTE)).group_hover("ib", |s| s.text_color(c(FG))))
                     .child(div().font_family(MONO).text_size(px(11.)).opacity(0.65).child(if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl K" })),
             )

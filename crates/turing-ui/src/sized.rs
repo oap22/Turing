@@ -127,7 +127,7 @@ impl Shell {
         if s.ws.is_some() || !is_run_kind(kind) {
             return Ok(());
         }
-        if self.runs[s.machine].is_empty() {
+        if !self.is_live() && self.runs[s.machine].is_empty() {
             return Err(format!("{} has no runs", data::mname(s.machine)));
         }
         Ok(())
@@ -997,6 +997,27 @@ impl Shell {
     pub fn render_kind_at(&self, id: PaneId, focused: bool, sz: Sz, w: f32, h: f32, cx: &mut Context<Self>) -> AnyElement {
         let p = &self.panes.panes[&id];
         #[cfg(not(target_family = "wasm"))]
+        if let Some(live) = &self.live {
+            match p.kind {
+                Kind::Health => {
+                    let model = &live.read(cx).model;
+                    let mut d = div().p(px(16.)).flex().flex_col().gap(px(12.));
+                    let Some(sys) = &model.sys else { return d.child("Waiting for a system sample").into_any_element() };
+                    for (name, value, unit) in [("GPU",sys.gpu_util,"%"), ("CPU",sys.cpu_pct,"%"), ("Memory",sys.ram_used_gb," GB"),
+                        ("GPU temperature",sys.gpu_temp_c," °C"), ("Power",sys.gpu_power_w," W"), ("Free disk",sys.disk_free_gb," GB")] {
+                        if let Some(v) = value {
+                            d = d.child(div().flex().justify_between().child(name).child(div().font_family(MONO).child(format!("{v:.1}{unit}"))));
+                        }
+                    }
+                    return d.into_any_element();
+                }
+                #[cfg(target_os = "macos")]
+                Kind::Term if self.terminal.is_some() => return self.terminal.as_ref().unwrap().view(focused,w,h,cx),
+                Kind::Chart | Kind::Runs => {}
+                _ => return div().p(px(16.)).child("Unavailable in this workspace").into_any_element(),
+            }
+        }
+        #[cfg(not(target_family = "wasm"))]
         if p.kind == Kind::Chart && self.is_live() {
             return self.render_chart_live(id, p.machine, cx);
         }
@@ -1027,7 +1048,7 @@ impl Shell {
         let body = self.bounds.borrow().get(&BKey::Body(id)).copied();
         let Some(b) = body else { return self.render_kind_at(id, focused, Sz::M, 400., 300., cx) };
         let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
-        if (w < 200. || h < 120. - 32.) && self.panes.panes[&id].kind != Kind::Term {
+        if !self.is_live() && (w < 200. || h < 120. - 32.) && self.panes.panes[&id].kind != Kind::Term {
             return self.render_tiny(id);
         }
         let now = Instant::now();

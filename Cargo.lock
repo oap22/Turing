@@ -6508,6 +6508,7 @@ dependencies = [
  "reqwest_client",
  "serde",
  "serde_json",
+ "turing-term",
  "wasm-bindgen",
  "web-time",
 ]

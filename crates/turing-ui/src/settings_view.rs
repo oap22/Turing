@@ -417,7 +417,7 @@ end)";
                 });
                 v = v
                     .child(group(
-                        txt("App Icon"),
+                        txt("Welcome screen icon"),
                         None,
                         boxd()
                             .child(
@@ -435,19 +435,19 @@ end)";
                                             .gap(px(8.))
                                             .child(div().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(c(MUTE)).child("Dynamic"))
                                             .child(iset("dynamic", &["light", "dark", "tinted"], style == "dynamic", cx))
-                                            .child(div().text_size(px(12.)).text_color(c(MUTE)).flex().gap(px(4.)).child(div().text_color(c(FG)).font_weight(FontWeight::SEMIBOLD).child("Converge")).child("· Default")),
+                                            .child(div().text_size(px(12.)).text_color(c(MUTE)).flex().gap(px(4.)).child(div().text_color(c(FG)).font_weight(FontWeight::SEMIBOLD).child("Turing")).child("· Default")),
                                     )
                                     .child(div().flex().flex_col().gap(px(8.)).child(div().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(c(MUTE)).child("Alternates")).child(div().flex().gap(px(10.)).children(alts))),
                             )
-                            .child(row(txt("Show app icon"), None, self.seg_ctl("dock", &[("both", "Dock and menu bar"), ("dock", "Dock only")], cx).into_any_element())),
+                            .when(!self.is_live(), |d| d.child(row(txt("Show app icon"), None, self.seg_ctl("dock", &[("both", "Dock and menu bar"), ("dock", "Dock only")], cx).into_any_element()))),
                     ))
-                    .child(group(
+                    .when(!self.is_live(), |d| d.child(group(
                         txt("Launch"),
                         None,
                         boxd()
                             .child(row(txt("Show window on launch"), None, self.toggle("launch", true, cx).into_any_element()))
                             .child(row(txt("Open to"), Some(txt("The view the app starts on")), self.seg_ctl("startView", &[("panes", "Panes"), ("board", "Agents")], cx).into_any_element())),
-                    ));
+                    )));
             }
             "machines" => {
                 let mut g = div().flex().flex_col().gap(px(12.));
@@ -557,7 +557,7 @@ end)";
                             .child(row(txt("Use extended theme palette"), Some(txt("Off uses a standard set of extended colours")), self.toggle(&format!("extended{mi}"), true, cx).into_any_element())),
                     ));
                 }
-                v = v.child(group(txt("Import Theme"), None, boxd().child(row(txt("Import a Ghostty or iTerm theme file"), Some(txt("Saved to ~/.config/turing/themes")), self.btn("import", "Import", None, None, cx).into_any_element()))));
+                if !self.is_live() { v = v.child(group(txt("Import Theme"), None, boxd().child(row(txt("Import a Ghostty or iTerm theme file"), Some(txt("Saved to ~/.config/turing/themes")), self.btn("import", "Import", None, None, cx).into_any_element())))); }
             }
             "terminal" => {
                 v = v.child(group(
@@ -784,22 +784,9 @@ end)";
             .flex()
             .flex_col()
             .gap(px(2.))
-            .child(
-                div()
-                    .h(px(30.))
-                    .mb(px(8.))
-                    .px(px(9.))
-                    .rounded(px(8.))
-                    .bg(ca(FG, 0.06))
-                    .flex()
-                    .items_center()
-                    .gap(px(7.))
-                    .text_color(c(MUTE))
-                    .text_size(px(12.5))
-                    .child(icon(Icon::Search, 14., c(MUTE)))
-                    .child("Search Settings"),
-            );
+            .child(div().px(px(9.)).py(px(8.)).font_weight(FontWeight::SEMIBOLD).child("Settings"));
         for (i, p) in PAGES.iter().enumerate() {
+            if self.is_live() && !matches!(p.0, "general" | "interface" | "themes") { continue; }
             if matches!(i, 2 | 4 | 8) {
                 nav = nav.child(div().h(px(10.)));
             }

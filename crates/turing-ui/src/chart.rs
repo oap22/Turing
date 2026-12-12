@@ -34,6 +34,7 @@ pub fn set_len4(v: usize) {
 }
 const EFF: [f64; 3] = [0.0, 0.034, 0.012];
 
+#[derive(Default)]
 pub struct Series {
     /// pre[arm][seed][i] = sum of y[0..i]
     pre: Vec<Vec<Vec<f64>>>,
@@ -50,6 +51,7 @@ impl Rng {
 }
 
 impl Series {
+    pub fn is_empty(&self) -> bool { self.pre.is_empty() }
     pub fn generate() -> Self {
         let mut r = Rng(0x9E3779B97F4A7C15);
         let s_off: Vec<f64> = (0..SEEDS).map(|_| r.next() * 0.05).collect();

@@ -172,3 +172,47 @@ pub fn dump(g: &GridView) -> String {
     }
     s
 }
+
+/// Client-side replica. Reconnects start with a full snapshot, so a missing
+/// output frame can never silently shift the next session's screen.
+#[derive(Default)]
+pub struct Replica {
+    screen: Option<Terminal<'static>>,
+    reader: Reader,
+    pub grid: GridView,
+    seq: u64,
+}
+
+impl Replica {
+    pub fn ready(&self) -> bool { self.screen.is_some() }
+
+    pub fn receive(&mut self, kind: u8, p: &[u8]) {
+        use crate::proto::*;
+        match kind {
+            SNAPSHOT if p.len() >= 12 => {
+                self.screen = libghostty_vt::snapshot::Decoder::new_buf(&p[12..])
+                    .and_then(|d| d.decode()).ok();
+                if let Some(t) = &mut self.screen { apply_theme(t); }
+                self.seq = u64_at(p, 0);
+                self.reader = Reader::new();
+            }
+            OUTPUT if p.len() >= 8 && u64_at(p, 0) == self.seq => {
+                if let Some(t) = &mut self.screen {
+                    t.vt_write(&p[8..]);
+                    self.seq += (p.len() - 8) as u64;
+                }
+            }
+            SIZE if p.len() == 12 => {
+                if let Some(t) = &mut self.screen {
+                    let _ = t.resize(u16_at(p, 0), u16_at(p, 2), u32_at(p, 4), u32_at(p, 8));
+                }
+            }
+            BYE | OUTPUT | SNAPSHOT => self.screen = None,
+            _ => return,
+        }
+    }
+
+    pub fn refresh(&mut self) {
+        if let Some(t) = &self.screen { self.reader.read(t, &mut self.grid); }
+    }
+}

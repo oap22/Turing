@@ -59,7 +59,14 @@ impl Shell {
         if Some(machine) != crate::data::machine_index("cthulhu") {
             return note(format!("No Turing server on {name}"));
         }
-        let Some(pick) = self.live_pick(id, cx) else { return note(format!("No runs on {name}")) };
+        let Some(pick) = self.live_pick(id, cx) else {
+            use crate::live::client::Status;
+            return note(match &live.read(cx).status {
+                Status::Connecting => format!("Connecting to {name}…"),
+                Status::Offline(_) => format!("{name} is offline · retrying"),
+                Status::Live => format!("No runs on {name}"),
+            });
+        };
         let (lines, run_name, missing) = {
             let l = live.read(cx);
             let missing: Vec<RunId> = chart_runs(&l.model, &pick).into_iter().filter(|r| !l.model.series.contains_key(r)).collect();
